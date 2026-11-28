@@ -549,6 +549,10 @@ func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]
 		return nil
 	}
 	if !metadata.IsObject() {
+		// A non-object container (null, array, scalar) is not a valid
+		// installation carrier. CPA's verified behavior is to leave it
+		// unchanged rather than coerce it; this preserves existing semantics
+		// for downstream and avoids the fidelity issues observed in sub2api.
 		return nil
 	}
 	installationCount, turnCount := 0, 0
@@ -584,7 +588,7 @@ func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]
 	if turnCount > 0 {
 		inner, keep := "", false
 		if turn.Type == ojson.String {
-			inner, keep = codexDeviceRewriteTurn(turn.Str, p.ID)
+			inner, keep = codexDeviceRewriteTurnWith(turn.Str, p.ID, inject)
 		}
 		if !keep || turnCount > 1 {
 			if errDelete := codexDeviceDeleteAll(local, codexDeviceTurnMetadata); errDelete != nil {
@@ -618,7 +622,14 @@ func codexDeviceDeleteAll(doc *ojson.Doc, path string) error {
 	return nil
 }
 
+// codexDeviceRewriteTurn rewrites the installation_id inside a turn JSON string.
+// When injectMissing is true and the key is absent, it is inserted.
+// Values that are not valid JSON objects are dropped regardless of injectMissing.
 func codexDeviceRewriteTurn(raw, id string) (string, bool) {
+	return codexDeviceRewriteTurnWith(raw, id, false)
+}
+
+func codexDeviceRewriteTurnWith(raw, id string, injectMissing bool) (string, bool) {
 	if !ojson.Valid(raw) {
 		return "", false
 	}
@@ -635,7 +646,12 @@ func codexDeviceRewriteTurn(raw, id string) (string, bool) {
 		}
 		return true
 	})
-	if count == 0 || (count == 1 && already) {
+	if count == 0 {
+		if !injectMissing {
+			return raw, true
+		}
+		// Key is absent and injection is requested: insert it.
+	} else if count == 1 && already {
 		return raw, true
 	}
 	doc := ojson.NewDocString(raw)
@@ -652,6 +668,10 @@ func codexDeviceRewriteTurn(raw, id string) (string, bool) {
 
 // ApplyHeaders runs before administrator header overrides. It does not mutate
 // input slices shared with client headers; malformed values are dropped singly.
+// When InjectMissing is true the independent installation header is written with
+// the device ID, and turn-metadata values that have no installation_id receive
+// one. The header key written for X-Codex-Installation-Id uses the canonical
+// HTTP casing so downstream case-insensitive dedup finds exactly one value.
 func (p CodexDevicePolicy) ApplyHeaders(headers http.Header) {
 	if !p.Enabled || p.ID == "" {
 		return
@@ -659,11 +679,13 @@ func (p CodexDevicePolicy) ApplyHeaders(headers http.Header) {
 	for key, values := range headers {
 		switch {
 		case strings.EqualFold(key, "X-Codex-Installation-Id"):
+			// Always remove the client-supplied value; it will be replaced
+			// below when InjectMissing is true, or omitted when false.
 			delete(headers, key)
 		case strings.EqualFold(key, "X-Codex-Turn-Metadata"):
 			updated := make([]string, 0, len(values))
 			for _, value := range values {
-				if rewritten, keep := codexDeviceRewriteTurn(value, p.ID); keep {
+				if rewritten, keep := codexDeviceRewriteTurnWith(value, p.ID, p.InjectMissing); keep {
 					updated = append(updated, rewritten)
 				}
 			}
@@ -673,6 +695,11 @@ func (p CodexDevicePolicy) ApplyHeaders(headers http.Header) {
 				headers[key] = updated
 			}
 		}
+	}
+	// Write the independent installation header after removing all prior values
+	// so there is exactly one outgoing entry in the canonical spelling.
+	if p.InjectMissing {
+		headers["X-Codex-Installation-Id"] = []string{p.ID}
 	}
 }
 
