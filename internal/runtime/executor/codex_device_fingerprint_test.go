@@ -174,7 +174,7 @@ func TestCodexDeviceFingerprintHTTPFinalBarrier(t *testing.T) {
 						t.Fatalf("header differs from built-in identity: %s", value)
 					}
 				}
-				if got.headers.Get("X-Codex-Installation-Id") != "" || got.headers.Get("X-Client-Request-Id") != "request-original" || got.headers.Get("X-Codex-Turn-State") != "state-original" {
+				if got.headers.Get("X-Codex-Installation-Id") != fingerprintHTTPID || got.headers.Get("X-Client-Request-Id") != "request-original" || got.headers.Get("X-Codex-Turn-State") != "state-original" {
 					t.Fatal("wrong header rewrite scope")
 				}
 				if !reflect.DeepEqual(before, headers) {

@@ -445,7 +445,8 @@ func TestCodexDeviceFingerprintHeadersAndOffNoop(t *testing.T) {
 	}
 	for key, values := range headers {
 		if strings.EqualFold(key, "X-Codex-Installation-Id") {
-			t.Fatal("independent header survived")
+			// inject=false: independent installation header must be absent.
+			t.Fatal("independent header survived without inject")
 		}
 		if strings.EqualFold(key, "X-Codex-Turn-Metadata") {
 			for _, value := range values {
@@ -462,9 +463,20 @@ func TestCodexDeviceFingerprintHeadersAndOffNoop(t *testing.T) {
 	if headers.Get("X-Client-Request-Id") != "client" || headers.Get("X-Codex-Turn-State") != "state" {
 		t.Fatal("non-device header changed")
 	}
-	first := headers.Clone()
-	p.ApplyHeaders(headers)
-	if !reflect.DeepEqual(first, headers) {
+	// inject=true: independent installation header must be written once.
+	pInject := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
+	headersInject := http.Header{"X-Codex-Installation-Id": {"old"}, "x-codex-installation-id": {"older"}, "X-Client-Request-Id": {"client"}}
+	pInject.ApplyHeaders(headersInject)
+	if headersInject.Get("X-Codex-Installation-Id") != codexDeviceTestID {
+		t.Fatal("inject=true did not write independent installation header")
+	}
+	if headersInject.Get("X-Client-Request-Id") != "client" {
+		t.Fatal("inject=true changed non-device header")
+	}
+	// inject=true must be idempotent.
+	first := headersInject.Clone()
+	pInject.ApplyHeaders(headersInject)
+	if !reflect.DeepEqual(first, headersInject) {
 		t.Fatal("header processing not idempotent")
 	}
 	var off CodexDevicePolicy
@@ -553,5 +565,42 @@ func TestCodexDeviceFingerprintAttemptContextAndFinalIdentity(t *testing.T) {
 	third := ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":"{\"installation_id\":\"99999999-9999-4999-8999-999999999999\"}"}}`)
 	if conflict.Compatible(p.Identity(third, header)) {
 		t.Fatal("new location introduced a third device into a conflicting connection")
+	}
+}
+
+func TestCodexDeviceFingerprintInjectMissingTurnAndHeader(t *testing.T) {
+	p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
+	// Body turn metadata without installation_id gets injected, other fields preserved.
+	doc := ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":"{\"session_id\":\"s\",\"thread_id\":\"t\",\"big\":900719925474099312345,\"extra\":\"你好\\\\tail\"}"}}`)
+	if err := p.ApplyDoc(doc, false); err != nil {
+		t.Fatal(err)
+	}
+	turn := ojson.Parse(doc.Get("client_metadata." + codexDeviceTurnMetadata).String())
+	if turn.Get("installation_id").String() != codexDeviceTestID {
+		t.Fatalf("inner installation_id not injected: %s", doc.String())
+	}
+	if turn.Get("session_id").String() != "s" || turn.Get("thread_id").String() != "t" || turn.Get("big").Raw != "900719925474099312345" || turn.Get("extra").String() != "你好\\tail" {
+		t.Fatalf("unrelated turn fields changed: %s", doc.String())
+	}
+	// Turn metadata header value without installation_id also gets injected.
+	headers := http.Header{"X-Codex-Turn-Metadata": {`{"window_id":"w","n":1}`, `not-json`, `[]`}}
+	p.ApplyHeaders(headers)
+	values := headers.Values("X-Codex-Turn-Metadata")
+	if len(values) != 1 {
+		t.Fatalf("invalid values not dropped: %v", values)
+	}
+	rewritten := ojson.Parse(values[0])
+	if rewritten.Get("installation_id").String() != codexDeviceTestID || rewritten.Get("window_id").String() != "w" || rewritten.Get("n").Raw != "1" {
+		t.Fatalf("header turn not injected correctly: %s", values[0])
+	}
+	// inject=false keeps the no-key passthrough.
+	off := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
+	doc2 := ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":"{\"session_id\":\"s\"}"}}`)
+	if err := off.ApplyDoc(doc2, false); err != nil {
+		t.Fatal(err)
+	}
+	turn2 := ojson.Parse(doc2.Get("client_metadata." + codexDeviceTurnMetadata).String())
+	if turn2.Get("installation_id").Exists() || turn2.Get("session_id").String() != "s" {
+		t.Fatalf("inject=false changed no-key turn: %s", doc2.String())
 	}
 }
