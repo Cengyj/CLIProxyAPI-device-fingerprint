@@ -123,7 +123,9 @@ func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Aut
 	_, tokenPresent := auth.Metadata["id_token"]
 	_, memberPresent := auth.Metadata["chatgpt_user_id"]
 	memberCleared := memberPresent && codexDeviceMetadataString(auth, "chatgpt_user_id") == ""
-	key := codexDeviceCacheKey{id: strings.TrimSpace(auth.ID), registrationEpoch: auth.RegistrationEpoch}
+	// Registration and version tracking use the exact record ID. Trimming here
+	// would let distinct records borrow each other's cached member hints.
+	key := codexDeviceCacheKey{id: auth.ID, registrationEpoch: auth.RegistrationEpoch}
 	identity = r.remember(key, auth.CredentialVersion, auth.Generation, identity, accountPresent && tokenPresent && identity.account == "", memberCleared)
 	policy := CodexDevicePolicy{Enabled: true, SIWC: useSIWC, credentialSubject: identity.subject(auth)}
 	if !useSIWC && cfg != nil && cfg.Codex.DeviceFingerprintInjectMissing != nil {
@@ -414,6 +416,15 @@ func (r *CodexDeviceResolver) storeIdentityLocked(element *list.Element, key cod
 		}
 		return
 	}
+	if element != nil {
+		entry := element.Value.(codexDeviceCacheEntry)
+		// Compare the merged state after clear/delete handling so an unchanged
+		// identity cannot hide an ordering update or retain cleared hints.
+		if entry.key == key && entry.identity == identity && entry.credentialVersion == version && entry.generation == generation {
+			r.recent.MoveToFront(element)
+			return
+		}
+	}
 	key.id = strings.Clone(key.id)
 	entry := codexDeviceCacheEntry{key: key, identity: identity.clone(), credentialVersion: version, generation: generation}
 	if element != nil {
@@ -658,6 +669,12 @@ func codexDeviceRewriteTurnWith(raw, id string, injectMissing bool) (string, boo
 		// Rebuild non-object as minimal metadata (body path).
 		return codexDeviceBuildMinimalTurnMetadata(id), true
 	}
+	return codexDeviceRewriteTurnObject(raw, root, id, injectMissing)
+}
+
+// codexDeviceRewriteTurnObject rewrites a validated object, retaining its exact
+// original representation when no installation key needs to change.
+func codexDeviceRewriteTurnObject(raw string, root ojson.Result, id string, injectMissing bool) (string, bool) {
 	count := 0
 	already := true
 	root.ForEach(func(key, value ojson.Result) bool {
@@ -716,12 +733,14 @@ func (p CodexDevicePolicy) ApplyHeaders(headers http.Header) {
 			for _, value := range values {
 				// In the header context, non-JSON and non-object values are always
 				// dropped; rebuilding them would silently discard unrelated fields.
-				// Valid objects reach codexDeviceRewriteTurnWith which may inject
-				// the installation_id when InjectMissing is true.
-				if !ojson.Valid(value) || !ojson.Parse(value).IsObject() {
+				if !ojson.Valid(value) {
 					continue
 				}
-				if rewritten, keep := codexDeviceRewriteTurnWith(value, p.ID, p.InjectMissing); keep {
+				root := ojson.Parse(value)
+				if !root.IsObject() {
+					continue
+				}
+				if rewritten, keep := codexDeviceRewriteTurnObject(value, root, p.ID, p.InjectMissing); keep {
 					updated = append(updated, rewritten)
 				}
 			}

@@ -531,6 +531,50 @@ func TestCodexDeviceFingerprintHeadersAndOffNoop(t *testing.T) {
 	}
 }
 
+func TestCodexDeviceFingerprintTurnHeaderRawPreservation(t *testing.T) {
+	const ordinary = `"big":900719925474099312345,"exponent":1.00e+09,"escaped":"\u96ea\\tail","unknown":1,"unknown":2`
+	correct := ` { "installation_id" : "` + codexDeviceTestID + `",` + ordinary + ` } `
+	missing := ` { ` + ordinary + ` } `
+	duplicate := `{"installation_id":"old","installation_\u0069d":"older",` + ordinary + `}`
+	for _, inject := range []bool{false, true} {
+		t.Run(fmt.Sprintf("inject=%v", inject), func(t *testing.T) {
+			shared := []string{correct, "broken", missing, duplicate}
+			headers := http.Header{"X-Codex-Turn-Metadata": shared}
+			p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: inject}
+			p.ApplyHeaders(headers)
+			values := headers.Values("X-Codex-Turn-Metadata")
+			if len(values) != 3 || values[0] != correct || !inject && values[1] != missing {
+				t.Fatalf("valid siblings lost their order or no-op representation: %q", values)
+			}
+			if !reflect.DeepEqual(shared, []string{correct, "broken", missing, duplicate}) {
+				t.Fatal("caller-owned header values changed")
+			}
+			for i, value := range values {
+				if !strings.Contains(value, ordinary) {
+					t.Fatalf("header %d changed unrelated raw members: %q", i, value)
+				}
+				count := 0
+				ojson.Parse(value).ForEach(func(key, field ojson.Result) bool {
+					if key.String() == "installation_id" {
+						count++
+						if field.Type != ojson.String || field.Str != codexDeviceTestID {
+							t.Errorf("header %d retained a wrong installation value: %s", i, field.Raw)
+						}
+					}
+					return true
+				})
+				wantCount := 1
+				if i == 1 && !inject {
+					wantCount = 0
+				}
+				if count != wantCount {
+					t.Errorf("header %d installation count = %d, want %d", i, count, wantCount)
+				}
+			}
+		})
+	}
+}
+
 func TestCodexDeviceFingerprintAttemptContextAndFinalIdentity(t *testing.T) {
 	p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
 	ctx := WithCodexDevicePolicy(context.Background(), p)
