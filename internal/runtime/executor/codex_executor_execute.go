@@ -494,6 +494,8 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 
 	helps.StripCodexSessionInstructionMarker(doc, from)
 	url := strings.TrimSuffix(baseURL, "/") + "/responses/compact"
+	// Device fingerprint (deviceResolver.Resolve/ValidateInput/ApplyDoc) is applied
+	// inside cacheHelperDoc at codex_executor_request.go:210-218, not here.
 	httpReq, upstreamBody, err := e.cacheHelperDoc(ctx, from, url, req, doc, auth, opts.Headers, body)
 	if err != nil {
 		return resp, err

@@ -549,10 +549,9 @@ func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]
 		return nil
 	}
 	if !metadata.IsObject() {
-		// A non-object container (null, array, scalar) is not a valid
-		// installation carrier. When inject is false, preserve it unchanged
-		// to maintain historical compatibility. Explicit injection replaces it
-		// with the standard installation carrier before final payload rules.
+		// Non-object client_metadata (null, array, scalar) cannot carry installation ID.
+		// When inject=false: leave unchanged to preserve passthrough behavior.
+		// When inject=true: normalize to {} and inject installation ID (opt-in normalization).
 		if !inject {
 			return nil
 		}
