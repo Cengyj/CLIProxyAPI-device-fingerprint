@@ -17,8 +17,10 @@ It removes every client-supplied standalone `X-Codex-Installation-Id` header bef
 administrator header overrides. With `device-fingerprint-inject-missing: true` it
 then writes exactly one such header carrying the device ID, and adds
 `installation_id` to an existing valid turn object that lacks it. It never creates
-a turn metadata container or header. Invalid body turn metadata is deleted.
-Other metadata, large numbers, Unicode, and escaped strings retain their values.
+a turn metadata container or header when that field is absent. Existing body turn
+strings have separate recovery behavior, described below; malformed header values
+are always removed individually. Other members of valid metadata objects, large
+numbers, Unicode, and escaped strings retain their values.
 Duplicate device keys are normalized locally; duplicate outer `client_metadata`
 keys are rejected with a request-scoped 400 instead of forwarding an ambiguous
 identity. Invalid outer shapes remain subject to CPA's existing validation.
@@ -88,11 +90,36 @@ false remain distinguishable in configuration snapshots. True permits adding the
 installation field to a valid metadata object, creating that object when absent,
 and replacing a null/array/scalar `client_metadata` with the standard object
 carrier. It also writes the standalone `X-Codex-Installation-Id` header and fills
-`installation_id` in existing valid turn metadata that lacks it. It never creates a
-turn metadata container or header. With injection off, a non-object
-`client_metadata` reaches the upstream unchanged and no standalone installation
-header is sent. SIWC and steer/interrupt control frames never inject missing
-fields.
+`installation_id` in existing valid turn objects that lack it. The following
+built-in behavior applies to ordinary OAuth requests with `device` enabled,
+before final administrator rules. Here `ID` means the resolved installation ID;
+body turn strings remain JSON strings on the outer wire.
+
+| Input location and shape | Injection off | Injection on |
+|---|---|---|
+| Body turn string encoding an object with `installation_id` | Replace that member with `ID` | Replace that member with `ID` |
+| Body turn string encoding an object without `installation_id`, including `"{}"` | Preserve the object | Add `installation_id: ID`; preserve other members |
+| Existing body turn string containing invalid JSON, an encoded array/null/scalar, or the empty string | Delete the turn field | Rebuild the string as an object containing only `installation_id: ID` |
+| Body turn field itself is an array, object, number, boolean, or null (not a string) | Delete the turn field | Delete the turn field |
+| Body turn field absent | Leave absent | Leave absent |
+| Each turn header value encoding a valid object | Replace an existing `installation_id`; otherwise preserve | Replace or add `installation_id`; preserve other members |
+| Each invalid, non-object, or empty turn header value | Remove that value | Remove that value |
+| Turn header absent, or with no values | Leave absent/remove empty entry | Leave absent/remove empty entry |
+| `client_metadata` absent | Leave absent | Create an object with only `x-codex-installation-id: ID` |
+| `client_metadata` is null, an array, or another non-object | Preserve unchanged | Replace with an object with only `x-codex-installation-id: ID` |
+| `client_metadata` is an empty object | Preserve empty | Add `x-codex-installation-id: ID` |
+
+A turn header containing both valid and invalid values retains each valid object;
+it is removed entirely only when no valid values remain. An existing `{}` header
+value is valid and receives an installation key only with injection on. Missing
+turn containers are never created. An existing malformed body string is therefore
+different from an absent turn field or a non-string turn value.
+
+With injection off, no built-in standalone installation header is sent. The
+ordinary CPA off/default path also does not forward this client header, so this
+absence must not be attributed to device mode alone. SIWC and steer/interrupt
+control frames never inject missing fields; their body processing follows the
+injection-off column.
 
 These settings belong under `oauth.providers.codex`, not `upstream.codex`.
 Existing legacy `codex:` parsing, v8 migration, saving and YAML snapshots use the
@@ -113,8 +140,14 @@ Selection order:
    actually selects SIWC. The presence of SIWC credentials alone is insufficient.
 2. Valid explicit `codex_installation_id` in Attributes, then Metadata.
 3. `account_id`, falling back to the existing ID-token parser's
-   `chatgpt_account_id`. Explicit Team/Business/Enterprise/Edu plans include
-   `chatgpt_user_id` to distinguish members.
+   `chatgpt_account_id`. The exact workspace plan values `team`, `business`,
+   `enterprise`, `edu`, `self_serve_business_prolite`,
+   `self_serve_business_usage_based`, `free_workspace`,
+   `enterprise_cbp_usage_based`, `enterprise_cbp_automation`, and `education`
+   include `chatgpt_user_id` to distinguish members. Matching trims whitespace
+   and ignores case. Other plan values, including `free`, `plus`, `pro`, and
+   `prolite`, use the account alone; this is an explicit list, not a substring
+   or inferred multi-seat classification.
 4. Stable `auth.ID` when no safe account identity is available. With neither,
    convergence is skipped; unknown accounts never share a default identity.
 

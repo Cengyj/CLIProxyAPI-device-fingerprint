@@ -156,7 +156,12 @@ func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Aut
 	}
 	if identity.account != "" {
 		switch strings.ToLower(strings.TrimSpace(identity.plan)) {
-		case "team", "business", "enterprise", "edu":
+		case "team", "business", "enterprise", "edu",
+			"self_serve_business_prolite", "self_serve_business_usage_based",
+			"free_workspace", "enterprise_cbp_usage_based", "enterprise_cbp_automation",
+			"education":
+			// Multi-seat workspace plans use account+member so each member gets its own
+			// stable installation ID. This matches the sub2api device-mode contract.
 			if identity.user != "" {
 				policy.ID = codexDeviceUUID("account-user\x00" + identity.account + "\x00" + identity.user)
 				return policy
@@ -642,7 +647,7 @@ func codexDeviceRewriteTurnWith(raw, id string, injectMissing bool) (string, boo
 		if !injectMissing {
 			return "", false
 		}
-		// Rebuild as minimal metadata when injection is requested
+		// Rebuild as minimal metadata when injection is requested (body path).
 		return codexDeviceBuildMinimalTurnMetadata(id), true
 	}
 	root := ojson.Parse(raw)
@@ -650,7 +655,7 @@ func codexDeviceRewriteTurnWith(raw, id string, injectMissing bool) (string, boo
 		if !injectMissing {
 			return "", false
 		}
-		// Rebuild non-object as minimal metadata
+		// Rebuild non-object as minimal metadata (body path).
 		return codexDeviceBuildMinimalTurnMetadata(id), true
 	}
 	count := 0
@@ -709,6 +714,13 @@ func (p CodexDevicePolicy) ApplyHeaders(headers http.Header) {
 		case strings.EqualFold(key, "X-Codex-Turn-Metadata"):
 			updated := make([]string, 0, len(values))
 			for _, value := range values {
+				// In the header context, non-JSON and non-object values are always
+				// dropped; rebuilding them would silently discard unrelated fields.
+				// Valid objects reach codexDeviceRewriteTurnWith which may inject
+				// the installation_id when InjectMissing is true.
+				if !ojson.Valid(value) || !ojson.Parse(value).IsObject() {
+					continue
+				}
 				if rewritten, keep := codexDeviceRewriteTurnWith(value, p.ID, p.InjectMissing); keep {
 					updated = append(updated, rewritten)
 				}
