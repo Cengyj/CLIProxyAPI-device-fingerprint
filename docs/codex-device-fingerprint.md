@@ -13,9 +13,11 @@ The built-in stage rewrites an existing
 `installation_id` in the JSON string
 `client_metadata.x-codex-turn-metadata`. It also processes every case variant and
 value of `X-Codex-Turn-Metadata`, dropping invalid JSON-object values individually.
-It removes every standalone `X-Codex-Installation-Id` header before administrator
-header overrides. It does not create turn metadata or add `installation_id` to an
-existing turn object that lacks that key. Invalid body turn metadata is deleted.
+It removes every client-supplied standalone `X-Codex-Installation-Id` header before
+administrator header overrides. With `device-fingerprint-inject-missing: true` it
+then writes exactly one such header carrying the device ID, and adds
+`installation_id` to an existing valid turn object that lacks it. It never creates
+a turn metadata container or header. Invalid body turn metadata is deleted.
 Other metadata, large numbers, Unicode, and escaped strings retain their values.
 Duplicate device keys are normalized locally; duplicate outer `client_metadata`
 keys are rejected with a request-scoped 400 instead of forwarding an ambiguous
@@ -83,9 +85,14 @@ mode. Invalid explicit IDs fall through to valid lower-priority identity sources
 
 `device-fingerprint-inject-missing` is an optional boolean; omission and explicit
 false remain distinguishable in configuration snapshots. True permits adding the
-installation field to a valid metadata object, or creating that object when
-absent. It never converts null/array/scalar metadata into an object. SIWC and
-steer/interrupt control frames never inject missing fields.
+installation field to a valid metadata object, creating that object when absent,
+and replacing a null/array/scalar `client_metadata` with the standard object
+carrier. It also writes the standalone `X-Codex-Installation-Id` header and fills
+`installation_id` in existing valid turn metadata that lacks it. It never creates a
+turn metadata container or header. With injection off, a non-object
+`client_metadata` reaches the upstream unchanged and no standalone installation
+header is sent. SIWC and steer/interrupt control frames never inject missing
+fields.
 
 These settings belong under `oauth.providers.codex`, not `upstream.codex`.
 Existing legacy `codex:` parsing, v8 migration, saving and YAML snapshots use the
