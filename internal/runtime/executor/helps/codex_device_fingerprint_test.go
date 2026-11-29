@@ -382,14 +382,49 @@ func TestCodexDeviceFingerprintDocPrecisionDuplicatesAndIdempotence(t *testing.T
 }
 
 func TestCodexDeviceFingerprintDocShapesAndControl(t *testing.T) {
-	for _, raw := range []string{`[]`, `null`, `42`, `"text"`, `{"client_metadata":null}`, `{"client_metadata":[]}`, `{"client_metadata":"text"}`, `{"client_metadata":false}`, `{"client_metadata":{broken}`} {
+	// Non-object roots are left to the executor's existing request validation.
+	for _, raw := range []string{`[]`, `null`, `42`, `"text"`} {
 		doc := ojson.NewDocString(raw)
 		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
 		if err := p.ApplyDoc(doc, false); err != nil {
 			t.Fatal(err)
 		}
 		if doc.String() != raw {
-			t.Errorf("malformed shape changed: %s", raw)
+			t.Errorf("root-level malformed shape changed: %s", raw)
+		}
+	}
+	// Non-object client_metadata with inject=true should be normalized to objects
+	for _, raw := range []string{`{"client_metadata":null}`, `{"client_metadata":[]}`, `{"client_metadata":"text"}`, `{"client_metadata":false}`} {
+		doc := ojson.NewDocString(raw)
+		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
+		if err := p.ApplyDoc(doc, false); err != nil {
+			t.Fatal(err)
+		}
+		meta := doc.Get("client_metadata")
+		if !meta.IsObject() || meta.Get(codexDeviceInstallation).String() != codexDeviceTestID {
+			t.Errorf("inject=true did not normalize non-object client_metadata: %s", doc.String())
+		}
+	}
+	// Non-object client_metadata with inject=false should remain unchanged
+	for _, raw := range []string{`{"client_metadata":null}`, `{"client_metadata":[]}`, `{"client_metadata":"text"}`, `{"client_metadata":false}`} {
+		doc := ojson.NewDocString(raw)
+		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: false}
+		if err := p.ApplyDoc(doc, false); err != nil {
+			t.Fatal(err)
+		}
+		if doc.String() != raw {
+			t.Errorf("inject=false changed non-object client_metadata: %s", raw)
+		}
+	}
+	// Broken JSON should still be unchanged
+	for _, raw := range []string{`{"client_metadata":{broken}`} {
+		doc := ojson.NewDocString(raw)
+		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
+		if err := p.ApplyDoc(doc, false); err != nil {
+			t.Fatal(err)
+		}
+		if doc.String() != raw {
+			t.Errorf("broken JSON changed: %s", raw)
 		}
 	}
 	for _, control := range []bool{false, true} {
@@ -602,5 +637,78 @@ func TestCodexDeviceFingerprintInjectMissingTurnAndHeader(t *testing.T) {
 	turn2 := ojson.Parse(doc2.Get("client_metadata." + codexDeviceTurnMetadata).String())
 	if turn2.Get("installation_id").Exists() || turn2.Get("session_id").String() != "s" {
 		t.Fatalf("inject=false changed no-key turn: %s", doc2.String())
+	}
+}
+
+func TestCodexDeviceFingerprintNonObjectNormalization(t *testing.T) {
+	deviceID := codexDeviceTestID
+
+	// Test that non-object client_metadata containers are normalized to objects
+	// with the installation ID when inject-missing=true.
+	testCases := []struct {
+		name  string
+		input string
+	}{
+		{"null", `{"client_metadata":null}`},
+		{"array", `{"client_metadata":[]}`},
+		{"nonempty-array", `{"client_metadata":[{"keep":900719925474099312345}]}`},
+		{"string", `{"client_metadata":"old-value"}`},
+		{"boolean", `{"client_metadata":false}`},
+		{"number", `{"client_metadata":900719925474099312345}`},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name+"_inject=true", func(t *testing.T) {
+			doc := ojson.NewDocString(tc.input)
+			policy := CodexDevicePolicy{Enabled: true, ID: deviceID, InjectMissing: true}
+
+			if err := policy.ApplyDoc(doc, false); err != nil {
+				t.Fatal(err)
+			}
+
+			meta := doc.Get("client_metadata")
+			// When inject=true, non-object containers should be normalized to
+			// objects containing the installation ID
+			if !meta.IsObject() {
+				t.Errorf("client_metadata not normalized to object, got: %s", doc.String())
+			}
+			gotID := meta.Get(codexDeviceInstallation).String()
+			if gotID != deviceID {
+				t.Errorf("installation ID not injected, got %q, want %q", gotID, deviceID)
+			}
+		})
+	}
+
+	// When inject=false, non-object containers should remain unchanged
+	for _, tc := range testCases {
+		t.Run(tc.name+"_inject=false", func(t *testing.T) {
+			doc := ojson.NewDocString(tc.input)
+			policy := CodexDevicePolicy{Enabled: true, ID: deviceID, InjectMissing: false}
+
+			if err := policy.ApplyDoc(doc, false); err != nil {
+				t.Fatal(err)
+			}
+
+			if doc.String() != tc.input {
+				t.Errorf("inject=false changed non-object container: got %s, want %s", doc.String(), tc.input)
+			}
+		})
+	}
+	for _, tc := range testCases {
+		for _, boundary := range []string{"off", "missing-id", "siwc", "control"} {
+			t.Run(tc.name+"_"+boundary, func(t *testing.T) {
+				doc := ojson.NewDocString(tc.input)
+				policy := CodexDevicePolicy{Enabled: boundary != "off", ID: deviceID, InjectMissing: true, SIWC: boundary == "siwc"}
+				if boundary == "missing-id" {
+					policy.ID = ""
+				}
+				if err := policy.ApplyDoc(doc, boundary == "control"); err != nil {
+					t.Fatal(err)
+				}
+				if doc.String() != tc.input {
+					t.Fatalf("excluded request changed: %s", doc.String())
+				}
+			})
+		}
 	}
 }

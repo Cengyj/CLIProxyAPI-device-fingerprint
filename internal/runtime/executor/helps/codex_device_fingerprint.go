@@ -550,10 +550,17 @@ func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]
 	}
 	if !metadata.IsObject() {
 		// A non-object container (null, array, scalar) is not a valid
-		// installation carrier. CPA's verified behavior is to leave it
-		// unchanged rather than coerce it; this preserves existing semantics
-		// for downstream and avoids the fidelity issues observed in sub2api.
-		return nil
+		// installation carrier. When inject is false, preserve it unchanged
+		// to maintain historical compatibility. Explicit injection replaces it
+		// with the standard installation carrier before final payload rules.
+		if !inject {
+			return nil
+		}
+		normalized := ojson.NewDocString(`{}`)
+		if errSet := normalized.Set(codexDeviceInstallation, p.ID); errSet != nil {
+			return errSet
+		}
+		return doc.SetRaw("client_metadata", normalized.String())
 	}
 	installationCount, turnCount := 0, 0
 	var turn ojson.Result
