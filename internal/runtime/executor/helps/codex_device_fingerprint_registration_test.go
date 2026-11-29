@@ -4,7 +4,56 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
+
+func TestCodexDeviceFingerprintDistinctRawCredentialIDs(t *testing.T) {
+	for _, id := range []string{" member.json", "member.json ", "\tmember.json", "\u3000member.json"} {
+		t.Run(fmt.Sprintf("id=%q", id), func(t *testing.T) {
+			manager := cliproxyauth.NewManager(nil, nil, nil)
+			cfg := codexDeviceTestConfig()
+			first := codexDeviceTestAuth("member.json", "workspace")
+			first.Metadata["plan_type"] = "team"
+			first.Metadata["chatgpt_user_id"] = "member-a"
+			first.Metadata["access_token"] = "synthetic-a"
+			one, errRegister := manager.Register(t.Context(), first)
+			if errRegister != nil {
+				t.Fatal(errRegister)
+			}
+			second := codexDeviceTestAuth(id, "workspace")
+			second.Metadata["plan_type"] = "team"
+			second.Metadata["access_token"] = "synthetic-b"
+			two, errRegisterSecond := manager.Register(t.Context(), second)
+			if errRegisterSecond != nil {
+				t.Fatal(errRegisterSecond)
+			}
+			if one.ID == two.ID || one.RegistrationEpoch != two.RegistrationEpoch {
+				t.Fatal("test requires distinct records with the same per-record epoch")
+			}
+			for _, record := range []*cliproxyauth.Auth{one, two} {
+				if _, ok := manager.GetByID(record.ID); !ok {
+					t.Fatal("registered credential missing")
+				}
+			}
+			var warm, cold CodexDeviceResolver
+			firstID := warm.Resolve(cfg, one, false, codexDeviceTestURL).ID
+			want := cold.Resolve(cfg, two, false, codexDeviceTestURL).ID
+			if got := warm.Resolve(cfg, two, false, codexDeviceTestURL).ID; got != want {
+				t.Fatalf("distinct credential borrowed another member: got %q, want %q", got, want)
+			}
+			// Public fallback vectors remain unchanged; only cache ownership uses
+			// the exact record ID used by registration and version tracking.
+			if want != "f3683789-dee2-41ec-bea2-5efca3e84dd9" {
+				t.Fatalf("deployed auth-ID fallback changed: %q", want)
+			}
+			delete(one.Metadata, "chatgpt_user_id")
+			if got := warm.Resolve(cfg, one, false, codexDeviceTestURL).ID; got != firstID {
+				t.Fatal("same-record sparse recovery lost its own member hint")
+			}
+		})
+	}
+}
 
 func TestCodexDeviceFingerprintConcurrentRegistrationHints(t *testing.T) {
 	var resolver CodexDeviceResolver
@@ -79,6 +128,72 @@ func TestCodexDeviceFingerprintLateVersionDoesNotReadCurrentHints(t *testing.T) 
 	current.Generation++
 	if got := resolver.Resolve(cfg, current, false, codexDeviceTestURL).ID; got != "fd5de10e-f853-4dd0-92f4-ece041b115a9" {
 		t.Fatalf("compatible renewal lost the current member hint: %q", got)
+	}
+}
+
+func TestCodexDeviceFingerprintUnchangedHitRefreshesLRU(t *testing.T) {
+	var resolver CodexDeviceResolver
+	cfg := codexDeviceTestConfig()
+	first := codexDeviceTestAuth("lru-0", "acc-team-1")
+	first.RegistrationEpoch, first.CredentialVersion, first.Generation = 1, 1, 1
+	first.Metadata["plan_type"] = "team"
+	first.Metadata["chatgpt_user_id"] = "user-aaa"
+	want := resolver.Resolve(cfg, first, false, codexDeviceTestURL).ID
+	for i := 1; i < codexDeviceCacheLimit; i++ {
+		other := first.Clone()
+		other.ID = fmt.Sprintf("lru-%d", i)
+		resolver.Resolve(cfg, other, false, codexDeviceTestURL)
+	}
+	// The oldest entry is unchanged, but accessing it must still protect it
+	// from the next eviction and preserve its member for a sparse snapshot.
+	resolver.Resolve(cfg, first, false, codexDeviceTestURL)
+	newest := first.Clone()
+	newest.ID = "lru-new"
+	resolver.Resolve(cfg, newest, false, codexDeviceTestURL)
+	if resolver.entries[codexDeviceCacheKey{id: first.ID, registrationEpoch: 1}] == nil {
+		t.Fatal("unchanged hit did not protect the accessed entry from eviction")
+	}
+	if resolver.entries[codexDeviceCacheKey{id: "lru-1", registrationEpoch: 1}] != nil {
+		t.Fatal("least recently accessed entry was not evicted")
+	}
+	delete(first.Metadata, "chatgpt_user_id")
+	if got := resolver.Resolve(cfg, first, false, codexDeviceTestURL).ID; got != want {
+		t.Fatalf("unchanged hit lost the cached member: got %q, want %q", got, want)
+	}
+	if len(resolver.entries) != codexDeviceCacheLimit || resolver.recent.Len() != codexDeviceCacheLimit {
+		t.Fatal("unchanged hit altered the cache capacity")
+	}
+}
+
+func TestCodexDeviceFingerprintUnchangedIdentityAdvancesOrdering(t *testing.T) {
+	for _, metadataOnly := range []bool{false, true} {
+		t.Run(map[bool]string{false: "credential-version", true: "metadata-generation"}[metadataOnly], func(t *testing.T) {
+			var resolver CodexDeviceResolver
+			cfg := codexDeviceTestConfig()
+			old := codexDeviceTestAuth("commercial-readd.json", "acc-team-1")
+			old.RegistrationEpoch, old.CredentialVersion, old.Generation = 1, 1, 1
+			old.Metadata["plan_type"] = "team"
+			old.Metadata["chatgpt_user_id"] = "user-aaa"
+			want := resolver.Resolve(cfg, old, false, codexDeviceTestURL).ID
+			current := old.Clone()
+			if metadataOnly {
+				current.Generation++
+			} else {
+				current.CredentialVersion++
+			}
+			// The identity is equal; its ordering fence must still advance.
+			if got := resolver.Resolve(cfg, current, false, codexDeviceTestURL).ID; got != want {
+				t.Fatalf("unchanged identity drifted on renewal: %q", got)
+			}
+			delete(old.Metadata, "chatgpt_user_id")
+			if got := resolver.Resolve(cfg, old, false, codexDeviceTestURL).ID; got != "1f7c8a7d-7eeb-467e-ab70-17efd065999f" {
+				t.Fatalf("old snapshot borrowed a member after an unchanged identity advanced: %q", got)
+			}
+			delete(current.Metadata, "chatgpt_user_id")
+			if got := resolver.Resolve(cfg, current, false, codexDeviceTestURL).ID; got != want {
+				t.Fatalf("late snapshot displaced the current member: got %q, want %q", got, want)
+			}
+		})
 	}
 }
 

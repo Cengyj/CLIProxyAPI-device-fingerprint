@@ -198,8 +198,11 @@ compact forms, nil IDs and other versions are rejected.
 Normal account-derived IDs survive token refresh, email removal, credential object
 replacement, file renaming and process restart when account identity is unchanged.
 Each automatic Codex executor shares at most 512 recent identity hints between
-its HTTP and WS implementations in a mutex-protected LRU;
-there are no token caches, background workers, database changes or per-request
+its HTTP and WS implementations in a mutex-protected LRU.
+Hint ownership uses the exact credential record ID and registration epoch, so
+records whose IDs differ only in whitespace do not borrow each other's hints.
+This does not change the existing auth-ID fallback seed normalization.
+There are no token caches, background workers, database changes or per-request
 credential writes. Hints fill temporarily missing fields only for a compatible
 account, and cannot mix a new account with the previous account's user/plan.
 If partial metadata contradicts a cached member while its account is absent, the
