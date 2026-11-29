@@ -1266,7 +1266,9 @@ oauth:
       # For gradual rollout, keep off and set codex_device_fingerprint: device in selected auth metadata.
       # Session, thread, turn, window, and cache identifiers keep their existing behavior.
       device-fingerprint-mode: off
-      # Only add a missing body installation field when true; SIWC and control frames never inject it.
+      # When true, add the body installation field and X-Codex-Installation-Id header,
+      # fill installation_id in existing valid turn metadata, and normalize non-object client_metadata.
+      # SIWC requests and control frames never inject body fields.
       # Explicit user payload/header rules retain their existing final priority.
       device-fingerprint-inject-missing: false
 

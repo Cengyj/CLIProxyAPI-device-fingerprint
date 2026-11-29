@@ -48,8 +48,21 @@ func FuzzCodexDeviceFingerprintPayload(f *testing.F) {
 		}
 		before, after := ojson.GetBytes(raw, "client_metadata"), ojson.GetBytes(wire, "client_metadata")
 		if !before.IsObject() {
-			if before.Raw != after.Raw {
-				t.Fatal("non-object metadata changed")
+			// Non-object client_metadata should be normalized when inject=true (and not SIWC/control)
+			shouldNormalize := inject && !siwc && !control
+			if shouldNormalize {
+				// After normalization, should be an object with installation ID
+				if !after.IsObject() {
+					t.Fatal("non-object metadata not normalized to object when inject=true")
+				}
+				if after.Get("x-codex-installation-id").String() != id {
+					t.Fatal("normalized metadata missing or incorrect installation ID")
+				}
+			} else {
+				// Should remain unchanged when inject=false or SIWC or control
+				if before.Raw != after.Raw {
+					t.Fatal("non-object metadata changed when inject=false or SIWC or control")
+				}
 			}
 		} else {
 			unknown := func(value ojson.Result) []string {
