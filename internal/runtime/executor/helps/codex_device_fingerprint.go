@@ -630,18 +630,28 @@ func codexDeviceDeleteAll(doc *ojson.Doc, path string) error {
 
 // codexDeviceRewriteTurn rewrites the installation_id inside a turn JSON string.
 // When injectMissing is true and the key is absent, it is inserted.
-// Values that are not valid JSON objects are dropped regardless of injectMissing.
+// Values that are not valid JSON objects are dropped when injectMissing is false;
+// when injectMissing is true, they are rebuilt as minimal metadata containing only
+// the installation_id, matching sub2api's reconstruction semantics.
 func codexDeviceRewriteTurn(raw, id string) (string, bool) {
 	return codexDeviceRewriteTurnWith(raw, id, false)
 }
 
 func codexDeviceRewriteTurnWith(raw, id string, injectMissing bool) (string, bool) {
 	if !ojson.Valid(raw) {
-		return "", false
+		if !injectMissing {
+			return "", false
+		}
+		// Rebuild as minimal metadata when injection is requested
+		return codexDeviceBuildMinimalTurnMetadata(id), true
 	}
 	root := ojson.Parse(raw)
 	if !root.IsObject() {
-		return "", false
+		if !injectMissing {
+			return "", false
+		}
+		// Rebuild non-object as minimal metadata
+		return codexDeviceBuildMinimalTurnMetadata(id), true
 	}
 	count := 0
 	already := true
@@ -670,6 +680,14 @@ func codexDeviceRewriteTurnWith(raw, id string, injectMissing bool) (string, boo
 		return "", false
 	}
 	return doc.String(), true
+}
+
+// codexDeviceBuildMinimalTurnMetadata constructs a minimal turn_metadata object
+// containing only the installation_id field. Used when rebuilding malformed metadata.
+func codexDeviceBuildMinimalTurnMetadata(id string) string {
+	doc := ojson.NewDoc([]byte("{}"))
+	_ = doc.Set("installation_id", id)
+	return doc.String()
 }
 
 // ApplyHeaders runs before administrator header overrides. It does not mutate
