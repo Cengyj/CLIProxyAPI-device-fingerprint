@@ -226,7 +226,7 @@ func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.F
 func (e *CodexExecutor) cacheHelperDocWithPolicy(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options, sourceBody []byte, devicePolicy helps.CodexDevicePolicy) (*http.Request, []byte, error) {
 	headers := opts.Headers
 	if devicePolicy.SessionMode() && devicePolicy.PreparedSessionIDs.IsZero() {
-		prepareCodexHTTPLogicalTurn(ctx, req, opts, &devicePolicy, false)
+		e.prepareCodexHTTPLogicalTurn(ctx, auth, req, opts, &devicePolicy, false)
 	}
 	var cache helps.CodexCache
 	if sourceFormatEqual(from, sdktranslator.FormatClaude) {
@@ -457,7 +457,7 @@ func doCodexRequest(client *http.Client, req *http.Request, auth *cliproxyauth.A
 	plainReq.Header = req.Header.Clone()
 	plainReq.Header.Del("Content-Encoding")
 	policy, _ := helps.CodexDevicePolicyFromContext(req.Context())
-	if policy.PreparedSessionIDs.IsZero() {
+	if !policy.OrdinaryHTTPHeaders && policy.PreparedSessionIDs.IsZero() {
 		prepareHeaders(plainReq)
 	} else {
 		// Both payload rules and final credential/model headers belong to this attempt.
@@ -497,10 +497,14 @@ func applyModelHeaderOverrides(headers http.Header, modelName string) {
 
 func applyCodexResponseModelHeaderRules(req *http.Request, modelName string) {
 	policy, _ := helps.CodexDevicePolicyFromContext(req.Context())
-	applyCodexModelHeaderRules(req.Header, modelName, policy.UsesSessionHeaderRules())
+	applyCodexModelHeaderPolicy(req.Header, modelName, policy.UsesSessionHeaderRules() || policy.OrdinaryHTTPHeaders, !policy.OrdinaryHTTPHeaders)
 }
 
 func applyCodexModelHeaderRules(headers http.Header, modelName string, sessionAliases bool) {
+	applyCodexModelHeaderPolicy(headers, modelName, sessionAliases, true)
+}
+
+func applyCodexModelHeaderPolicy(headers http.Header, modelName string, sessionAliases, allowMacSessionFallback bool) {
 	overrides := registry.ModelOverrideHeaders(modelName)
 	if len(overrides) == 0 {
 		return
@@ -519,7 +523,7 @@ func applyCodexModelHeaderRules(headers http.Header, modelName string, sessionAl
 	for key, value := range overrides {
 		headers.Set(key, value)
 	}
-	if strings.Contains(headers.Get("User-Agent"), "Mac OS") && codexSessionHeaderValue(headers) == "" {
+	if allowMacSessionFallback && strings.Contains(headers.Get("User-Agent"), "Mac OS") && codexSessionHeaderValue(headers) == "" {
 		headers.Set("Session_id", uuid.NewString())
 	}
 }
@@ -732,7 +736,7 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 // administrator rule for either spelling takes precedence over both built-ins.
 func applyCodexCredentialHeaders(req *http.Request, attrs map[string]string, source http.Header, policy helps.CodexDevicePolicy, ids helps.CodexDeviceSessionIDs) {
 	policy.ApplyHeadersFromSource(req.Header, source)
-	if !ids.IsZero() && !policy.SIWC {
+	if !ids.IsZero() && !policy.SIWC && !policy.OrdinaryHTTPHeaders {
 		for _, name := range []string{"Session-Id", "Session_id"} {
 			if values := helps.HeaderValuesCaseInsensitive(source, name); len(values) != 0 {
 				deleteHeaderCaseInsensitive(req.Header, name)
@@ -741,8 +745,9 @@ func applyCodexCredentialHeaders(req *http.Request, attrs map[string]string, sou
 		}
 	}
 	policy.ApplySessionHeaders(req.Header, ids)
+	policy.ApplyResponsesHeaders(req.Header, ids)
 	var builtinAliases http.Header
-	if policy.UsesSessionHeaderRules() {
+	if policy.UsesSessionHeaderRules() || policy.OrdinaryHTTPHeaders {
 		for attr := range attrs {
 			name, ok := strings.CutPrefix(attr, "header:")
 			if ok && codexSessionHeaderKey(strings.TrimSpace(name)) {

@@ -204,7 +204,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 	sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLDoc(ctx, "codex executor", doc, isCompat, targetModel, baseURL)
 
-	root := prepareCodexHTTPLogicalTurn(ctx, req, opts, &devicePolicy, true)
+	root := e.prepareCodexHTTPLogicalTurn(ctx, auth, req, opts, &devicePolicy, true)
 	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, isCompactionSummary, devicePolicy.InstructionOwner(auth, root))
 	if errSession != nil {
 		return resp, errSession

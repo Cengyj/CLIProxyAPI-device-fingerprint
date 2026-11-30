@@ -55,7 +55,11 @@ func TestCodexResponsesOutboundTurnReceiver(t *testing.T) {
 					t.Error("unknown metadata changed")
 				}
 				if !public {
-					if cache != "root" || request != headers.Get("X-Client-Request-Id") || turn != ojson.GetBytes(raw, "client_metadata.turn_id").Str {
+					wantRequest := headers.Values("X-Client-Request-Id")
+					if mode == "device" {
+						wantRequest = nil
+					}
+					if cache != "root" || !reflect.DeepEqual(r.headers.Values("X-Client-Request-Id"), wantRequest) || turn != ojson.GetBytes(raw, "client_metadata.turn_id").Str {
 						t.Errorf("mode %s changed input request, turn or cache", mode)
 					}
 					continue
@@ -234,6 +238,12 @@ func TestCodexResponsesOutboundScope(t *testing.T) {
 			if path == "siwc" {
 				if attempt.headers.Get("X-Client-Request-Id") != "root" {
 					t.Fatalf("SIWC request ID %q", attempt.headers.Get("X-Client-Request-Id"))
+				}
+			} else if path == "downgraded" {
+				for _, name := range []string{"Session-Id", "Session_id", "Conversation_id", "Thread-Id", "X-Client-Request-Id"} {
+					if len(attempt.headers.Values(name)) != 0 {
+						t.Fatalf("downgraded credential produced %s", name)
+					}
 				}
 			} else if attempt.headers.Get("X-Client-Request-Id") != "client" {
 				t.Fatal("rewrote non-ordinary request ID")

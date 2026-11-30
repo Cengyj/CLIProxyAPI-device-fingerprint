@@ -78,7 +78,10 @@ type CodexDevicePolicy struct {
 	SIWC                  bool
 	RegularOAuthResponses bool // selected grant and parsed route, independently of source protocol
 	// credentialSubject binds active sockets independently of administrator-chosen IDs.
-	credentialSubject [32]byte
+	credentialSubject   [32]byte
+	OrdinaryHTTPHeaders bool // original native input, ordinary HTTP transport and eligible OAuth attempt
+	conversationID      string
+	stablePrincipal     [sha256.Size]byte
 	// sessionID is derived exclusively from stable identity evidence for the selected grant.
 	sessionID         string
 	sessionDowngraded bool
@@ -212,6 +215,17 @@ func codexDeviceEffectiveMode(cfg *config.Config, auth *cliproxyauth.Auth) (stri
 	return config.ParseCodexDeviceFingerprintMode(raw)
 }
 
+func codexDeviceGrantIdentity(auth *cliproxyauth.Auth) (idToken string, memberCleared bool) {
+	_, tokenPresent := auth.Metadata["id_token"]
+	idToken = codexDeviceMetadataString(auth, "id_token")
+	if !tokenPresent {
+		idToken = strings.TrimSpace(auth.Attributes["id_token"])
+	}
+	_, memberPresent := auth.Metadata["chatgpt_user_id"]
+	memberCleared = memberPresent && codexDeviceMetadataString(auth, "chatgpt_user_id") == ""
+	return idToken, memberCleared
+}
+
 // A live duplex keeps its handshake policy, but must still resolve the current
 // credential's identity and check its route before sending on that connection.
 func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bool, targetURL string, mode CodexDeviceMode) CodexDevicePolicy {
@@ -235,12 +249,7 @@ func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bo
 		return CodexDevicePolicy{}
 	}
 	_, tokenPresent := auth.Metadata["id_token"]
-	idToken := codexDeviceMetadataString(auth, "id_token")
-	if !tokenPresent {
-		idToken = strings.TrimSpace(auth.Attributes["id_token"])
-	}
-	_, memberPresent := auth.Metadata["chatgpt_user_id"]
-	memberCleared := memberPresent && codexDeviceMetadataString(auth, "chatgpt_user_id") == ""
+	idToken, memberCleared := codexDeviceGrantIdentity(auth)
 	identity := r.accountIdentity(auth, idToken, memberCleared)
 	if siwcBearer != "" {
 		// The outer bearer still guards cached member hints. Only the
@@ -260,8 +269,10 @@ func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bo
 		policy.credentialSubject = identity.subject(bearer, subjects, hasSubject, memberCleared)
 	}
 	if policy.SessionMode() {
-		policy.sessionID = r.publicSessionID(auth, subjects, memberCleared, useSIWC, siwc, bearer, idToken)
-		if policy.sessionID == "" {
+		policy.stablePrincipal = r.stablePrincipal(auth, subjects, memberCleared, useSIWC, siwc, bearer, idToken)
+		if policy.stablePrincipal != ([sha256.Size]byte{}) {
+			policy.sessionID = codexDeviceStableSessionUUID(policy.stablePrincipal)
+		} else {
 			policy.sessionDowngraded = true
 			// Sparse installation recovery may borrow the preceding member. It
 			// cannot authorize a bearer with no proof of who now owns the grant.

@@ -52,7 +52,7 @@ func (r *CodexDeviceResolver) publicSessionAccount(auth *cliproxyauth.Auth, idTo
 	return identity, consistent
 }
 
-func (r *CodexDeviceResolver) publicSessionID(auth *cliproxyauth.Auth, subjects [2]codexauth.JWTSubject, memberCleared, useSIWC bool, siwc map[string]any, bearer, idToken string) string {
+func (r *CodexDeviceResolver) stablePrincipal(auth *cliproxyauth.Auth, subjects [2]codexauth.JWTSubject, memberCleared, useSIWC bool, siwc map[string]any, bearer, idToken string) [sha256.Size]byte {
 	var identity codexDeviceAccount
 	if useSIWC {
 		// Nested credentials can represent a different principal from the outer
@@ -65,7 +65,7 @@ func (r *CodexDeviceResolver) publicSessionID(auth *cliproxyauth.Auth, subjects 
 		identity, consistent = r.publicSessionAccount(auth, idToken, memberCleared)
 		if !consistent {
 			r.warn(codexWarnSessionConflict, "session-conflicting-identity")
-			return ""
+			return [sha256.Size]byte{}
 		}
 		_, accountPresent := auth.Metadata["account_id"]
 		if memberCleared || accountPresent && identity.account == "" {
@@ -94,7 +94,7 @@ func (r *CodexDeviceResolver) publicSessionID(auth *cliproxyauth.Auth, subjects 
 			!codexMergeClaim(&issuer, claims.Issuer) ||
 			!codexMergeClaim(&sub, claims.Subject) {
 			r.warn(codexWarnSessionConflict, "session-conflicting-identity")
-			return ""
+			return [sha256.Size]byte{}
 		}
 		if !strings.Contains(token, ".") {
 			continue
@@ -106,20 +106,20 @@ func (r *CodexDeviceResolver) publicSessionID(auth *cliproxyauth.Auth, subjects 
 		plan := strings.ToLower(strings.TrimSpace(tokenClaims.CodexAuthInfo.ChatgptPlanType))
 		if !codexMergeClaim(&identity.plan, plan) {
 			r.warn(codexWarnSessionConflict, "session-conflicting-identity")
-			return ""
+			return [sha256.Size]byte{}
 		}
 	}
 	if identity.account != "" {
 		switch strings.ToLower(identity.plan) {
 		case "free", "go", "plus", "pro", "prolite":
-			return codexDeviceStableSessionUUID(codexSessionDigest("session-account", identity.account))
+			return codexSessionDigest("session-account", identity.account)
 		}
 	}
 	if identity.account != "" && identity.user != "" {
-		return codexDeviceStableSessionUUID(codexSessionDigest("session-member", identity.account, identity.user))
+		return codexSessionDigest("session-member", identity.account, identity.user)
 	}
 	if issuer != "" && sub != "" {
-		return codexDeviceStableSessionUUID(codexSessionDigest("session-oidc", issuer, sub, identity.account))
+		return codexSessionDigest("session-oidc", issuer, sub, identity.account)
 	}
 	switch {
 	case useSIWC:
@@ -129,7 +129,27 @@ func (r *CodexDeviceResolver) publicSessionID(auth *cliproxyauth.Auth, subjects 
 	default:
 		r.warn(codexWarnSessionMember, "session-member-unproved")
 	}
-	return ""
+	return [sha256.Size]byte{}
+}
+
+// PrepareResponsesHeaders binds only this ordinary HTTP attempt to its original
+// cache source. Installation fallback and socket continuity cannot prove a member.
+func (r *CodexDeviceResolver) PrepareResponsesHeaders(p *CodexDevicePolicy, auth *cliproxyauth.Auth, caller, cacheKey string) {
+	p.OrdinaryHTTPHeaders = true
+	if caller == "" || cacheKey == "" || p.sessionDowngraded {
+		return
+	}
+	principal := p.stablePrincipal
+	if p.Mode == CodexDeviceModeDevice {
+		bearer := codexDeviceMetadataString(auth, "access_token")
+		idToken, memberCleared := codexDeviceGrantIdentity(auth)
+		subjects, _ := codexSocketTokenSubjects(bearer, idToken)
+		principal = r.stablePrincipal(auth, subjects, memberCleared, false, nil, bearer, idToken)
+	}
+	if principal != ([sha256.Size]byte{}) {
+		digest := codexSessionDigest("responses-conversation", caller, hex.EncodeToString(principal[:]), cacheKey)
+		p.conversationID = hex.EncodeToString(digest[:])
+	}
 }
 
 func codexMergeClaim(resolved *string, claim string) bool {
@@ -479,6 +499,31 @@ func (p CodexDevicePolicy) ApplySessionHeaders(target http.Header, ids CodexDevi
 		if !window {
 			target.Set("X-Codex-Window-Id", ids.WindowID)
 		}
+	}
+}
+
+// ApplyResponsesHeaders replaces the five standalone fields on the upstream
+// copy. The original headers remain available to dynamic credential rules.
+func (p CodexDevicePolicy) ApplyResponsesHeaders(target http.Header, ids CodexDeviceSessionIDs) {
+	if !p.OrdinaryHTTPHeaders {
+		return
+	}
+	for key := range target {
+		switch strings.ToLower(key) {
+		case "session-id", "session_id", "conversation_id", "thread-id", "x-client-request-id":
+			delete(target, key)
+		}
+	}
+	if p.conversationID != "" {
+		target.Set("Conversation_id", p.conversationID)
+	}
+	if !ids.IsZero() {
+		target.Set("Session-Id", ids.SessionID)
+		target.Set("Session_id", ids.SessionID)
+		target.Set("Thread-Id", ids.ThreadID)
+		target.Set("X-Client-Request-Id", ids.ThreadID)
+	} else if p.conversationID != "" {
+		target.Set("Session_id", p.conversationID)
 	}
 }
 

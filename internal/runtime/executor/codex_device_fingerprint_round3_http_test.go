@@ -150,7 +150,11 @@ func TestCodexDeviceFingerprintNonObjectClientMetadataHTTPWire(t *testing.T) {
 					if turn.Get("installation_id").String() != fingerprintHTTPID || turn.Get("turn_id").String() != "turn-original" || turn.Get("big").Raw != "900719925474099312345" {
 						t.Fatalf("wrong turn header: %s", got.headers.Get("X-Codex-Turn-Metadata"))
 					}
-					if got.headers.Get("X-Client-Request-Id") != "request-original" || !reflect.DeepEqual(headers, before) {
+					var wantRequest []string
+					if route == "compact" {
+						wantRequest = []string{"request-original"}
+					}
+					if !reflect.DeepEqual(got.headers.Values("X-Client-Request-Id"), wantRequest) || !reflect.DeepEqual(headers, before) {
 						t.Fatal("request identity or caller headers changed")
 					}
 				})

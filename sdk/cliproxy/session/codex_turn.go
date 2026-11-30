@@ -47,6 +47,7 @@ type CodexTurnSource struct {
 	parent            CodexSessionRoot
 	turn              CodexLogicalTurn
 	responsesTurn     *CodexResponsesTurn
+	cacheEvidence     *codexResponsesCacheEvidence
 }
 
 func NewCodexTurnSource(req executor.Request, opts executor.Options, parentRoot ...CodexSessionRoot) *CodexTurnSource {
@@ -111,26 +112,43 @@ func (s *CodexTurnSource) ResponsesTurn() CodexResponsesTurn {
 		s.responsesTurn = &CodexResponsesTurn{
 			ID:              uuid.Must(uuid.NewV7()).String(),
 			StartedMS:       started,
-			SessionCacheKey: originalCodexSessionCacheKey(s.body),
+			SessionCacheKey: s.responsesCacheLocked().sessionCacheKey,
 		}
 	}
 	return *s.responsesTurn
 }
 
-func originalCodexSessionCacheKey(body []byte) string {
+// ResponsesCacheSource identifies the original native protocol even when no
+// usable cache key is present. Its caller comes from gateway execution metadata.
+func (s *CodexTurnSource) ResponsesCacheSource() (cacheKey, caller string, native bool) {
+	if s.format != translator.FormatOpenAIResponse {
+		return "", "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.responsesCacheLocked().normalizedKey, s.caller, true
+}
+
+type codexResponsesCacheEvidence struct {
+	normalizedKey   string // conversation header source
+	sessionCacheKey string // exact original value, only when it matched the flat body session
+}
+
+func (s *CodexTurnSource) responsesCacheLocked() *codexResponsesCacheEvidence {
+	if s.cacheEvidence == nil {
+		evidence := originalCodexCacheEvidence(s.body)
+		s.cacheEvidence = &evidence
+	}
+	return s.cacheEvidence
+}
+
+func originalCodexCacheEvidence(body []byte) (e codexResponsesCacheEvidence) {
 	root := util.ParseGJSONBytesNoCopy(body)
 	cache := root.Get("prompt_cache_key")
 	if cache.Type != ojson.String || strings.TrimSpace(cache.Str) == "" {
-		return ""
+		return e
 	}
-	meta := root.Get("client_metadata")
-	session := meta.Get("session_id")
-	if !meta.IsObject() || session.Type != ojson.String || cache.Str != session.Str {
-		return ""
-	}
-	// A first-match lookup alone cannot prove equality in the presence of
-	// duplicate keys (including escaped spellings). Walk only matching inputs.
-	var caches, metadata, sessions int
+	var caches, metadata int
 	root.ForEach(func(key, _ ojson.Result) bool {
 		switch key.Str {
 		case "prompt_cache_key":
@@ -138,18 +156,28 @@ func originalCodexSessionCacheKey(body []byte) string {
 		case "client_metadata":
 			metadata++
 		}
-		return caches <= 1 && metadata <= 1
+		return caches <= 1
 	})
+	if caches != 1 || !root.IsObject() || !ojson.ValidBytes(body) {
+		return e
+	}
+	e.normalizedKey = strings.TrimSpace(cache.Str)
+	meta := root.Get("client_metadata")
+	session := meta.Get("session_id")
+	if metadata != 1 || !meta.IsObject() || session.Type != ojson.String || cache.Str != session.Str {
+		return e
+	}
+	var sessions int
 	meta.ForEach(func(key, _ ojson.Result) bool {
 		if key.Str == "session_id" {
 			sessions++
 		}
 		return sessions <= 1
 	})
-	if caches != 1 || metadata != 1 || sessions != 1 || !ojson.ValidBytes(body) {
-		return ""
+	if sessions == 1 {
+		e.sessionCacheKey = cache.Str
 	}
-	return cache.Str
+	return e
 }
 
 // ResolvedRoot is zero when the completed call did not use convergence.

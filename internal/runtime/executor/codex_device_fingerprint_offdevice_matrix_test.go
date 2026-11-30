@@ -425,8 +425,15 @@ func TestCodexDeviceFingerprintOffVsDeviceMatrix(t *testing.T) {
 							wantInstallHeaders = []string{wantUUID}
 						}
 						matrixAssertHeader(t, got.headers, "X-Codex-Installation-Id", wantInstallHeaders)
-						matrixAssertHeader(t, got.headers, "Session-Id", []string{fmt.Sprintf("sess-%d", chat)})
-						matrixAssertHeader(t, got.headers, "X-Client-Request-Id", []string{fmt.Sprintf("turn-%d-%d", chat, turn)})
+						if mode.device {
+							// Direct SDK calls in this fixture have no authenticated caller.
+							for _, name := range []string{"Session-Id", "Session_id", "Conversation_id", "Thread-Id", "X-Client-Request-Id"} {
+								matrixAssertHeader(t, got.headers, name, nil)
+							}
+						} else {
+							matrixAssertHeader(t, got.headers, "Session-Id", []string{fmt.Sprintf("sess-%d", chat)})
+							matrixAssertHeader(t, got.headers, "X-Client-Request-Id", []string{fmt.Sprintf("turn-%d-%d", chat, turn)})
+						}
 						matrixAssertHeader(t, got.headers, "X-Codex-Beta-Features", []string{"{}"})
 
 						body := ojson.ParseBytes(got.body)

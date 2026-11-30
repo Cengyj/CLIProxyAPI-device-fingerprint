@@ -68,18 +68,30 @@ func resolveCodexLogicalTurn(ctx context.Context, source *session.CodexTurnSourc
 
 // HTTP prepares the selected turn once; its original root scopes managed
 // instructions while PreparedSessionIDs supplies both outbound carriers.
-func prepareCodexHTTPLogicalTurn(ctx context.Context, req core.Request, opts core.Options, policy *helps.CodexDevicePolicy, ordinaryResponses bool) helps.CodexSessionRoot {
-	if !policy.SessionMode() {
+func (e *CodexExecutor) prepareCodexHTTPLogicalTurn(ctx context.Context, auth *cliproxyauth.Auth, req core.Request, opts core.Options, policy *helps.CodexDevicePolicy, ordinaryResponses bool) helps.CodexSessionRoot {
+	ordinary := ordinaryResponses && policy.RegularOAuthResponses && opts.SourceFormat == translator.FormatOpenAIResponse &&
+		!core.DownstreamWebsocket(ctx) && !codexCompactionSummaryFromContext(ctx)
+	if !ordinary && !policy.SessionMode() {
 		return helps.CodexSessionRoot{}
 	}
 	source := cliproxyauth.CodexTurnSourceFromContext(ctx)
 	if source == nil {
 		source = session.NewCodexTurnSource(req, opts)
 	}
+	if ordinary {
+		if cacheKey, caller, native := source.ResponsesCacheSource(); native {
+			if caller == "" {
+				caller = session.CallerScope(helps.APIKeyFromContext(ctx))
+			}
+			e.deviceResolver.PrepareResponsesHeaders(policy, auth, caller, cacheKey)
+		}
+	}
+	if !policy.SessionMode() {
+		return helps.CodexSessionRoot{}
+	}
 	turn := resolveCodexLogicalTurn(ctx, source)
 	ids := policy.SessionIDs(turn)
-	if ordinaryResponses && !ids.IsZero() && policy.RegularOAuthResponses && opts.SourceFormat == translator.FormatOpenAIResponse &&
-		!core.DownstreamWebsocket(ctx) && !codexCompactionSummaryFromContext(ctx) {
+	if policy.OrdinaryHTTPHeaders && !ids.IsZero() {
 		if outbound := source.ResponsesTurn(); outbound.ID != "" {
 			ids.TurnID = outbound.ID
 			ids.StartedMS = outbound.StartedMS
