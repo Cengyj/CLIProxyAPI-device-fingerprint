@@ -1449,15 +1449,22 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
 	if _, ruleMatched := matchRequestScopedErrorAction(auth, execErr, m.requestScopedErrorConfig(ctx)); ruleMatched {
 		return auth, false
 	}
+	var epoch uint64
+	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
+		// A delayed 401 may arrive after the same file was registered for
+		// another member. Its token and refresh belong to the selected epoch.
+		epoch = auth.RegistrationEpoch
+	}
+	id := schedulerAuthID(auth)
 	failedToken := authAccessTokenForRequest(ctx, auth, clientHeaders...)
 	if failedToken != "" {
-		m.markRejectedAccessToken(auth.ID, failedToken)
+		m.markRejectedAccessTokenAtEpoch(auth.ID, failedToken, epoch)
 	}
 	if alreadyTried || !authHasRefreshCredential(auth) || hasUnauthorizedAuthFailure(auth) {
 		return auth, false
 	}
 	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
-	refreshed, errRefresh := m.refreshAuthForRequest(ctx, auth.ID, failedToken)
+	refreshed, errRefresh := m.refreshAuthForRequestAtEpoch(ctx, id, failedToken, epoch)
 	if errRefresh != nil || refreshed == nil {
 		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
 		return auth, false
@@ -1521,14 +1528,14 @@ func isForceRefreshContext(ctx context.Context) bool {
 	return IsForceRefreshContext(ctx)
 }
 
-func (m *Manager) markRejectedAccessToken(id, failedAccessToken string) {
+func (m *Manager) markRejectedAccessTokenAtEpoch(id, failedAccessToken string, expectedEpoch uint64) {
 	if m == nil || id == "" || failedAccessToken == "" {
 		return
 	}
 	releaseMutation := m.lockAuthMutation(id)
 	defer releaseMutation()
 	m.mu.Lock()
-	if current := m.auths[id]; current != nil && recordRejectedTokenOnAuth(current, failedAccessToken) {
+	if current := m.auths[id]; current != nil && (expectedEpoch == 0 || current.RegistrationEpoch == expectedEpoch) && recordRejectedTokenOnAuth(current, failedAccessToken) {
 		current.Generation++
 		current.UpdatedAt = time.Now()
 		m.auths[id] = current
@@ -1561,12 +1568,13 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 	if forceRefresh {
 		ctx = withForceRefresh(ctx)
 	}
-	id = strings.TrimSpace(id)
-	if id == "" {
+	// Callers pass a registered key. Trimming here could adopt a different
+	// member's grant as if the selected credential had already refreshed.
+	if strings.TrimSpace(id) == "" {
 		return nil, errors.New("auth id is empty")
 	}
 	if credentialVersion == 0 && failedAccessToken != "" {
-		m.markRejectedAccessToken(id, failedAccessToken)
+		m.markRejectedAccessTokenAtEpoch(id, failedAccessToken, registrationEpoch)
 	}
 
 	releaseRefresh, errLock := m.lockRefreshContext(ctx, id)
@@ -1617,7 +1625,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		return nil, errVerifyCredentialSuperseded
 	}
 	if credentialVersion != 0 && failedAccessToken != "" {
-		m.markRejectedAccessToken(id, failedAccessToken)
+		m.markRejectedAccessTokenAtEpoch(id, failedAccessToken, registrationEpoch)
 	}
 	if hasDisabledInvalidGrantFailure(auth) && !forceRefresh {
 		return nil, errors.New("auth is disabled with invalid grant")

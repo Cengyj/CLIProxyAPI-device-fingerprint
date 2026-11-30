@@ -1,0 +1,434 @@
+{
+  "final-full": {
+    "counts": {
+      "fuzz_seeds_pass": 67,
+      "fuzz_targets_pass": 4,
+      "packages_pass": 110,
+      "packages_skip": 28,
+      "subtests_pass": 20010,
+      "top_level_tests_pass": 11578,
+      "top_level_tests_skip": 16
+    },
+    "skipped_tests": [
+      "TestLiveDevinUserStatus",
+      "TestIsValidGeminiThoughtSignature_AgyNativeSamples",
+      "TestInspectGrokEncryptedContent_NativeSamples",
+      "TestInspectGrokEncryptedContent_RejectsAgyGeminiThoughtSignatures",
+      "TestDetectSignatureProvider_NeverClassifiesGrok",
+      "TestInspectKimiThinkingSignature_NativeCorpus",
+      "TestDetectSignatureProvider_KimiProbeDoesNotDisturbCatalog",
+      "TestClaudeCodeTLSClientHelloCapture",
+      "TestShadowHelperProcessExits",
+      "TestShadowHelperCopyPlugin",
+      "TestShadowHelperHoldLockAndExit",
+      "TestShadowHelperProcessWaits",
+      "TestPostgresConcurrentConfigBootstrapAndCAS",
+      "TestPostgresPersistConfigRejectsStaleMirror",
+      "TestPostgresConfigRejectsUTF16BeforePublish",
+      "TestPostgresConcurrentInitialRefreshClaims"
+    ],
+    "failures": []
+  },
+  "final-race": {
+    "counts": {
+      "fuzz_seeds_pass": 36,
+      "fuzz_targets_pass": 1,
+      "packages_pass": 11,
+      "subtests_pass": 1321,
+      "top_level_tests_pass": 220
+    },
+    "skipped_tests": [],
+    "failures": []
+  },
+  "barriers": {
+    "counts": {
+      "packages_pass": 2,
+      "subtests_pass": 9,
+      "top_level_tests_pass": 5
+    },
+    "skipped_tests": [],
+    "failures": []
+  },
+  "supplemental_summary_race_3_runs": {
+    "counts": {
+      "packages_pass": 1,
+      "subtests_pass": 30,
+      "top_level_tests_pass": 6
+    },
+    "skipped_tests": [],
+    "failures": []
+  },
+  "service": {
+    "comparison": {
+      "verified_base_candidate_pairs": 38,
+      "unexplained_differences": 0
+    },
+    "isolation": {
+      "off": 40,
+      "device": 1280,
+      "rollback": 40
+    },
+    "probe": {
+      "base-matrix": [
+        "3dfc5d49ce2dceff9566e8c761a6c4868c690b67ffa40baf3a4247317f76d5a8  server",
+        "712985e087ae477ee262c1be89e6f772c6fe7ad2f6414553c357b34ef034fcff  probe",
+        "sha256:44a6f7553c8c781e866bff55925265f24b20949ef5bfc318aa3280c90ee499d5 linux/arm64",
+        "go version go1.27.1 darwin/arm64"
+      ],
+      "final-matrix": [
+        "70ba585514a457ec2ad1b936be40ec5bbcaa0a46462471c0eaa358f5e64f98de  server",
+        "712985e087ae477ee262c1be89e6f772c6fe7ad2f6414553c357b34ef034fcff  probe",
+        "sha256:44a6f7553c8c781e866bff55925265f24b20949ef5bfc318aa3280c90ee499d5 linux/arm64",
+        "go version go1.27.1 darwin/arm64"
+      ],
+      "final-isolation": [
+        "eba0b02431c1d33ea80695cfa3d42add2a0f59759fbfc523f61c3e789c939d68  server",
+        "aef16f8456305db1249d68fcc4d0ff838d75d36d058e59b2e0ebb52693f5b760  probe",
+        "sha256:44a6f7553c8c781e866bff55925265f24b20949ef5bfc318aa3280c90ee499d5 linux/arm64",
+        "go version go1.27.1 darwin/arm64"
+      ],
+      "pair-B": [
+        "9384b8655a291b1970b935112c09e7f18e45a67e5328c418ab43af99d330aec4  server",
+        "3a337451d59eba24f772265be111bcc2c653bd0fe0182d42ae81cfcb7aadb7dd  probe",
+        "sha256:44a6f7553c8c781e866bff55925265f24b20949ef5bfc318aa3280c90ee499d5 linux/arm64",
+        "go version go1.27.1 darwin/arm64"
+      ],
+      "pair-C": [
+        "eba0b02431c1d33ea80695cfa3d42add2a0f59759fbfc523f61c3e789c939d68  server",
+        "3a337451d59eba24f772265be111bcc2c653bd0fe0182d42ae81cfcb7aadb7dd  probe",
+        "sha256:44a6f7553c8c781e866bff55925265f24b20949ef5bfc318aa3280c90ee499d5 linux/arm64",
+        "go version go1.27.1 darwin/arm64"
+      ]
+    },
+    "ws_short_trial": {
+      "B": {
+        "off": {
+          "warmup_exchanges": 32,
+          "measured_exchanges": 1024,
+          "exchanges_per_second": 4742.5,
+          "p50_ms": 0.664,
+          "p95_ms": 1.808,
+          "p99_ms": 3.046,
+          "upstream_handshakes": [
+            4,
+            4,
+            4,
+            4,
+            4
+          ],
+          "goroutines": [
+            89,
+            89,
+            89,
+            89,
+            89
+          ],
+          "rss_KiB": [
+            63540,
+            68592,
+            70020,
+            70928,
+            71048
+          ]
+        },
+        "device": {
+          "warmup_exchanges": 32,
+          "measured_exchanges": 1024,
+          "exchanges_per_second": 5095.2,
+          "p50_ms": 0.659,
+          "p95_ms": 1.582,
+          "p99_ms": 2.194,
+          "upstream_handshakes": [
+            4,
+            4,
+            4,
+            4,
+            4
+          ],
+          "goroutines": [
+            89,
+            89,
+            89,
+            89,
+            89
+          ],
+          "rss_KiB": [
+            65020,
+            68100,
+            70120,
+            70444,
+            70540
+          ]
+        }
+      },
+      "C": {
+        "off": {
+          "warmup_exchanges": 32,
+          "measured_exchanges": 1024,
+          "exchanges_per_second": 5485.9,
+          "p50_ms": 0.617,
+          "p95_ms": 1.268,
+          "p99_ms": 1.896,
+          "upstream_handshakes": [
+            4,
+            4,
+            4,
+            4,
+            4
+          ],
+          "goroutines": [
+            89,
+            89,
+            89,
+            89,
+            89
+          ],
+          "rss_KiB": [
+            65564,
+            68360,
+            70664,
+            70820,
+            70848
+          ]
+        },
+        "device": {
+          "warmup_exchanges": 32,
+          "measured_exchanges": 1024,
+          "exchanges_per_second": 5940.8,
+          "p50_ms": 0.572,
+          "p95_ms": 1.172,
+          "p99_ms": 1.843,
+          "upstream_handshakes": [
+            4,
+            4,
+            4,
+            4,
+            4
+          ],
+          "goroutines": [
+            89,
+            89,
+            89,
+            89,
+            89
+          ],
+          "rss_KiB": [
+            65088,
+            70200,
+            70288,
+            70604,
+            70816
+          ]
+        }
+      }
+    },
+    "http_short_trial": {
+      "base": [
+        {
+          "case": "off",
+          "concurrency": 4,
+          "errors": 0,
+          "p50_ms": 2.47,
+          "p95_ms": 3.743,
+          "p99_ms": 4.815,
+          "requests": 64,
+          "resources": [
+            {
+              "goroutines": 45,
+              "rss_KiB": "63028"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "65508"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "67684"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "67796"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "67952"
+            }
+          ],
+          "rps_including_sampling": 1377.332655427417,
+          "ws_handshakes_during_http_load": 0
+        },
+        {
+          "case": "device",
+          "concurrency": 4,
+          "errors": 0,
+          "p50_ms": 2.423,
+          "p95_ms": 3.48,
+          "p99_ms": 4.82,
+          "requests": 64,
+          "resources": [
+            {
+              "goroutines": 46,
+              "rss_KiB": "72196"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "72228"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "72292"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "72336"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "74424"
+            }
+          ],
+          "rps_including_sampling": 1476.1055188494754,
+          "ws_handshakes_during_http_load": 0
+        }
+      ],
+      "final": [
+        {
+          "case": "off",
+          "concurrency": 4,
+          "errors": 0,
+          "p50_ms": 3.806,
+          "p95_ms": 6.182,
+          "p99_ms": 7.705,
+          "requests": 64,
+          "resources": [
+            {
+              "goroutines": 45,
+              "rss_KiB": "61192"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "63784"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "66112"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "66156"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "68416"
+            }
+          ],
+          "rps_including_sampling": 948.6810398564028,
+          "ws_handshakes_during_http_load": 0
+        },
+        {
+          "case": "device",
+          "concurrency": 4,
+          "errors": 0,
+          "p50_ms": 3.836,
+          "p95_ms": 6.874,
+          "p99_ms": 7.897,
+          "requests": 64,
+          "resources": [
+            {
+              "goroutines": 46,
+              "rss_KiB": "70664"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "70692"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "70740"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "70764"
+            },
+            {
+              "goroutines": 46,
+              "rss_KiB": "75004"
+            }
+          ],
+          "rps_including_sampling": 813.5110663499245,
+          "ws_handshakes_during_http_load": 0
+        }
+      ]
+    }
+  },
+  "fuzz": [
+    "fuzz: elapsed: 30s, execs: 389714 (5053/sec), new interesting: 6 (total: 398)",
+    "fuzz: elapsed: 31s, execs: 389714 (0/sec), new interesting: 6 (total: 398)",
+    "PASS",
+    "ok  \tgithub.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps\t31.700s"
+  ],
+  "toolchain": {
+    "go": "go1.27.1 darwin/arm64",
+    "cpu": "Apple M6",
+    "container": "linux/arm64, --cpus=2 --memory=768m --network none",
+    "base_commit": "8a05e79ce173a5e0b13d2bebaa509fd161aa636b"
+  },
+  "intermediate_fixture_failure": {
+    "full": [
+      [
+        "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor",
+        "TestCodexDeviceFingerprintStandaloneSummarySocket/different-registration"
+      ],
+      [
+        "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor",
+        "TestCodexDeviceFingerprintStandaloneSummarySocket"
+      ],
+      [
+        "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor",
+        ""
+      ]
+    ],
+    "race": [
+      [
+        "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor",
+        "TestCodexDeviceFingerprintStandaloneSummarySocket/different-registration"
+      ],
+      [
+        "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor",
+        "TestCodexDeviceFingerprintStandaloneSummarySocket"
+      ],
+      [
+        "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor",
+        ""
+      ]
+    ]
+  },
+  "native_server_sha256": "9b6557d7df330c57fe80b43e043dc6b8fa76ab5661a83c88d73c9908eff6c088",
+  "candidate_files": {
+    "sdk/cliproxy/codex_device_fingerprint_selection_test.go": "1c96857f4e878b12b9553c53ac8af700991bb1b75d4f4c17e6767f591e9eac89",
+    "internal/registry/model_registry.go": "d718f79a777a210b940e84ee2fef8dff07b3cbba8b4abdee65dff07043ca1838",
+    "internal/runtime/executor/codex_device_fingerprint_manager_owner_test.go": "e34c350b427c65d8160d4666c54d2518b41677da902f3cd121a53d79e8ba3a96",
+    "internal/runtime/executor/codex_websockets_session.go": "d21b691fe08c15c68cd4a714ab902a1758b21a14e592b1e0eeba3520e83760b2",
+    "internal/runtime/executor/codex_websockets_stream.go": "adae52fa158ed7e13fddd4fe8eabeaea07b56d315ef28c646b06c2ce9a582203",
+    "internal/runtime/executor/helps/codex_device_fingerprint.go": "9365149f9e415078a234f70ef8557a308239335e734260037d5f71e2e6477fbb",
+    "internal/runtime/executor/helps/codex_device_fingerprint_handshake_auth_test.go": "94c5adcca9f218f9847a8a057d7e015879d4430c88ae972d4c8d4b044ebb2cef",
+    "sdk/api/handlers/handlers.go": "b9ba18c19ba0adbe7c986a75ef97abde349897999902fed0ea4072f1707391f8",
+    "sdk/api/handlers/handlers_context.go": "473e0d2dc6eac29e386be59ff12e63949adb685cc4f77c24412674e1ed6c545f",
+    "sdk/api/handlers/openai/openai_responses_websocket.go": "18c5686ba4fc75077b96a68832637b51dc7b1d863e587c6a788c87df6af1f66e",
+    "sdk/api/handlers/openai/openai_responses_websocket_auth_check_test.go": "4d5cf76a38d04166f628aab2550c03ed4fcb1bdc64c4093c033dd282a42ccdb9",
+    "sdk/api/handlers/openai/openai_responses_websocket_session.go": "f56539f6cc897b43901c220528f549e7faf53b65be7f06e18440af83e367a3b3",
+    "sdk/api/handlers/openai/openai_responses_websocket_test.go": "425fe87e3c89cfa17d902c8eb8c22398319a8ba3ef04ed1302acf9cb6019aebf",
+    "sdk/cliproxy/auth/conductor_continuity.go": "b29ba6d100303dd646f80c20887d202662783229e5c5c4ae7561ae5fa01c5e64",
+    "sdk/cliproxy/auth/conductor_execution.go": "0a3705d0c98dfc3ec1360eb4a172dbf197ccebe51539be26fb3472c73fc9e5e2",
+    "sdk/cliproxy/auth/conductor_home.go": "4a2c125be89384a92901802e9d90da65f492f8e5dd4e9c096024974b3fced8ff",
+    "sdk/cliproxy/auth/conductor_home_execution.go": "60264f3d8ca5ac5716d9a914ee0b89e1179710f31f5508921ed560c0f4337b88",
+    "sdk/cliproxy/auth/conductor_issue6415_test.go": "0fc4bcae8835f08be5fde3d9b85ed1f466a6fcddaedcfb5a96aaf6dc9718ad53",
+    "sdk/cliproxy/auth/conductor_issue6819_test.go": "301443b9c6669eb64de9eb53a0ad08bab9b9697c962e37812d11d8f038973e31",
+    "sdk/cliproxy/auth/conductor_refresh.go": "381e207c5fbf8cf259ed4da8e02946d1aeb16b1823eb58f03891438c9df743b0",
+    "sdk/cliproxy/auth/conductor_selection.go": "645abead367c5d3aab52bc79267e3c58bdcb5ab64d7c19430b14db7a36d61db2",
+    "sdk/cliproxy/auth/conductor_stream.go": "41f6db55cd27744d01c5e941cfbe11a447637ffb95cccbeac65932153df80426",
+    "sdk/cliproxy/auth/selected_auth_metadata_test.go": "bd8b47f821bcc58f9a0d1595e2ff3e0fad34386a97bd75e93036b961bfad039f",
+    "sdk/cliproxy/codex_device_fingerprint_test.go": "18898933d7de1dcfad4e1a42bb9a31bc71645ec9c59764b9328c0ad662a4fd73",
+    "sdk/cliproxy/executor/types.go": "027ac337764f50239b15e4b5a98cfaa463889572ae739d3ab84bf47c10230e2a"
+  }
+}

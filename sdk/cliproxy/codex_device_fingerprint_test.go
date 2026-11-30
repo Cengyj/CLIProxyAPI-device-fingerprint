@@ -64,6 +64,7 @@ type serviceDeviceHarness struct {
 	updates                                      <-chan *coreauth.Auth
 	captures                                     <-chan serviceDeviceCapture
 	connections                                  atomic.Int32
+	nextHTTPStatus                               atomic.Int32
 }
 
 // This harness uses the real watcher configuration reload, file synthesis,
@@ -120,6 +121,10 @@ func newServiceDeviceHarness(t *testing.T, legacy bool, mode string) *serviceDev
 			return
 		}
 		captures <- serviceDeviceCapture{headers: r.Header.Clone(), body: body}
+		if status := int(h.nextHTTPStatus.Swap(0)); status != 0 {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"service-http-response\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n")
 	}))

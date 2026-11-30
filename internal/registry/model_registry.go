@@ -1458,9 +1458,14 @@ func (r *ModelRegistry) ResumeClientModel(clientID, modelID string) {
 
 // ClientSupportsModel reports whether the client registered support for modelID.
 func (r *ModelRegistry) ClientSupportsModel(clientID, modelID string) bool {
-	clientID = strings.TrimSpace(clientID)
+	return r.RegisteredClientSupportsModel(strings.TrimSpace(clientID), modelID)
+}
+
+// RegisteredClientSupportsModel looks up a concrete registration key without
+// merging distinct client filenames that differ by leading or trailing space.
+func (r *ModelRegistry) RegisteredClientSupportsModel(clientID, modelID string) bool {
 	modelID = strings.TrimSpace(modelID)
-	if clientID == "" || modelID == "" {
+	if r == nil || clientID == "" || modelID == "" {
 		return false
 	}
 

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"sort"
 	"strconv"
@@ -511,7 +512,12 @@ func codexDeviceResponsesURL(rawURL string) bool {
 }
 
 func codexDeviceValidUUID(raw string) (string, bool) {
-	raw = strings.TrimSpace(raw)
+	return codexDeviceWireUUID(strings.TrimSpace(raw))
+}
+
+// A final installation value may be an arbitrary administrator override. Only
+// an actual UUID can be canonicalized after transport-specific whitespace handling.
+func codexDeviceWireUUID(raw string) (string, bool) {
 	if len(raw) != 36 || raw[8] != '-' || raw[13] != '-' || raw[18] != '-' || raw[23] != '-' {
 		return "", false
 	}
@@ -815,7 +821,7 @@ func (i CodexDeviceIdentity) EffectiveID() (string, bool) {
 	if !i.Enabled || i.conflicting || !strings.HasPrefix(i.single, "s:") {
 		return "", false
 	}
-	return codexDeviceValidUUID(strings.TrimPrefix(i.single, "s:"))
+	return codexDeviceWireUUID(strings.TrimPrefix(i.single, "s:"))
 }
 
 // Identity is read-only and may be called after the final user payload barrier.
@@ -856,7 +862,8 @@ func (p CodexDevicePolicy) Identity(doc *ojson.Doc, headers http.Header) CodexDe
 		list := headers[key]
 		if strings.EqualFold(key, "X-Codex-Installation-Id") {
 			for _, value := range list {
-				if id, valid := codexDeviceValidUUID(value); valid {
+				value = textproto.TrimString(value) // net/http trims field-line padding when it writes the upgrade.
+				if id, valid := codexDeviceWireUUID(value); valid {
 					value = id
 				}
 				values[2] = append(values[2], "s:"+value)
@@ -893,7 +900,7 @@ func (p CodexDevicePolicy) Identity(doc *ojson.Doc, headers http.Header) CodexDe
 
 func codexDeviceIdentityValue(value ojson.Result) string {
 	if value.Type == ojson.String {
-		if id, valid := codexDeviceValidUUID(value.Str); valid {
+		if id, valid := codexDeviceWireUUID(value.Str); valid {
 			return "s:" + id
 		}
 		return "s:" + value.Str

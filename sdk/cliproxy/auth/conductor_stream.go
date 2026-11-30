@@ -730,7 +730,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 				if okRefresh {
 					preRefreshStreamErr = errStream
 					auth = refreshed
-					publishSelectedAuthMetadata(execOpts.Metadata, auth)
+					publishSelectedAuthMetadata(execOpts.Metadata, auth, false)
 					didRefreshOnUnauthorized = true
 					execCtx = m.newUpstreamAttemptContext(execCtx)
 					execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)
@@ -835,7 +835,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 					preRefreshBootstrapErr = bootstrapErr
 					preRefreshBootstrapHeaders = streamResult.Headers
 					auth = refreshed
-					publishSelectedAuthMetadata(execOpts.Metadata, auth)
+					publishSelectedAuthMetadata(execOpts.Metadata, auth, false)
 					didRefreshOnUnauthorized = true
 					execCtx = m.newUpstreamAttemptContext(execCtx)
 					execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)

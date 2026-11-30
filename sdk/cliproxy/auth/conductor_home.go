@@ -2000,7 +2000,7 @@ func (m *Manager) tryAntigravityCreditsExecuteCandidates(ctx context.Context, re
 			continue
 		}
 		c.auth = preparedAuth
-		publishSelectedAuthMetadata(creditsOpts.Metadata, c.auth)
+		publishSelectedAuthMetadata(creditsOpts.Metadata, c.auth, true)
 		didRefreshOnUnauthorized := false
 		for _, upstreamModel := range models {
 			creditsCtx = m.newUpstreamAttemptContext(creditsCtx)
@@ -2054,7 +2054,7 @@ func (m *Manager) tryAntigravityCreditsExecuteCandidates(ctx context.Context, re
 				if okRefresh {
 					c.auth = refreshed
 					activeAuth.Store(c.auth)
-					publishSelectedAuthMetadata(execOpts.Metadata, c.auth)
+					publishSelectedAuthMetadata(execOpts.Metadata, c.auth, true)
 					didRefreshOnUnauthorized = true
 					creditsCtx = refreshExecCtx(m.newUpstreamAttemptContext(creditsCtx))
 					executionSeq = m.nextExecutionSeq()
@@ -2158,7 +2158,7 @@ func (m *Manager) tryAntigravityCreditsExecuteStreamCandidates(ctx context.Conte
 			continue
 		}
 		c.auth = preparedAuth
-		publishSelectedAuthMetadata(creditsOpts.Metadata, c.auth)
+		publishSelectedAuthMetadata(creditsOpts.Metadata, c.auth, true)
 		creditsCtx = syncMetadataSessionToContext(creditsCtx, creditsOpts.Metadata)
 		result, errStream := m.executeStreamWithModelPool(creditsCtx, c.executor, c.auth, c.provider, req, creditsOpts, routeModel, "", models, pooled, aliasResult, routing, true, false)
 		if errStream != nil {

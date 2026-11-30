@@ -875,8 +875,8 @@ func (m *Manager) evaluatePreOutputStreamQuotaGate(
 		clonedMeta := cloneMetadataMap(opts.Metadata)
 		delete(clonedMeta, cliproxyexecutor.PinnedAuthMetadataKey)
 		opts.Metadata = clonedMeta
-		if strings.TrimSpace(failedAuthID) != "" {
-			opts = withHomeExcludedAuthIDs(opts, map[string]struct{}{strings.TrimSpace(failedAuthID): {}})
+		if id := selectionAuthID(opts.Metadata, failedAuthID); id != "" {
+			opts = withHomeExcludedAuthIDs(opts, map[string]struct{}{id: {}})
 		}
 	}
 	session := ensureContinuitySession(ctx, &opts)

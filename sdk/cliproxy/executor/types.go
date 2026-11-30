@@ -42,6 +42,9 @@ const (
 	PinnedAuthMetadataKey = "pinned_auth_id"
 	// ExcludedAuthIDsMetadataKey excludes specific auth IDs from selection for the current attempt.
 	ExcludedAuthIDsMetadataKey = "excluded_auth_ids"
+	// RegisteredAuthIDsMetadataKey marks pin and exclusion strings obtained from an actual selection.
+	// Their whitespace belongs to the registration key. Ordinary SDK inputs are trimmed.
+	RegisteredAuthIDsMetadataKey = "registered_auth_ids"
 	// SelectionIDMetadataKey stores the per-selection ID generated for a plugin scheduler pick.
 	SelectionIDMetadataKey = "selection_id"
 	// SelectedAuthMetadataKey stores the auth ID selected by the scheduler.

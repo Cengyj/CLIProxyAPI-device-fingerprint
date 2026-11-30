@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
@@ -38,6 +39,248 @@ func newCodexManagersWithSameRegistration(t *testing.T, url string, cfg *config.
 	t.Cleanup(func() { models.UnregisterClient(record.ID) })
 	t.Cleanup(func() { issuerA.CloseExecutionSession(t.Name()) })
 	return issuerA, issuerB, record.ID
+}
+
+func TestCodexDeviceFingerprintStandaloneSummarySocket(t *testing.T) {
+	const model = "local-summary-fixture"
+	for _, scenario := range []string{"http-only", "subscribed", "replaced", "own-socket", "off", "different-registration", "http-error", "withdrawn-during-summary"} {
+		t.Run(scenario, func(t *testing.T) {
+			peer := newCodexSocketHistoryPeer(t, "", "")
+			var summaries atomic.Int32
+			var selected atomic.Bool
+			selected.Store(true)
+			onSummary := make(chan func(), 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if websocket.IsWebSocketUpgrade(r) {
+					peer.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				summaries.Add(1)
+				select {
+				case action := <-onSummary:
+					action()
+				default:
+				}
+				if scenario == "http-error" {
+					http.Error(w, "invalid summary input", http.StatusBadRequest)
+					return
+				}
+				if scenario == "withdrawn-during-summary" {
+					selected.Store(false)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"summary","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]}]}}`+"\n\n")
+			}))
+			defer server.Close()
+			cfg := &config.Config{
+				Codex:    config.CodexConfig{DeviceFingerprintMode: "device"},
+				CodexKey: []config.CodexKey{{BaseURL: server.URL, Models: []config.CodexModel{{Name: model, IsCompat: true}}}},
+			}
+			if scenario == "off" {
+				cfg.Codex.DeviceFingerprintMode = "off"
+			}
+			exec := NewCodexAutoExecutor(cfg)
+			store := &codexWebsocketSessionStore{}
+			exec.wsExec.store = store
+			manager := coreauth.NewManager(nil, nil, nil)
+			manager.RegisterExecutor(exec)
+			auth := codexDeviceWSAuth(server.URL)
+			auth.ID = t.Name()
+			auth.Attributes["websockets"] = "true"
+			record, err := manager.Register(t.Context(), auth.Clone())
+			if err != nil {
+				t.Fatal(err)
+			}
+			models := registry.GetGlobalRegistry()
+			models.RegisterClient(auth.ID, "codex", []*registry.ModelInfo{{ID: model, Type: "codex"}})
+			t.Cleanup(func() { models.UnregisterClient(auth.ID) })
+			defer manager.CloseExecutionSession(t.Name())
+			ctx := core.WithDownstreamWebsocket(t.Context())
+			opts := managedInstructionsOptions(t)
+			req := core.Request{Model: model, Payload: []byte(`{"input":[]}`)}
+			var previous *websocket.Conn
+			var parent string
+			subscribed := make(chan (<-chan error), 1)
+			switch scenario {
+			case "http-only":
+			case "subscribed", "replaced":
+				onSummary <- func() {
+					if scenario == "replaced" {
+						exec.CloseExecutionSession(t.Name())
+					}
+					subscribed <- exec.UpstreamDisconnectChan(t.Name())
+				}
+			case "own-socket", "off", "http-error", "withdrawn-during-summary":
+				first, err := manager.Execute(ctx, []string{"codex"}, req, opts)
+				parent = ojson.GetBytes(first.Payload, "id").String()
+				if err != nil || parent == "" {
+					t.Fatalf("first response: %s, err=%v", first.Payload, err)
+				}
+				if scenario == "http-error" || scenario == "withdrawn-during-summary" {
+					sess := exec.wsExec.getOrCreateSession(t.Name())
+					sess.connMu.Lock()
+					previous = sess.conn
+					sess.connMu.Unlock()
+				}
+			case "different-registration":
+				// The store can outlive an executor. Model a physical handle with
+				// a distinct owner without opening a second transport.
+				other := coreauth.NewManager(nil, nil, nil)
+				otherRecord, err := other.Register(t.Context(), auth.Clone())
+				if err != nil || otherRecord.RegistrationEpoch != record.RegistrationEpoch ||
+					!other.WebsocketRegistrationCurrent(record.ID, record.RegistrationEpoch) {
+					t.Fatal("independent registrations should both be current", err)
+				}
+				sess := exec.wsExec.getOrCreateSession(t.Name())
+				previous = new(websocket.Conn)
+				sess.conn = previous
+				sess.authID = record.ID
+				sess.device.policy.Enabled = true
+				sess.device.codexWebsocketRegistration = codexWebsocketRegistration{
+					authID: record.ID, registrationEpoch: record.RegistrationEpoch,
+					registrationChecker: other,
+				}
+			}
+			req.Payload = []byte(`{"input":[{"role":"user","content":"history"},{"type":"compaction_trigger"}]}`)
+			var stream *core.StreamResult
+			if scenario == "withdrawn-during-summary" {
+				opts.WebsocketRegistration = testCodexRegistrationCheck(func(string, uint64) bool { return selected.Load() })
+				stream, err = exec.ExecuteStream(ctx, record, req, opts)
+			} else {
+				stream, err = manager.ExecuteStream(ctx, []string{"codex"}, req, opts)
+			}
+			if (err != nil) != (scenario == "http-error") {
+				t.Fatalf("summary error = %v", err)
+			}
+			if stream != nil {
+				for chunk := range stream.Chunks {
+					if chunk.Err != nil {
+						t.Fatal(chunk.Err)
+					}
+				}
+			}
+			if summaries.Load() != 1 {
+				t.Fatalf("HTTP summary requests = %d, want 1", summaries.Load())
+			}
+			store.mu.Lock()
+			sess := store.sessions[t.Name()]
+			store.mu.Unlock()
+			if scenario == "http-only" {
+				if sess != nil {
+					t.Fatal("HTTP-only summary retained a websocket session")
+				}
+				return
+			}
+			if scenario == "subscribed" || scenario == "replaced" {
+				subscriber := <-subscribed
+				if subscriber == nil || sess == nil || sess.upstreamDisconnectCh != subscriber {
+					t.Fatal("summary released the active disconnect subscription")
+				}
+				return
+			}
+			sess.connMu.Lock()
+			current := sess.conn
+			sess.connMu.Unlock()
+			if current != previous {
+				t.Fatalf("summary left wrong physical handle: has_connection=%t, want %t", current != nil, previous != nil)
+			}
+			if scenario == "own-socket" || scenario == "http-error" || scenario == "withdrawn-during-summary" {
+				req.Payload = fmt.Appendf(nil, `{"input":[],"previous_response_id":%q}`, parent)
+				next, err := manager.Execute(ctx, []string{"codex"}, req, opts)
+				if scenario == "own-socket" {
+					if !core.IsUpstreamWebsocketReplayRequired(err) || peer.frames.Load() != 1 {
+						t.Fatalf("continuation after summary retirement: err=%v frames=%d", err, peer.frames.Load())
+					}
+				} else if err != nil || ojson.GetBytes(next.Payload, "id").String() != "wire-1-2" || peer.connections.Load() != 1 {
+					t.Fatalf("expected original parent to survive: response=%s err=%v connections=%d", next.Payload, err, peer.connections.Load())
+				}
+			}
+		})
+	}
+}
+
+func TestCodexDeviceFingerprintStandaloneSummaryOrder(t *testing.T) {
+	for _, first := range []string{"dial", "summary"} {
+		t.Run(first+"-first", func(t *testing.T) {
+			peer := newCodexSocketHistoryPeer(t, "", "")
+			arrival, release, following := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			proceed := sync.OnceFunc(func() { close(release) })
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				isDial := websocket.IsWebSocketUpgrade(r)
+				if isDial == (first == "dial") {
+					close(arrival)
+					<-release
+				} else {
+					close(following)
+				}
+				if isDial {
+					peer.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"summary","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"summary"}]}]}}`+"\n\n")
+			}))
+			defer server.Close()
+			defer proceed()
+			exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}})
+			exec.store = &codexWebsocketSessionStore{}
+			defer exec.CloseExecutionSession(t.Name())
+			auth, opts := codexDeviceWSAuth(server.URL), managedInstructionsOptions(t)
+			const model = "gpt-5.4"
+			dial := func() error {
+				req := core.Request{Model: model, Payload: []byte(`{"input":[]}`)}
+				_, err := exec.Execute(t.Context(), auth, req, opts)
+				return err
+			}
+			compact := func() error {
+				req := core.Request{
+					Model: model, Metadata: map[string]any{"cliproxy.resolved_codex_oauth_model_info": &registry.ModelInfo{ID: model, IsCompat: true}},
+					Payload: []byte(`{"input":[{"role":"user","content":"history"},{"type":"compaction_trigger"}]}`),
+				}
+				_, err := exec.ExecuteStream(t.Context(), auth, req, opts)
+				return err
+			}
+			firstTurn, nextTurn := dial, compact
+			if first == "summary" {
+				firstTurn, nextTurn = compact, dial
+			}
+			firstDone := make(chan error, 1)
+			go func() { firstDone <- firstTurn() }()
+			select {
+			case <-arrival:
+			case err := <-firstDone:
+				t.Fatalf("first %s did not reach its peer: %v", first, err)
+			}
+			started, nextDone := make(chan struct{}), make(chan error, 1)
+			go func() {
+				close(started)
+				nextDone <- nextTurn()
+			}()
+			<-started
+			// Hold the 101 or HTTP response; observe whether the second transport
+			// reaches its peer before releasing the first, then inspect the final socket.
+			overtook := false
+			select {
+			case <-following:
+				overtook = true
+			case <-time.After(100 * time.Millisecond):
+			}
+			proceed()
+			if err := <-firstDone; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-nextDone; err != nil {
+				t.Fatal(err)
+			}
+			sess := exec.getOrCreateSession(t.Name())
+			sess.connMu.Lock()
+			hasConn := sess.conn != nil
+			sess.connMu.Unlock()
+			if overtook || hasConn != (first == "summary") || peer.frames.Load() != 1 {
+				t.Fatalf("second turn overtook %s=%t, socket retained=%t, frames=%d", first, overtook, hasConn, peer.frames.Load())
+			}
+		})
+	}
 }
 
 // Separate SDK services can share the default Codex socket store and use the

@@ -650,7 +650,6 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		return responsesWebsocketUpstreamModeHTTP
 	}
 	rememberPinnedAuth := func(authID string, modelName string) {
-		authID = strings.TrimSpace(authID)
 		auth, ok := sessionAuthByID(authID)
 		if authID == "" || !ok || auth == nil {
 			return
@@ -1064,7 +1063,6 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				preserveNativeOutput.Store(false)
 				codexDuplexStream.Store(false)
 				cliproxyexecutor.ResetLocalWebsocketTurn(cliCtx)
-				authID = strings.TrimSpace(authID)
 				if authID == "" || h == nil || h.AuthManager == nil {
 					return
 				}
@@ -1079,12 +1077,10 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				codexDuplexStream.Store(duplexInput != nil && attemptedUpstreamMode == responsesWebsocketUpstreamModeWS && strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
 				preserveNativeOutput.Store(nativeRequest && strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
 			})
-			if executionAuthID != "" && !isPluginExecutorRoute {
-				cliCtx = handlers.WithPinnedAuthID(cliCtx, executionAuthID)
+			if isPluginExecutorRoute {
+				executionAuthID = ""
 			}
-			if len(excludedAuthIDs) > 0 {
-				cliCtx = handlers.WithExcludedAuthIDs(cliCtx, excludedAuthIDs)
-			}
+			cliCtx = handlers.WithRegisteredAuthSelection(cliCtx, executionAuthID, excludedAuthIDs)
 			var dataChan <-chan []byte
 			var errChan <-chan *interfaces.ErrorMessage
 			if h != nil && h.HasSchedulerContinuity() {
@@ -1361,7 +1357,7 @@ func responsesWebsocketRequestRequiresCurrentUpstream(payload []byte) bool {
 
 func responsesWebsocketNativePassthroughAllowed(upstreamMode string, useUpstreamWebsocket bool, pinnedAuthID string, upstreamAuthID string) bool {
 	return upstreamMode == responsesWebsocketUpstreamModeWS && useUpstreamWebsocket &&
-		strings.TrimSpace(pinnedAuthID) != "" && strings.TrimSpace(pinnedAuthID) == strings.TrimSpace(upstreamAuthID)
+		pinnedAuthID != "" && pinnedAuthID == upstreamAuthID
 }
 
 func websocketClientAddress(c *gin.Context) string {

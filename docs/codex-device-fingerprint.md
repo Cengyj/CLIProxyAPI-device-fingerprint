@@ -10,6 +10,8 @@ The fourth review covers registration ownership during reload, physical WebSocke
 
 The fifth review covers socket ownership across SDK managers, concurrent credential file removal, and allocation costs in JSON validation and WebSocket request preparation. It includes six paired service measurements per mode with individual tool-exchange timings. [Fifth review](codex-device-audit/round5/README.md)
 
+The single-setting review follows credential selection through model routing, refresh, public WebSocket continuation, local compaction and final installation values. [Current code map and verification](codex-device-audit/round6/README.md)
+
 ## Scope and operation
 
 This opt-in local source patch converges the installation identity of Codex OAuth

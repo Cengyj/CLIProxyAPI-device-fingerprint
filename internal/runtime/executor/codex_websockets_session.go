@@ -57,6 +57,9 @@ func (c *websocketConnectionCloser) Close() error {
 type codexWebsocketSession struct {
 	sessionInstructions helps.CodexInstructionChain
 	sessionID           string
+	// Under store.mu, counts standalone summaries sharing a temporary entry.
+	// A websocket request or disconnect subscriber retains it by clearing the count.
+	compactionRefs int
 
 	reqMu sync.Mutex
 
@@ -196,16 +199,16 @@ func newCodexWebsocketDeviceSnapshot(policy helps.CodexDevicePolicy, identity he
 	return snapshot
 }
 
-func (d codexWebsocketDeviceSnapshot) sameRegistration(other codexWebsocketDeviceSnapshot) bool {
+func (d codexWebsocketRegistration) sameRegistration(other codexWebsocketRegistration) bool {
 	// SDK callers may use a freshly synthesized record before registering it.
-	// Its epoch is unknown; the exact record, subject and wire checks still apply.
+	// Its epoch is unknown. Socket reuse also checks the subject and wire identity.
 	issuer, otherIssuer := d.manager(), other.manager()
 	return (issuer == nil || otherIssuer == nil || issuer == otherIssuer) &&
 		d.authID == other.authID && (d.registrationEpoch == 0 || other.registrationEpoch == 0 || d.registrationEpoch == other.registrationEpoch)
 }
 
 func (d codexWebsocketDeviceSnapshot) compatibleHandshake(other codexWebsocketDeviceSnapshot) bool {
-	return d.sameRegistration(other) && d.identity.CompatibleHandshake(other.identity)
+	return d.sameRegistration(other.codexWebsocketRegistration) && d.identity.CompatibleHandshake(other.identity)
 }
 
 // A local Manager owns its own epoch sequence. Other SDK checkers can be
@@ -243,6 +246,28 @@ func (s *codexWebsocketSession) deviceForConn(conn *websocket.Conn) (codexWebsoc
 	return s.device, s.conn == conn && (!s.device.policy.Enabled || !s.deviceRetired)
 }
 
+// A standalone HTTP summary may retire the selected registration's existing
+// socket. It has no physical connection of its own.
+func (s *codexWebsocketSession) compactionConn(auth *cliproxyauth.Auth, checker cliproxyexecutor.WebsocketRegistrationChecker) *websocket.Conn {
+	if s == nil {
+		return nil
+	}
+	s.connMu.Lock()
+	conn, protected, owner := s.conn, s.device.policy.Enabled, s.device.codexWebsocketRegistration
+	s.connMu.Unlock()
+	if conn == nil || !protected {
+		return conn
+	}
+	if auth == nil {
+		return nil
+	}
+	selected := codexWebsocketRegistration{authID: auth.ID, registrationEpoch: auth.RegistrationEpoch, registrationChecker: checker}
+	if !owner.sameRegistration(selected) || !s.registrationsCurrent(conn, selected) {
+		return nil
+	}
+	return conn
+}
+
 // A reused socket still belongs to the registration that established its 101.
 // Independent SDK callbacks must both approve a send. The normal Manager path
 // can verify its exact record once. No session state lock spans a callback.
@@ -277,7 +302,7 @@ func (s *codexWebsocketSession) acceptsDeviceHandshake(device codexWebsocketDevi
 	if !s.device.awaitingFirstFrame {
 		return s.device.compatibleHandshake(device)
 	}
-	return s.device.sameRegistration(device) && s.device.identity.AcceptsFirstFrame(device.identity)
+	return s.device.sameRegistration(device.codexWebsocketRegistration) && s.device.identity.AcceptsFirstFrame(device.identity)
 }
 
 func (s *codexWebsocketSession) bindDevice(conn *websocket.Conn, device codexWebsocketDeviceSnapshot) bool {
@@ -291,7 +316,7 @@ func (s *codexWebsocketSession) bindDevice(conn *websocket.Conn, device codexWeb
 	if !s.device.policy.Enabled && !device.policy.Enabled {
 		return true
 	}
-	if s.deviceRetired || s.conn != conn || !s.device.sameRegistration(device) {
+	if s.deviceRetired || s.conn != conn || !s.device.sameRegistration(device.codexWebsocketRegistration) {
 		return false
 	}
 	if s.device.awaitingFirstFrame {
@@ -976,31 +1001,50 @@ func executionSessionIDFromOptions(opts cliproxyexecutor.Options) string {
 }
 
 func (e *CodexWebsocketsExecutor) getOrCreateSession(sessionID string) *codexWebsocketSession {
+	return e.namedSession(sessionID, false)
+}
+
+func (e *CodexWebsocketsExecutor) namedSession(sessionID string, forCompaction bool) *codexWebsocketSession {
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if sessionID == "" || e == nil {
 		return nil
 	}
-	if e == nil {
-		return nil
-	}
-	store := e.store
-	if store == nil {
-		store = globalCodexWebsocketSessionStore
-	}
+	store := e.sessionStore()
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if store.sessions == nil {
 		store.sessions = make(map[string]*codexWebsocketSession)
 	}
 	if sess, ok := store.sessions[sessionID]; ok && sess != nil {
+		if !forCompaction {
+			sess.compactionRefs = 0
+		} else if sess.compactionRefs != 0 {
+			sess.compactionRefs++
+		}
 		return sess
 	}
 	sess := &codexWebsocketSession{
 		sessionID:            sessionID,
 		upstreamDisconnectCh: make(chan error, 1),
 	}
+	if forCompaction {
+		sess.compactionRefs = 1
+	}
 	store.sessions[sessionID] = sess
 	return sess
+}
+
+func (e *CodexWebsocketsExecutor) releaseCompactionSession(sess *codexWebsocketSession) {
+	sess.reqMu.Unlock()
+	store := e.sessionStore()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if sess.compactionRefs > 0 {
+		sess.compactionRefs--
+		if sess.compactionRefs == 0 && store.sessions[sess.sessionID] == sess {
+			delete(store.sessions, sess.sessionID)
+		}
+	}
 }
 
 func (e *CodexWebsocketsExecutor) UpstreamDisconnectChan(sessionID string) <-chan error {

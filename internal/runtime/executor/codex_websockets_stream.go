@@ -39,23 +39,17 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, statusErr{code: http.StatusBadRequest, msg: errExpand.Error()}
 	}
 	if e.shouldCompactCompatResponsesTrigger(isCompat, req, opts) {
-		executionSessionID := executionSessionIDFromOptions(opts)
-		var sess *codexWebsocketSession
-		if executionSessionID != "" {
-			sess = e.getOrCreateSession(executionSessionID)
-			if sess != nil {
-				sess.reqMu.Lock()
-				defer sess.reqMu.Unlock()
-			}
+		sess := e.namedSession(executionSessionIDFromOptions(opts), true)
+		var conn *websocket.Conn
+		if sess != nil {
+			// A preceding turn may still be preparing or waiting for its 101.
+			sess.reqMu.Lock()
+			defer e.releaseCompactionSession(sess)
+			conn = sess.compactionConn(auth, opts.WebsocketRegistration)
 		}
 		res, errCompact := e.CodexExecutor.executeCodexResponsesCompactionStream(ctx, auth, req, opts)
-		if errCompact == nil && sess != nil {
-			sess.connMu.Lock()
-			existingConn := sess.conn
-			sess.connMu.Unlock()
-			if existingConn != nil {
-				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, existingConn, "local_compaction", nil)
-			}
+		if errCompact == nil && conn != nil && sess.compactionConn(auth, opts.WebsocketRegistration) == conn {
+			e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "local_compaction", nil)
 		}
 		return res, errCompact
 	}

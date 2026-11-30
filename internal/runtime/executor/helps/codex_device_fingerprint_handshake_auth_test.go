@@ -1,10 +1,15 @@
 package helps
 
 import (
+	"bufio"
+	"bytes"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/MoeForge/moego/ojson"
 )
 
 func TestCodexDeviceFingerprintFinalHandshakeHeaderSemantics(t *testing.T) {
@@ -69,4 +74,75 @@ func TestCodexDeviceFingerprintHandshakeValueOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCodexDeviceFingerprintFinalInstallationWireValues(t *testing.T) {
+	policy := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
+	const installation = "X-Codex-Installation-Id"
+	handshake := func(t *testing.T, value string) (CodexDeviceIdentity, string) {
+		t.Helper()
+		// The WebSocket dialer writes its upgrade with http.Request.Write.
+		req := httptest.NewRequest(http.MethodGet, "http://localhost/responses", nil)
+		req.Header.Set(installation, value)
+		var wire bytes.Buffer
+		if err := req.Write(&wire); err != nil {
+			t.Fatal(err)
+		}
+		received, err := http.ReadRequest(bufio.NewReader(&wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return policy.IdentityForHandshake(nil, req.Header, ""), received.Header.Get(installation)
+	}
+	t.Run("header-padding", func(t *testing.T) {
+		a, wireA := handshake(t, " \tmodel-device\t ")
+		b, wireB := handshake(t, "model-device")
+		if wireA != "model-device" || wireB != wireA {
+			t.Fatal("expected the same value at the HTTP receiver")
+		}
+		if !a.CompatibleHandshake(b) || !b.CompatibleHandshake(a) {
+			t.Fatal("identical transmitted installation headers required a new handshake")
+		}
+	})
+	t.Run("header-content", func(t *testing.T) {
+		raw := "\u00a0" + codexDeviceTestID + "\u00a0"
+		a, wireA := handshake(t, raw)
+		b, wireB := handshake(t, codexDeviceTestID)
+		if wireA != raw || wireB != codexDeviceTestID {
+			t.Fatal("HTTP did not preserve the expected header contents")
+		}
+		if _, ok := a.EffectiveID(); ok || a.CompatibleHandshake(b) || b.CompatibleHandshake(a) {
+			t.Fatal("non-ASCII header contents were stripped from the final installation ID")
+		}
+	})
+	t.Run("json-strings", func(t *testing.T) {
+		// The final payload/header override can also put spaces inside a JSON
+		// string. Those bytes are part of its value on either transport.
+		for _, carrier := range []string{"body-installation", "body-turn", "header-turn"} {
+			t.Run(carrier, func(t *testing.T) {
+				identity := func(id string) CodexDeviceIdentity {
+					doc := ojson.NewDocString("{}")
+					h := make(http.Header)
+					turn := `{"installation_id":"` + id + `"}`
+					switch carrier {
+					case "body-installation":
+						if err := doc.Set("client_metadata."+codexDeviceInstallation, id); err != nil {
+							t.Fatal(err)
+						}
+					case "body-turn":
+						if err := doc.Set("client_metadata."+codexDeviceTurnMetadata, turn); err != nil {
+							t.Fatal(err)
+						}
+					case "header-turn":
+						h.Set("X-Codex-Turn-Metadata", turn)
+					}
+					return policy.IdentityForHandshake(doc, h, "")
+				}
+				padded, bare := identity(" "+codexDeviceTestID+" "), identity(codexDeviceTestID)
+				if _, ok := padded.EffectiveID(); ok || padded.CompatibleHandshake(bare) || bare.CompatibleHandshake(padded) {
+					t.Fatal("whitespace inside a final JSON string was erased")
+				}
+			})
+		}
+	})
 }

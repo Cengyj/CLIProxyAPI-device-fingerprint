@@ -4373,6 +4373,26 @@ func TestResponsesWebsocketPinnedAuthMatchesModel(t *testing.T) {
 	}
 }
 
+func TestCodexDeviceFingerprintWebsocketMemberModelEligibility(t *testing.T) {
+	manager := coreauth.NewManager(nil, nil, nil)
+	models := registry.GetGlobalRegistry()
+	h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
+	for _, member := range []struct{ id, model, ws string }{
+		{"ws-model-member.json", "device-response-a", "false"},
+		{" ws-model-member.json", "device-response-b", "true"},
+	} {
+		auth := &coreauth.Auth{ID: member.id, Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{"websockets": member.ws}}
+		if _, err := manager.Register(t.Context(), auth); err != nil {
+			t.Fatal(err)
+		}
+		models.RegisterClient(member.id, auth.Provider, []*registry.ModelInfo{{ID: member.model}})
+		t.Cleanup(func() { models.UnregisterClient(member.id) })
+	}
+	if h.websocketUpstreamSupportsIncrementalInputForModel("device-response-a") || !h.websocketUpstreamSupportsIncrementalInputForModel("device-response-b") {
+		t.Fatal("incremental continuation support was taken from another model's credential")
+	}
+}
+
 func TestWebsocketUpstreamSupportsIncrementalInputForModel(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	auth := &coreauth.Auth{

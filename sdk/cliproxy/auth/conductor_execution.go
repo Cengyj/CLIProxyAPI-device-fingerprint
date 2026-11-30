@@ -1298,10 +1298,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			continue
 		}
 		attempted[auth.ID] = struct{}{}
-		if authID := strings.TrimSpace(auth.ID); authID != "" {
-			lastAttemptedAuthID = authID
-		}
-		publishSelectedAuthMetadata(opts.Metadata, auth)
+		lastAttemptedAuthID = publishSelectedAuthMetadata(opts.Metadata, auth, homeMode)
 		if homeMode {
 			syncPublishedSelectedAuthMetadata(pickOpts.Metadata, opts.Metadata)
 		}
@@ -1425,7 +1422,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					preRefreshExecErr = errExec
 					auth = refreshed
 					activeAuth.Store(auth)
-					publishSelectedAuthMetadata(execOpts.Metadata, auth)
+					publishSelectedAuthMetadata(execOpts.Metadata, auth, homeMode)
 					didRefreshOnUnauthorized = true
 					execCtx = refreshExecCtx(withUpstreamAttemptProvider(m.newUpstreamAttemptContext(execCtx), provider))
 					execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)
@@ -1603,10 +1600,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			continue
 		}
 		attempted[auth.ID] = struct{}{}
-		if authID := strings.TrimSpace(auth.ID); authID != "" {
-			lastAttemptedAuthID = authID
-		}
-		publishSelectedAuthMetadata(opts.Metadata, auth)
+		lastAttemptedAuthID = publishSelectedAuthMetadata(opts.Metadata, auth, homeMode)
 		if homeMode {
 			syncPublishedSelectedAuthMetadata(pickOpts.Metadata, opts.Metadata)
 		}
@@ -1727,7 +1721,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 					preRefreshExecErr = errExec
 					auth = refreshed
 					activeAuth.Store(auth)
-					publishSelectedAuthMetadata(execOpts.Metadata, auth)
+					publishSelectedAuthMetadata(execOpts.Metadata, auth, homeMode)
 					didRefreshOnUnauthorized = true
 					execCtx = refreshExecCtx(m.newUpstreamAttemptContext(execCtx))
 					execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)
@@ -2061,10 +2055,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			continue
 		}
 		attempted[auth.ID] = struct{}{}
-		if authID := strings.TrimSpace(auth.ID); authID != "" {
-			lastAttemptedAuthID = authID
-		}
-		publishSelectedAuthMetadata(opts.Metadata, auth)
+		lastAttemptedAuthID = publishSelectedAuthMetadata(opts.Metadata, auth, homeMode)
 		if homeMode {
 			syncPublishedSelectedAuthMetadata(pickOpts.Metadata, opts.Metadata)
 		}
@@ -2530,7 +2521,7 @@ func withHomeExcludedAuthIDs(opts cliproxyexecutor.Options, tried map[string]str
 		excluded[authID] = struct{}{}
 	}
 	for authID := range tried {
-		if authID = strings.TrimSpace(authID); authID != "" {
+		if authID = selectionAuthID(meta, authID); authID != "" {
 			excluded[authID] = struct{}{}
 		}
 	}
@@ -2580,7 +2571,7 @@ func homeExcludedAuthIDsFromMetadata(meta map[string]any) []string {
 	seen := make(map[string]struct{})
 	ids := make([]string, 0)
 	appendID := func(value string) {
-		value = strings.TrimSpace(value)
+		value = selectionAuthID(meta, value)
 		if value == "" {
 			return
 		}
@@ -3266,6 +3257,15 @@ func stringMetadataValue(metadata map[string]any, key string) string {
 	}
 }
 
+// User-supplied SDK pins allow surrounding whitespace. Pins and exclusions from
+// a completed selection refer to the exact registration, including filename spaces.
+func selectionAuthID(meta map[string]any, raw string) string {
+	if exact, _ := meta[cliproxyexecutor.RegisteredAuthIDsMetadataKey].(bool); exact {
+		return raw
+	}
+	return strings.TrimSpace(raw)
+}
+
 func pinnedAuthIDFromMetadata(meta map[string]any) string {
 	if len(meta) == 0 {
 		return ""
@@ -3276,9 +3276,9 @@ func pinnedAuthIDFromMetadata(meta map[string]any) string {
 	}
 	switch val := raw.(type) {
 	case string:
-		return strings.TrimSpace(val)
+		return selectionAuthID(meta, val)
 	case []byte:
-		return strings.TrimSpace(string(val))
+		return selectionAuthID(meta, string(val))
 	default:
 		return ""
 	}
@@ -3316,14 +3316,23 @@ func isFreeCodexAuth(auth *Auth) bool {
 	return strings.EqualFold(strings.TrimSpace(auth.Attributes["plan_type"]), "free")
 }
 
-func publishSelectedAuthMetadata(meta map[string]any, auth *Auth) {
-	if len(meta) == 0 || auth == nil {
-		return
+func publishSelectedAuthMetadata(meta map[string]any, auth *Auth, homeSelection bool) string {
+	if auth == nil {
+		return ""
 	}
-	if authID := strings.TrimSpace(auth.ID); authID != "" {
-		meta[cliproxyexecutor.SelectedAuthMetadataKey] = authID
+	// The Home session index uses normalized remote IDs. Local Codex selections
+	// use the exact registration key the scheduler handed to the executor.
+	id := schedulerAuthID(auth)
+	if homeSelection {
+		id = strings.TrimSpace(auth.ID)
+	}
+	if len(meta) == 0 {
+		return id
+	}
+	if id != "" {
+		meta[cliproxyexecutor.SelectedAuthMetadataKey] = id
 		if callback, ok := meta[cliproxyexecutor.SelectedAuthCallbackMetadataKey].(func(string)); ok && callback != nil {
-			callback(authID)
+			callback(id)
 		}
 	}
 	if authIndex := strings.TrimSpace(auth.EnsureIndex()); authIndex != "" {
@@ -3332,6 +3341,7 @@ func publishSelectedAuthMetadata(meta map[string]any, auth *Auth) {
 			callback(authIndex)
 		}
 	}
+	return id
 }
 
 func syncPublishedSelectedAuthMetadata(dst, src map[string]any) {
@@ -3940,7 +3950,7 @@ func (m *Manager) tryRefreshVerifyAuthAfterUnauthorized(ctx context.Context, aut
 	failedToken := authAccessTokenForRequest(ctx, auth, clientHeaders)
 	if alreadyTried || !authHasRefreshCredential(auth) || hasUnauthorizedAuthFailure(auth) {
 		if failedToken != "" {
-			m.markRejectedAccessToken(auth.ID, failedToken)
+			m.markRejectedAccessTokenAtEpoch(auth.ID, failedToken, regEpoch)
 		}
 		return auth, false, nil
 	}

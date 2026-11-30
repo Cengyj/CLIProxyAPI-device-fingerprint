@@ -202,7 +202,7 @@ func (h *OpenAIResponsesAPIHandler) responsesWebsocketAuthMatchesModel(auth *cor
 		source := h.AuthManager.ResolveExecutionModel(auth, resolvedModelName)
 		return source != "" && responsesWebsocketAuthAvailableForModel(auth, source, now)
 	}
-	if modelKey != "" && !registry.GetGlobalRegistry().ClientSupportsModel(auth.ID, modelKey) {
+	if modelKey != "" && !auth.SupportsRegisteredModel(registry.GetGlobalRegistry(), modelKey) {
 		return false
 	}
 	return responsesWebsocketAuthAvailableForModel(auth, modelKey, now)

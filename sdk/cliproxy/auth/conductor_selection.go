@@ -1473,6 +1473,11 @@ func (m *Manager) pickViaPluginScheduler(ctx context.Context, scheduler PluginSc
 	return selected, handledBuiltin, excluded, errBuiltin
 }
 
+// SupportsRegisteredModel uses the same credential key as the local scheduler.
+func (auth *Auth) SupportsRegisteredModel(registryRef *registry.ModelRegistry, model string) bool {
+	return registryRef.RegisteredClientSupportsModel(schedulerAuthID(auth), model)
+}
+
 func (m *Manager) authSupportsRouteModel(registryRef *registry.ModelRegistry, auth *Auth, routeModel string) bool {
 	if registryRef == nil || auth == nil {
 		return true
@@ -1485,11 +1490,11 @@ func (m *Manager) authSupportsRouteModel(registryRef *registry.ModelRegistry, au
 	if routeKey == "" {
 		return true
 	}
-	if registryRef.ClientSupportsModel(auth.ID, routeKey) {
+	if auth.SupportsRegisteredModel(registryRef, routeKey) {
 		return true
 	}
 	selectionKey := m.selectionModelKeyForAuth(auth, routeModel)
-	return selectionKey != "" && !sameCanonicalModelKey(selectionKey, routeKey) && registryRef.ClientSupportsModel(auth.ID, selectionKey)
+	return selectionKey != "" && !sameCanonicalModelKey(selectionKey, routeKey) && auth.SupportsRegisteredModel(registryRef, selectionKey)
 }
 
 func (m *Manager) normalizeProviders(providers []string) []string {
@@ -2872,7 +2877,7 @@ func (m *Manager) HasAlternativeTargetForModel(ctx context.Context, providers []
 	if m == nil {
 		return false
 	}
-	excludedAuthID = strings.TrimSpace(excludedAuthID)
+	excludedAuthID = selectionAuthID(opts.Metadata, excludedAuthID)
 	opts = ensureRequestedModelMetadata(opts, model)
 	if m.HomeEnabled() {
 		return m.hasAlternativeHomeTargetForModel(ctx, model, opts, excludedAuthID)
@@ -2903,7 +2908,7 @@ func (m *Manager) HasAlternativeTargetForModel(ctx context.Context, providers []
 		if isAuthDisabled(candidate) {
 			continue
 		}
-		candidateID := strings.TrimSpace(candidate.ID)
+		candidateID := schedulerAuthID(candidate)
 		if candidateID == "" || candidateID == excludedAuthID {
 			continue
 		}
