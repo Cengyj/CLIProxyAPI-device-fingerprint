@@ -75,7 +75,9 @@ type codexWebsocketSession struct {
 	proxyURL                   string
 	useSIWC                    bool
 	device                     codexWebsocketDeviceSnapshot // guarded by connMu
-	lastHandshakeDeviceEnabled bool                         // survives transport loss until the next successful handshake
+	rootReceipts               []codexResponseRoot          // bounded, guarded by connMu
+	multipleRoots              bool
+	lastHandshakeDeviceEnabled bool // survives transport loss until the next successful handshake
 	lastHandshakeEpoch         uint64
 	lastHandshakeManager       weak.Pointer[cliproxyauth.Manager]
 	deviceRetired              bool
@@ -128,9 +130,19 @@ type codexWebsocketSession struct {
 // observes final payload/header rules; policy remains immutable for controls.
 type codexWebsocketDeviceSnapshot struct {
 	codexWebsocketRegistration
-	policy             helps.CodexDevicePolicy
-	identity           helps.CodexDeviceIdentity
+	policy   helps.CodexDevicePolicy
+	identity helps.CodexDeviceIdentity
+	codexWebsocketConversation
 	awaitingFirstFrame bool // belongs to the physical connection, guarded by connMu
+}
+
+// Conversation identity is separate from the file registration and final wire
+// identity. The socket retains only stable fields for its control frames.
+type codexWebsocketConversation struct {
+	callerScope string
+	root        helps.CodexSessionRoot
+	callScoped  bool
+	sessionIDs  helps.CodexDeviceSessionIDs
 }
 
 type codexWebsocketRegistration struct {
@@ -212,6 +224,11 @@ func (d codexWebsocketRegistration) sameRegistration(other codexWebsocketRegistr
 
 // Business frames cannot change the mode established by the physical handshake.
 func (d codexWebsocketDeviceSnapshot) sameOwnerAndMode(other codexWebsocketDeviceSnapshot) bool {
+	if d.root != (helps.CodexSessionRoot{}) && other.root != (helps.CodexSessionRoot{}) {
+		if d.callerScope != other.callerScope || d.callerScope == "" && d.root != other.root {
+			return false
+		}
+	}
 	return d.policy.Mode == other.policy.Mode && d.sameRegistration(other.codexWebsocketRegistration)
 }
 
@@ -344,6 +361,8 @@ func (s *codexWebsocketSession) bindDevice(conn *websocket.Conn, device codexWeb
 			return false
 		}
 		s.device.awaitingFirstFrame = false
+		s.rootReceipts = nil
+		s.multipleRoots = false
 	} else if !s.device.identity.Compatible(device.identity) {
 		return false
 	}
@@ -362,15 +381,92 @@ func (s *codexWebsocketSession) bindDevice(conn *websocket.Conn, device codexWeb
 	return true
 }
 
+// The existing per-connection response ledger proves membership even for
+// older responses. Most sockets have a single root. When final rules or full
+// mode permit several roots, retain the most recent exact associations.
+type codexResponseRoot struct {
+	id   string
+	root helps.CodexSessionRoot
+}
+
+func (s *codexWebsocketSession) rememberResponseRoot(conn *websocket.Conn, id string, root helps.CodexSessionRoot) {
+	if id == "" || root == (helps.CodexSessionRoot{}) {
+		return
+	}
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.conn != conn {
+		return
+	}
+	if root != s.device.root {
+		s.multipleRoots = true
+	}
+	if n := len(s.rootReceipts); n != 0 && s.rootReceipts[n-1].id == id {
+		return
+	}
+	const limit = 64
+	if len(s.rootReceipts) == limit {
+		copy(s.rootReceipts, s.rootReceipts[1:])
+		s.rootReceipts = s.rootReceipts[:limit-1]
+	}
+	s.rootReceipts = append(s.rootReceipts, codexResponseRoot{strings.Clone(id), root})
+}
+
+func (s *codexWebsocketSession) continuationRoot(parent, caller string) (helps.CodexSessionRoot, bool) {
+	if s == nil || caller == "" {
+		return helps.CodexSessionRoot{}, false
+	}
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.conn == nil || s.device.awaitingFirstFrame || s.deviceRetired || s.device.callerScope != caller {
+		return helps.CodexSessionRoot{}, false
+	}
+	// An implicit response.append on the required socket continues its latest
+	// observed response. No independent request calls this path without a parent.
+	if parent == "" {
+		if n := len(s.rootReceipts); n != 0 {
+			return s.rootReceipts[n-1].root, true
+		}
+		return helps.CodexSessionRoot{}, false
+	}
+	if root, ok := s.receivedRootLocked(parent); ok {
+		return root, true
+	}
+	if !s.multipleRoots {
+		s.activeMu.Lock()
+		defer s.activeMu.Unlock()
+		_, ended := s.terminalResponseIDs[parent]
+		if s.responseStateConn == s.conn && (ended || parent == s.activeResponseID) {
+			return s.device.root, s.device.root != (helps.CodexSessionRoot{})
+		}
+	}
+	return helps.CodexSessionRoot{}, false
+}
+
+// Caller holds connMu. A control needs a receipt for the exact response:
+// the raw read loop can observe response.created before dispatch has attributed
+// that event to its prepared business frame.
+func (s *codexWebsocketSession) receivedRootLocked(id string) (helps.CodexSessionRoot, bool) {
+	for i := len(s.rootReceipts) - 1; i >= 0; i-- {
+		if receipt := s.rootReceipts[i]; receipt.id == id {
+			return receipt.root, true
+		}
+	}
+	return helps.CodexSessionRoot{}, false
+}
+
 var errCodexInterruptAlreadyTerminal = errors.New("websocket interrupt target already terminal")
 
 // Lifecycle and response state must be read together; a completed response
 // handles its own interrupt locally, even after its read channel is cleared.
-func (s *codexWebsocketSession) interruptTarget(conn *websocket.Conn, targetID string) (codexWebsocketDeviceSnapshot, error) {
+func (s *codexWebsocketSession) interruptTarget(conn *websocket.Conn, targetID string, callerScope string) (codexWebsocketDeviceSnapshot, error) {
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
 	if s.conn != conn {
 		return codexWebsocketDeviceSnapshot{}, cliproxyexecutor.ErrNoActiveUpstreamWebsocket
+	}
+	if s.device.policy.SessionMode() && (s.device.callerScope == "" || callerScope != s.device.callerScope) {
+		return s.device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
 	}
 	s.activeMu.Lock()
 	defer s.activeMu.Unlock()
@@ -383,13 +479,27 @@ func (s *codexWebsocketSession) interruptTarget(conn *websocket.Conn, targetID s
 	if s.activeConn != conn || s.activeCh == nil {
 		return s.device, cliproxyexecutor.ErrNoActiveUpstreamWebsocket
 	}
-	// Before response.created the upstream still validates the requested ID.
+	// Converged public identities are shared across executions. A control
+	// must address a response this execution observed on this socket.
+	if s.device.policy.SessionMode() && s.activeResponseID == "" {
+		return s.device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
+	}
 	if s.activeResponseTerminal || s.activeResponseID != "" && s.activeResponseID != targetID {
 		return s.device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
 	}
 	// An interrupt has its own context. It still acts on behalf of the active
 	// request, which may have a different live predicate from the socket.
 	device := s.device
+	if device.policy.SessionMode() {
+		root, ok := s.receivedRootLocked(targetID)
+		if !ok {
+			return device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
+		}
+		if root != device.root {
+			device.root = root
+			device.sessionIDs = device.policy.SessionIDs(helps.CodexLogicalTurn{Root: root})
+		}
+	}
 	device.registrationChecker = nil
 	if s.activeRegistration.registrationChecker != nil || s.activeRegistration.fileDone != nil {
 		device.codexWebsocketRegistration = s.activeRegistration

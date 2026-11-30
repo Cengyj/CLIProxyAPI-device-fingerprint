@@ -227,10 +227,35 @@ func (s *reloadRemovalSelector) InvalidateAuth(string) {
 	<-s.resume
 }
 
+type reloadRegistrationRemoval struct {
+	id      string
+	epoch   uint64
+	manager *coreauth.Manager
+}
+
+type reloadScopedWrapper struct {
+	*issue7568Wrapper
+	removals chan<- reloadRegistrationRemoval
+}
+
+func (w *reloadScopedWrapper) CloseAuthExecutionSessionsForManager(id string, epoch uint64, manager *coreauth.Manager) {
+	w.removals <- reloadRegistrationRemoval{id, epoch, manager}
+	w.inner.(coreauth.AuthExecutionSessionManagerCloser).CloseAuthExecutionSessionsForManager(id, epoch, manager)
+}
+
 func TestCodexDeviceFingerprintRemovalAfterReregistration(t *testing.T) {
-	for _, via := range []string{"manager", "service"} {
+	for _, via := range []string{"manager", "service", "wrapped-manager", "wrapped-after-api-key-update"} {
 		t.Run(via, func(t *testing.T) {
 			h := newServiceDeviceHarness(t, false, "device")
+			removals := make(chan reloadRegistrationRemoval, 2)
+			if strings.HasPrefix(via, "wrapped-") {
+				h.service.executorWrapper = func(_ string, inner coreauth.ProviderExecutor) coreauth.ProviderExecutor {
+					// The legacy outer wrapper would forward an ID-only close.
+					// The middle layer owns additional registration resources.
+					middle := &reloadScopedWrapper{&issue7568Wrapper{inner: inner}, removals}
+					return &issue7568Wrapper{inner: middle}
+				}
+			}
 			old := reloadMemberAuth("A")
 			if err := old.Set("websockets", true); err != nil {
 				t.Fatal(err)
@@ -250,6 +275,18 @@ func TestCodexDeviceFingerprintRemovalAfterReregistration(t *testing.T) {
 			exec, _ := manager.Executor("codex")
 			connections := exec.(interface{ UpstreamDisconnectChan(string) <-chan error })
 			oldSignal := connections.UpstreamDisconnectChan(oldSession)
+
+			if via == "wrapped-after-api-key-update" {
+				current, err := manager.Update(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{
+					ID: before.ID, Provider: "codex", Metadata: map[string]any{"type": "codex", "api_key": "fixture-key"},
+				})
+				if err != nil || current.RegistrationEpoch != before.RegistrationEpoch || current.IsActiveCodexFileCredential() || current.CodexFileCredentialDone() != nil || !before.IsRetiredCodexFileCredential() {
+					t.Fatalf("API key did not replace the file while preserving the registration epoch: %v", err)
+				}
+				if connections.UpstreamDisconnectChan(oldSession) != oldSignal {
+					t.Fatal("unexpected physical socket retirement before removal")
+				}
+			}
 
 			gate := &reloadRemovalSelector{reached: make(chan struct{}), resume: make(chan struct{})}
 			manager.SetSelector(gate)
@@ -288,6 +325,16 @@ func TestCodexDeviceFingerprintRemovalAfterReregistration(t *testing.T) {
 			newSignal := connections.UpstreamDisconnectChan(h.sessionID)
 			release()
 			<-done
+			if strings.HasPrefix(via, "wrapped-") {
+				select {
+				case removed := <-removals:
+					if removed != (reloadRegistrationRemoval{id, before.RegistrationEpoch, manager}) || len(removals) != 0 {
+						t.Fatal("wrapper cleanup targeted the wrong or multiple registrations")
+					}
+				default:
+					t.Error("the SDK wrapper did not release its retired registration")
+				}
+			}
 			// The executor swaps out a retired session's disconnect channel.
 			// A fresh lookup for the new registration must return the same channel.
 			if connections.UpstreamDisconnectChan(oldSession) == oldSignal {

@@ -58,7 +58,8 @@ func TestCodexDeviceFingerprintRemovalManagerDispatch(t *testing.T) {
 				exec = &removalEpochWrapper{removalEpochRecorder: epoch, inner: owner}
 			}
 			manager.RegisterExecutor(exec)
-			entry := &Auth{ID: "local", Provider: "codex", Status: StatusActive}
+			entry := codexFileObservation()
+			entry.ID = "local"
 			if kind == "zero-epoch" {
 				manager.auths[entry.ID] = entry
 			} else if _, err := manager.Register(t.Context(), entry); err != nil {
@@ -110,5 +111,98 @@ func TestCodexDeviceFingerprintRemovalCloserCompatibility(t *testing.T) {
 				t.Fatalf("cleanup dispatch = %q, want %q", recorder.closed, tc.want)
 			}
 		})
+	}
+}
+
+func TestRemovalHonorsWrapperLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider string
+		file, disabled bool
+	}{
+		{name: "codex-runtime", provider: "codex"},
+		{name: "codex-file-api-key", provider: "codex"},
+		{name: "claude", provider: "claude"},
+		{name: "codex-file", provider: "codex", file: true},
+		{name: "disabled-codex-file", provider: "codex", file: true, disabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(nil, nil, nil)
+			native := &mockOAuthErrorExecutor{id: tc.provider}
+			recorder := func() *removalEpochRecorder {
+				return &removalEpochRecorder{&removalIDRecorder{&removalAllRecorder{ProviderExecutor: native}}}
+			}
+			inner := &removalManagerRecorder{removalEpochRecorder: recorder()}
+			middle := &removalManagerWrapper{removalManagerRecorder: &removalManagerRecorder{removalEpochRecorder: recorder()}, inner: inner}
+			outer := &removalIDWrapper{removalIDRecorder: recorder().removalIDRecorder, inner: middle}
+			m.RegisterExecutor(outer)
+			a := &Auth{ID: "file.json", Provider: tc.provider}
+			if tc.file {
+				a = codexFileObservation()
+			} else if tc.name == "codex-file-api-key" {
+				a.Metadata = map[string]any{"type": "codex", "api_key": "key", "access_token": "token"}
+				a.BindFileSnapshot(a.ID, []byte(`{"type":"codex","api_key":"key","access_token":"token"}`))
+			}
+			registered, err := m.Register(t.Context(), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.disabled {
+				_, committed, err := m.Modify(t.Context(), a.ID, registered.RegistrationEpoch, func(a *Auth) error {
+					a.Disabled = true
+					return nil
+				})
+				if err != nil || !committed {
+					t.Fatalf("disable: %v, committed=%v", err, committed)
+				}
+			}
+			m.Remove(t.Context(), a.ID)
+			if tc.file {
+				if middle.manager != m || middle.closed != fmt.Sprintf("manager:%s:%d", a.ID, registered.RegistrationEpoch) || outer.closed != "" || inner.closed != "" {
+					t.Fatalf("file cleanup outer=%q middle=%q inner=%q", outer.closed, middle.closed, inner.closed)
+				}
+			} else if outer.closed != "id:"+a.ID || middle.closed != "" || inner.closed != "" {
+				t.Fatalf("legacy cleanup outer=%q middle=%q inner=%q", outer.closed, middle.closed, inner.closed)
+			}
+		})
+	}
+}
+
+type removalIDWrapper struct {
+	*removalIDRecorder
+	inner ProviderExecutor
+}
+
+func (r *removalIDWrapper) Unwrap() ProviderExecutor { return r.inner }
+
+type removalManagerWrapper struct {
+	*removalManagerRecorder
+	inner ProviderExecutor
+}
+
+func (r *removalManagerWrapper) Unwrap() ProviderExecutor { return r.inner }
+
+type removalCallbackSelector struct {
+	Selector
+	invalidate func()
+}
+
+func (s removalCallbackSelector) InvalidateAuth(string) { s.invalidate() }
+
+func TestCodexFileRemovalUsesPublishedExecutor(t *testing.T) {
+	native := &mockOAuthErrorExecutor{id: "codex"}
+	owner := func() *removalManagerRecorder {
+		return &removalManagerRecorder{removalEpochRecorder: &removalEpochRecorder{&removalIDRecorder{&removalAllRecorder{ProviderExecutor: native}}}}
+	}
+	old, replacement := owner(), owner()
+	var m *Manager
+	m = NewManager(nil, removalCallbackSelector{Selector: &RoundRobinSelector{}, invalidate: func() { m.RegisterExecutor(replacement) }}, nil)
+	m.RegisterExecutor(old)
+	a, err := m.Register(t.Context(), codexFileObservation())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Remove(t.Context(), a.ID)
+	if old.manager != m || replacement.manager != nil {
+		t.Fatalf("file cleanup called old=%v, replacement=%v", old.manager == m, replacement.manager == m)
 	}
 }

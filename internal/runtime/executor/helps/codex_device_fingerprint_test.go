@@ -212,16 +212,11 @@ func TestCodexFingerprintSourceIDBoundaries(t *testing.T) {
 	if got := codexDeviceStableSessionUUID(codexDeviceSourceDigest(subject, " short ")); got != "dc30ed86-6743-4ff5-ab11-3dcc052b3a73" {
 		t.Fatalf("short session changed: %s", got)
 	}
-	if got := codexDeviceStableThreadUUID(subject, "short", "thread"); got != "47205eaf-4443-412e-b43e-e270ba0b182a" {
-		t.Fatalf("short thread changed: %s", got)
-	}
 	common := strings.Repeat("s", 256)
 	if codexDeviceSourceDigest(subject, common+"1") == codexDeviceSourceDigest(subject, common+"2") {
 		t.Fatal("distinct long sessions shared a key")
 	}
-	if codexDeviceStableThreadUUID(subject, "short", common+"1") == codexDeviceStableThreadUUID(subject, "short", common+"2") {
-		t.Fatal("distinct long thread IDs shared a key")
-	}
+
 }
 
 func TestCodexDeviceFingerprintUUIDAndGoldenVectors(t *testing.T) {
@@ -393,7 +388,7 @@ func TestCodexDeviceFingerprintCacheBoundAndConcurrency(t *testing.T) {
 func TestCodexDeviceFingerprintSIWCRequestSelection(t *testing.T) {
 	cfg := codexDeviceTestConfig()
 	auth := codexDeviceTestAuth("a", "acc-test-1")
-	auth.Metadata["siwc"] = map[string]any{"device_id": strings.ToUpper(codexDeviceOtherID)}
+	auth.Metadata["siwc"] = map[string]any{"device_id": strings.ToUpper(codexDeviceOtherID), "access_token": "inner"}
 	auth.Metadata["codex_installation_id"] = codexDeviceTestID
 	var resolver CodexDeviceResolver
 	if got := resolver.Resolve(cfg, auth, false, codexDeviceTestURL); got.ID != codexDeviceTestID || got.SIWC {
@@ -402,15 +397,21 @@ func TestCodexDeviceFingerprintSIWCRequestSelection(t *testing.T) {
 	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != codexDeviceOtherID || !got.SIWC {
 		t.Fatal("active SIWC did not dominate")
 	}
-	auth.Metadata["siwc"] = map[string]any{"device_id": "invalid"}
+	auth.Metadata["siwc"] = map[string]any{"device_id": "invalid", "access_token": "inner"}
 	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != codexDeviceTestID || !got.SIWC {
 		t.Fatal("SIWC fallback wrong")
 	}
-	delete(auth.Metadata, "siwc")
+	auth.Metadata["siwc"] = map[string]any{"access_token": "inner"}
 	delete(auth.Metadata, "codex_installation_id")
 	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != "e1e46a26-def3-4e3e-9ee2-185e59ed0444" || !got.SIWC {
 		t.Fatal("SIWC missing device fallback wrong")
 	}
+	bound := resolver.Resolve(cfg, auth, true, codexDeviceTestURL)
+	delete(auth.Metadata, "siwc")
+	if resolver.Resolve(cfg, auth, true, codexDeviceTestURL).Enabled || resolver.CompatibleFrozenAuth(bound, auth, true, codexDeviceTestURL) {
+		t.Fatal("selected SIWC without its bearer borrowed the outer OAuth grant")
+	}
+
 }
 
 func TestCodexDeviceFingerprintDocPrecisionDuplicatesAndIdempotence(t *testing.T) {

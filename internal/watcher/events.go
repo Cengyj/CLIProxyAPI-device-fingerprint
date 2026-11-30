@@ -222,7 +222,9 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 	w.observeAuthFile(event.Name)
 
 	if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
-		if w.shouldDebounceRemove(normalizedName, now) {
+		// A rename may have registered a replacement at the same path. Its
+		// next removal must still revoke that registered file.
+		if w.shouldDebounceRemove(normalizedName, now) && !w.isKnownAuthFile(event.Name) {
 			log.Debugf("debouncing remove event for %s", filepath.Base(event.Name))
 			return
 		}

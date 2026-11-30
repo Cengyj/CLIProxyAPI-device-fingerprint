@@ -15,6 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -169,6 +170,9 @@ type continuitySessionContextKey struct{}
 
 type continuitySession struct {
 	requestIDMu           sync.Mutex
+	codexTurnSource       *cliproxysession.CodexTurnSource
+	codexWebsocketFrame   []byte
+	codexParentRoot       cliproxysession.CodexSessionRoot
 	requestID             string
 	traceID               string
 	startedAt             time.Time
@@ -289,6 +293,65 @@ func WithFreshRequestContinuitySession(ctx context.Context) context.Context {
 		ctx = context.Background()
 	}
 	return context.WithValue(ctx, continuitySessionContextKey{}, &continuitySession{})
+}
+
+type codexTurnSourceKey struct{}
+
+// WithCodexTurnSource preserves ingress identifiers before an interceptor,
+// translator or cache can replace them. A continuation shares the first source.
+func WithCodexTurnSource(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) context.Context {
+	if !providersIncludeCodex(providers) {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s := continuitySessionFromContext(ctx)
+	if s == nil {
+		// Direct SDK execution may have no shared scheduler continuity budget.
+		// Preserve only the source for its own executor retry/fallback calls.
+		if ctx.Value(codexTurnSourceKey{}) != nil {
+			return ctx
+		}
+		return context.WithValue(ctx, codexTurnSourceKey{}, cliproxysession.NewCodexTurnSource(req, opts))
+	}
+	s.requestIDMu.Lock()
+	if s.codexTurnSource == nil {
+		if len(s.codexWebsocketFrame) != 0 {
+			opts.OriginalRequest = s.codexWebsocketFrame
+		}
+		s.codexTurnSource = cliproxysession.NewCodexTurnSource(req, opts, s.codexParentRoot)
+		s.codexWebsocketFrame = nil
+	}
+	s.requestIDMu.Unlock()
+	return ctx
+}
+
+// WithCodexWebsocketFrame saves the immutable pre-normalization frame for a
+// fresh downstream turn. Only a selected Codex route consumes this source.
+func WithCodexWebsocketFrame(ctx context.Context, frame []byte, parent cliproxysession.CodexSessionRoot) context.Context {
+	ctx = WithRequestContinuitySession(ctx)
+	s := continuitySessionFromContext(ctx)
+	s.requestIDMu.Lock()
+	if s.codexTurnSource == nil {
+		s.codexWebsocketFrame, s.codexParentRoot = frame, parent
+	}
+	s.requestIDMu.Unlock()
+	return ctx
+}
+
+func CodexTurnSourceFromContext(ctx context.Context) *cliproxysession.CodexTurnSource {
+	if ctx == nil {
+		return nil
+	}
+	s := continuitySessionFromContext(ctx)
+	if s == nil {
+		source, _ := ctx.Value(codexTurnSourceKey{}).(*cliproxysession.CodexTurnSource)
+		return source
+	}
+	s.requestIDMu.Lock()
+	defer s.requestIDMu.Unlock()
+	return s.codexTurnSource
 }
 
 // ContinuitySessionRequestID returns the request identity already bound to the

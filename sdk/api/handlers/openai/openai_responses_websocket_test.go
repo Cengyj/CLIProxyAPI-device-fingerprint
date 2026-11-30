@@ -8194,16 +8194,16 @@ func TestResponsesWebsocketReauthorizesEachTurnAndKeepsSocketOpen(t *testing.T) 
 		t.Fatalf("executor payloads after allowed turn = %d, want 2", got)
 	}
 
-	// A successful reauthorization under a different principal requires a
-	// fresh execution session. The original socket still belongs to key-1.
+	// A new complete request accepted by the access provider still runs on
+	// this ordinary, in-memory upstream route after a principal rotation.
 	provider.rotated.Store(true)
 	rotated := sendTurn(turn1Payload)
-	if ojson.GetBytesNoCopy(rotated, "status").Int() != http.StatusUnauthorized || len(executor.Payloads()) != 2 {
-		t.Fatalf("principal change accepted on open connection: %s", rotated)
+	if ojson.GetBytesNoCopy(rotated, "type").String() != "response.completed" || len(executor.Payloads()) != 3 {
+		t.Fatalf("valid reauthorization did not execute a fresh request: %s", rotated)
 	}
 	provider.rotated.Store(false)
 	if restored := sendTurn(turn1Payload); ojson.GetBytesNoCopy(restored, "type").String() != "response.completed" {
-		t.Fatalf("original principal lost its session after rejection: %s", restored)
+		t.Fatalf("original principal could not execute after rotation: %s", restored)
 	}
 
 	// Verify per-turn request shape seen by Authenticate (index 1 is turn 1, after handshake at index 0).

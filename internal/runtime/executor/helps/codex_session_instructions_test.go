@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/kvstore"
+	core "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
 type sessionInstructionTestKV struct {
@@ -101,5 +103,29 @@ func TestCodexSessionInstructionStore(t *testing.T) {
 	}
 	if kv.writes != workers+1 || kv.ttl != 24*time.Hour {
 		t.Fatalf("SET NX count=%d ttl=%v", kv.writes, kv.ttl)
+	}
+}
+
+// A steer refers to a proven physical response. The instruction proof must
+// also agree with the authenticated caller and execution of the active turn.
+func TestCodexInstructionControlUsesConvergedOwner(t *testing.T) {
+	req := core.Request{Payload: []byte(`{"input":[]}`)}
+	opts := core.Options{Headers: http.Header{"Session-Id": {"shared"}}, Metadata: map[string]any{
+		core.CallerScopeMetadataKey: "caller", core.ExecutionSessionMetadataKey: "first",
+		core.CanonicalSessionIDMetadataKey: "child-1", core.ParentSessionIDMetadataKey: "parent-1",
+	}}
+	owner := CodexInstructionOwner{subject: [32]byte{3}, authID: "file", registrationEpoch: 1}
+	turn := CodexInstructionTurn{managed: true, owner: owner, key: codexInstructionKey(req, opts, owner)}
+	control := []byte(`{"type":"response.steer","previous_response_id":"parent"}`)
+	if !turn.AllowsControl(control, req, opts) {
+		t.Fatal("owner control rejected")
+	}
+	for _, name := range []string{core.CallerScopeMetadataKey, core.ExecutionSessionMetadataKey, core.CanonicalSessionIDMetadataKey, core.ParentSessionIDMetadataKey} {
+		old := opts.Metadata[name]
+		opts.Metadata[name] = "other"
+		if turn.AllowsControl(control, req, opts) {
+			t.Fatalf("control in another %s accepted", name)
+		}
+		opts.Metadata[name] = old
 	}
 }

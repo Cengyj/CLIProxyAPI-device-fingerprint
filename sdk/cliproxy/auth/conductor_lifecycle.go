@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"fmt"
+	"iter"
 	"math"
 	"reflect"
 	"strings"
@@ -34,32 +35,30 @@ func (m *Manager) SetRetryConfig(retry int, maxRetryInterval time.Duration, maxR
 	m.maxRetryInterval.Store(maxRetryInterval.Nanoseconds())
 }
 
-// unwrapProviderExecutor follows ExecutorUnwrapper chains to the innermost
-// executor. A nil result or a cycle returns the last non-nil executor.
-// A visited bound prevents unbounded traversal on malformed chains.
-func unwrapProviderExecutor(executor ProviderExecutor) ProviderExecutor {
-	visited := make(map[ProviderExecutor]struct{})
-	for executor != nil {
-		// Only comparable values can be hashed; non-comparable innermost
-		// executors are returned directly to avoid a panic.
-		if !reflect.ValueOf(executor).Comparable() {
-			return executor
+// executorLayers visits the published wrapper before its inner executor. An
+// opaque, non-comparable or cyclic wrapper terminates the traversal.
+func executorLayers(executor ProviderExecutor) iter.Seq[ProviderExecutor] {
+	return func(yield func(ProviderExecutor) bool) {
+		visited := make(map[ProviderExecutor]struct{})
+		for executor != nil && yield(executor) {
+			unwrapper, ok := executor.(ExecutorUnwrapper)
+			if !ok || !reflect.ValueOf(executor).Comparable() {
+				return
+			}
+			if _, seen := visited[executor]; seen {
+				return
+			}
+			visited[executor] = struct{}{}
+			executor = unwrapper.Unwrap()
 		}
-		if _, seen := visited[executor]; seen {
-			return executor
-		}
-		visited[executor] = struct{}{}
-		unwrapper, ok := executor.(ExecutorUnwrapper)
-		if !ok || unwrapper == nil {
-			return executor
-		}
-		inner := unwrapper.Unwrap()
-		if inner == nil || sameExecutor(inner, executor) {
-			return executor
-		}
-		executor = inner
 	}
-	return nil
+}
+
+func unwrapProviderExecutor(executor ProviderExecutor) ProviderExecutor {
+	for layer := range executorLayers(executor) {
+		executor = layer
+	}
+	return executor
 }
 
 // sameExecutor reports whether two executors are the same published or owned
@@ -899,6 +898,13 @@ func (m *Manager) RemoveExactIf(ctx context.Context, id string, predicate func(*
 		return false
 	}
 	provider := strings.TrimSpace(existing.Provider)
+	// File registration cleanup belongs to the executor published at removal.
+	// Reload may install another SDK wrapper before post-removal callbacks run.
+	var fileExecutor ProviderExecutor
+	hadFileLifetime := existing.codexFileDone != nil
+	if hadFileLifetime {
+		fileExecutor, _ = m.executorLocked(provider)
+	}
 	existing.retireCodexFileCredential()
 	delete(m.auths, id)
 	m.notifyAuthChangeLocked(id)
@@ -936,10 +942,12 @@ func (m *Manager) RemoveExactIf(ctx context.Context, id string, predicate func(*
 	m.queueRefreshUnschedule(id)
 	m.invalidateSessionAffinity(id)
 
-	if provider != "" {
-		if exec, ok := m.Executor(provider); ok && exec != nil {
-			m.closeRemovedAuthSessions(exec, existing)
+	if hadFileLifetime {
+		if fileExecutor != nil {
+			m.closeRemovedAuthSessions(fileExecutor, existing)
 		}
+	} else if exec, ok := m.Executor(provider); ok {
+		m.closeRemovedAuthSessions(exec, existing)
 	}
 	m.persistCooldownStates(context.Background())
 	return true
@@ -947,31 +955,50 @@ func (m *Manager) RemoveExactIf(ctx context.Context, id string, predicate func(*
 
 func (m *Manager) closeRemovedAuthSessions(exec ProviderExecutor, removed *Auth) {
 	if removed.RegistrationEpoch != 0 {
-		byOwner, _ := exec.(AuthExecutionSessionManagerCloser)
-		byEpoch, _ := exec.(AuthExecutionSessionEpochCloser)
-		if byOwner == nil {
-			// A wrapper may expose an older close method while its built-in
-			// executor can distinguish two managers with the same ID and epoch.
-			inner := unwrapProviderExecutor(exec)
-			byOwner, _ = inner.(AuthExecutionSessionManagerCloser)
-			if byEpoch == nil {
-				byEpoch, _ = inner.(AuthExecutionSessionEpochCloser)
+		// A disabled or retired file can still own connections. Its exact
+		// manager and epoch take priority over a wrapper's ID-only close.
+		fileLifetime := removed.codexFileDone != nil
+		var epochCloser AuthExecutionSessionEpochCloser
+		for layer := range executorLayers(exec) {
+			if owner, ok := layer.(AuthExecutionSessionManagerCloser); ok {
+				owner.CloseAuthExecutionSessionsForManager(removed.ID, removed.RegistrationEpoch, m)
+				return
+			}
+			if closer, ok := layer.(AuthExecutionSessionEpochCloser); ok && epochCloser == nil {
+				epochCloser = closer
+			}
+			if !fileLifetime {
+				if epochCloser != nil {
+					break
+				}
+				// Legacy callbacks belong to the published executor. Only
+				// traverse transparent wrappers for a scoped cleanup.
+				if closeLegacyAuthSessions(exec, removed.ID) {
+					return
+				}
 			}
 		}
-		if byOwner != nil {
-			byOwner.CloseAuthExecutionSessionsForManager(removed.ID, removed.RegistrationEpoch, m)
+		if epochCloser != nil {
+			epochCloser.CloseAuthExecutionSessionsThroughEpoch(removed.ID, removed.RegistrationEpoch)
 			return
 		}
-		if byEpoch != nil {
-			byEpoch.CloseAuthExecutionSessionsThroughEpoch(removed.ID, removed.RegistrationEpoch)
+		if !fileLifetime {
 			return
 		}
 	}
-	if closer, ok := exec.(AuthExecutionSessionCloser); ok {
-		closer.CloseAuthExecutionSessions(removed.ID)
-	} else if closer, ok := exec.(ExecutionSessionCloser); ok {
+	closeLegacyAuthSessions(exec, removed.ID)
+}
+
+func closeLegacyAuthSessions(exec ProviderExecutor, id string) bool {
+	switch closer := exec.(type) {
+	case AuthExecutionSessionCloser:
+		closer.CloseAuthExecutionSessions(id)
+	case ExecutionSessionCloser:
 		closer.CloseExecutionSession(CloseAllExecutionSessionsID)
+	default:
+		return false
 	}
+	return true
 }
 
 func (m *Manager) invalidateSessionAffinity(authID string) {

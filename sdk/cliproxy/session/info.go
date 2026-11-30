@@ -79,6 +79,59 @@ func (object sessionObject) Get(path string) ojson.Result {
 	return value
 }
 
+var sessionParentPaths = []string{
+	// Standard session / thread parent keys
+	"parent_session_id", "parentSessionId", "parentSessionID",
+	"parent_thread_id", "parentThreadId", "parentThreadID",
+	"forked_from_thread_id", "forked_from_id",
+	"parent_conversation_id", "parentConversationId", "parentConversationID",
+	// OpenCode / generic parent ID keys
+	"parent_id", "parentId", "parentID",
+	// Roo Code / Cline task delegation keys
+	"parent_task_id", "parentTaskId", "parentTaskID",
+	// OpenHands action tree keys
+	"parent_action_id", "parentActionId", "parentActionID",
+	// Pi session keys
+	"parent_session", "parentSession",
+	// Hermes subagent keys
+	"parent_subagent_id", "parentSubagentId",
+	// OpenClaw fork sources
+	"forkSource.sessionId", "fork_source.session_id",
+	"previousSessionId", "previous_session_id",
+	// Metadata nested keys
+	"metadata.parent_session_id", "metadata.parentSessionId", "metadata.parentSessionID",
+	"metadata.parent_thread_id", "metadata.parentThreadId",
+	"metadata.forked_from_thread_id", "metadata.forked_from_id",
+	"metadata.parent_id", "metadata.parentId", "metadata.parentID",
+	"metadata.parent_task_id", "metadata.parentTaskId", "metadata.parentTaskID",
+	"metadata.parent_action_id", "metadata.parentActionId",
+	"metadata.parent_subagent_id", "metadata.parentSubagentId",
+	"metadata.parent_session", "metadata.parentSession",
+	"metadata.parent_agent_id", "metadata.parentAgentId",
+	"metadata.forkSource.sessionId", "metadata.previousSessionId",
+	// Extra body nested keys
+	"extra_body.parent_session_id", "extra_body.parentSessionId", "extra_body.parentSessionID",
+	"extra_body.parent_thread_id", "extra_body.parentThreadId",
+	"extra_body.forked_from_thread_id", "extra_body.forked_from_id",
+	"extra_body.parent_id", "extra_body.parentId", "extra_body.parentID",
+	"extra_body.parent_task_id", "extra_body.parentTaskId",
+	"extra_body.parent_action_id", "extra_body.parentActionId",
+	"extra_body.parent_subagent_id", "extra_body.parentSubagentId",
+	"extra_body.parent_session", "extra_body.parentSession",
+}
+
+var bodySessionPaths = []string{
+	"session_id", "sessionId", "sessionID",
+	"child_session_id", "childSessionId",
+	"metadata.session_id", "metadata.sessionId", "metadata.sessionID",
+	"metadata.child_session_id",
+	"extra_body.session_id", "extra_body.sessionId", "extra_body.sessionID",
+}
+
+var bodyThreadPaths = []string{"thread_id", "threadId", "metadata.thread_id"}
+
+var bodyConversationPaths = []string{"conversation_id", "conversationId", "chat_id", "chatId", "metadata.conversation_id", "extra_body.conversation_id"}
+
 // ExtractSessionInfo extracts session hierarchy and client identification from request attributes.
 // Priority matches selector.go:
 //  1. X-Claude-Code-Session-Id
@@ -114,46 +167,7 @@ func ExtractSessionInfo(headers http.Header, payload []byte, metadata map[string
 		if hasNestedReq {
 			reqRoot = newSessionObject(req)
 		}
-		for _, p := range []string{
-			// Standard session / thread parent keys
-			"parent_session_id", "parentSessionId", "parentSessionID",
-			"parent_thread_id", "parentThreadId", "parentThreadID",
-			"forked_from_thread_id", "forked_from_id",
-			"parent_conversation_id", "parentConversationId", "parentConversationID",
-			// OpenCode / generic parent ID keys
-			"parent_id", "parentId", "parentID",
-			// Roo Code / Cline task delegation keys
-			"parent_task_id", "parentTaskId", "parentTaskID",
-			// OpenHands action tree keys
-			"parent_action_id", "parentActionId", "parentActionID",
-			// Pi session keys
-			"parent_session", "parentSession",
-			// Hermes subagent keys
-			"parent_subagent_id", "parentSubagentId",
-			// OpenClaw fork sources
-			"forkSource.sessionId", "fork_source.session_id",
-			"previousSessionId", "previous_session_id",
-			// Metadata nested keys
-			"metadata.parent_session_id", "metadata.parentSessionId", "metadata.parentSessionID",
-			"metadata.parent_thread_id", "metadata.parentThreadId",
-			"metadata.forked_from_thread_id", "metadata.forked_from_id",
-			"metadata.parent_id", "metadata.parentId", "metadata.parentID",
-			"metadata.parent_task_id", "metadata.parentTaskId", "metadata.parentTaskID",
-			"metadata.parent_action_id", "metadata.parentActionId",
-			"metadata.parent_subagent_id", "metadata.parentSubagentId",
-			"metadata.parent_session", "metadata.parentSession",
-			"metadata.parent_agent_id", "metadata.parentAgentId",
-			"metadata.forkSource.sessionId", "metadata.previousSessionId",
-			// Extra body nested keys
-			"extra_body.parent_session_id", "extra_body.parentSessionId", "extra_body.parentSessionID",
-			"extra_body.parent_thread_id", "extra_body.parentThreadId",
-			"extra_body.forked_from_thread_id", "extra_body.forked_from_id",
-			"extra_body.parent_id", "extra_body.parentId", "extra_body.parentID",
-			"extra_body.parent_task_id", "extra_body.parentTaskId",
-			"extra_body.parent_action_id", "extra_body.parentActionId",
-			"extra_body.parent_subagent_id", "extra_body.parentSubagentId",
-			"extra_body.parent_session", "extra_body.parentSession",
-		} {
+		for _, p := range sessionParentPaths {
 			if val := normalizedSessionCandidate(root.Get(p).String()); val != "" {
 				parentCandidate = val
 				break
@@ -504,7 +518,7 @@ func ExtractSessionInfo(headers http.Header, payload []byte, metadata map[string
 		}
 
 		// OpenAI thread in payload
-		for _, threadPath := range []string{"thread_id", "threadId", "metadata.thread_id"} {
+		for _, threadPath := range bodyThreadPaths {
 			tid := normalizedSessionCandidate(root.Get(threadPath).String())
 			if tid == "" && hasNestedReq {
 				tid = normalizedSessionCandidate(reqRoot.Get(threadPath).String())
@@ -532,13 +546,7 @@ func ExtractSessionInfo(headers http.Header, payload []byte, metadata map[string
 		// Generic session in payload
 		agentID := extractSubagentID(headers, root, reqRoot, hasNestedReq)
 
-		for _, path := range []string{
-			"session_id", "sessionId", "sessionID",
-			"child_session_id", "childSessionId",
-			"metadata.session_id", "metadata.sessionId", "metadata.sessionID",
-			"metadata.child_session_id",
-			"extra_body.session_id", "extra_body.sessionId", "extra_body.sessionID",
-		} {
+		for _, path := range bodySessionPaths {
 			sid := normalizedSessionCandidate(root.Get(path).String())
 			if sid == "" && hasNestedReq {
 				sid = normalizedSessionCandidate(reqRoot.Get(path).String())
@@ -667,7 +675,7 @@ func ExtractSessionInfo(headers http.Header, payload []byte, metadata map[string
 		}
 
 		// Legacy conversation string paths
-		for _, convPath := range []string{"conversation_id", "conversationId", "chat_id", "chatId", "metadata.conversation_id", "extra_body.conversation_id"} {
+		for _, convPath := range bodyConversationPaths {
 			cid := normalizedSessionCandidate(root.Get(convPath).String())
 			if cid == "" && hasNestedReq {
 				cid = normalizedSessionCandidate(reqRoot.Get(convPath).String())

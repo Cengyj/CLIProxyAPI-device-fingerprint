@@ -121,7 +121,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	helps.NormalizeCodexToolSchemasDoc(doc)
 	optimizeMultiAgentV2 := helps.OptimizeCodexMultiAgentV2RequestForAuthDoc(doc, ctx, opts.Headers, e.cfg, auth, isCompat)
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
-	devicePolicy, retired := e.resolveDeviceAttempt(auth, useSIWC, url)
+	devicePolicy, retired := e.resolveStreamDeviceAttempt(ctx, auth, useSIWC, url)
 	if retired {
 		return nil, errCodexFileRetired
 	}
@@ -132,11 +132,12 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 	sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLDoc(ctx, "codex executor", doc, isCompat, targetModel, baseURL)
 
-	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, codexCompactionSummaryFromContext(ctx))
+	root := prepareCodexHTTPLogicalTurn(ctx, req, opts, &devicePolicy, true)
+	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, codexCompactionSummaryFromContext(ctx), devicePolicy.InstructionOwner(auth, root))
 	if errSession != nil {
 		return nil, errSession
 	}
-	httpReq, upstreamBody, err := e.cacheHelperDocWithPolicy(ctx, from, url, req, doc, auth, opts.Headers, body, devicePolicy)
+	httpReq, upstreamBody, err := e.cacheHelperDocWithPolicy(ctx, from, url, req, doc, auth, opts, body, devicePolicy)
 	if err != nil {
 		return nil, err
 	}

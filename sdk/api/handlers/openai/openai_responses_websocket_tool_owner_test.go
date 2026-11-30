@@ -63,6 +63,11 @@ func (e *websocketToolOwnerExecutor) ExecuteStream(_ context.Context, auth *core
 	return &coreexecutor.StreamResult{Chunks: chunks}, nil
 }
 
+func (e *websocketToolOwnerExecutor) PrepareCodexWebsocketToolOwner(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (context.Context, string) {
+	id, _ := opts.Metadata[coreexecutor.ExecutionSessionMetadataKey].(string)
+	return ctx, id
+}
+
 func (e *websocketToolOwnerExecutor) CloseExecutionSession(sessionID string) { e.closed <- sessionID }
 
 func TestResponsesWebsocketToolCacheBelongsToEachOpenSocket(t *testing.T) {
@@ -73,6 +78,8 @@ func TestResponsesWebsocketToolCacheBelongsToEachOpenSocket(t *testing.T) {
 			manager := coreauth.NewManager(nil, nil, nil)
 			manager.RegisterExecutor(exec)
 			auth := &coreauth.Auth{ID: "ws-tool-owner", Provider: exec.Identifier(), Status: coreauth.StatusActive, Attributes: map[string]string{"websockets": fmt.Sprint(native)}}
+			auth.Metadata = map[string]any{"access_token": "fixture-oauth"}
+			auth.BindCodexFileSource("/synthetic/fixture.json", []byte(`{"type":"codex","access_token":"fixture-oauth"}`))
 			if _, err := manager.Register(t.Context(), auth); err != nil {
 				t.Fatal(err)
 			}
@@ -113,7 +120,7 @@ func TestResponsesWebsocketToolCacheBelongsToEachOpenSocket(t *testing.T) {
 			}
 			check := func(owner string, present bool) {
 				t.Helper()
-				call, found := defaultWebsocketToolCallCache.get(owner, "call1")
+				call, found := defaultWebsocketToolCallCache.get("execution:"+owner, "call1")
 				if found != present || found && ojson.Get(ojson.GetBytesNoCopy(call, "arguments").String(), "owner").String() != owner {
 					t.Fatalf("tool cache for %q: found=%t, expected own call=%t", owner, found, present)
 				}
@@ -134,7 +141,7 @@ func TestResponsesWebsocketToolCacheBelongsToEachOpenSocket(t *testing.T) {
 				t.Fatal("two upgrades share an execution session")
 			}
 			for i, owner := range owners {
-				check(owner, true)
+				check(owner, !native)
 				if err := conns[i].Close(); err != nil {
 					t.Fatal(err)
 				}

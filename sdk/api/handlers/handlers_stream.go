@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
@@ -349,6 +350,12 @@ func (h *BaseAPIHandler) executeStreamWithAuthManager(ctx context.Context, handl
 }
 
 func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context, entryProtocol, exitProtocol, modelName string, rawJSON []byte, alt string, allowImageModel bool, execOptions modelExecutionOptions) (<-chan []byte, http.Header, <-chan *interfaces.ErrorMessage) {
+	prepareWebsocket := interfaces.ResponsesWebsocketAttemptFromContext(ctx)
+	if prepareWebsocket != nil {
+		// Nested model calls made by plugins start their own request. Keep this
+		// transaction local to the selected attempts of the outer frame.
+		ctx = interfaces.WithResponsesWebsocketAttempt(ctx, nil)
+	}
 	originalRequestedModel := modelName
 	// Speech-only models are reachable solely through the speech entry protocol.
 	execOptions.AllowSpeechModel = isModelExecutionSpeechProtocol(entryProtocol)
@@ -364,6 +371,13 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return nil, nil, errChan
 	}
 	if routeDecision.ExecutorPluginID != "" {
+		if prepareWebsocket != nil {
+			var err error
+			rawJSON, err = prepareWebsocket("", rawJSON)
+			if err != nil {
+				return rejectedWebsocketToolTurn(err)
+			}
+		}
 		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
@@ -374,6 +388,25 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return nil, nil, errChan
 	}
 	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
+	// When routing rules out a Codex execution, the historical cache repair is
+	// already determined and request plugins receive the repaired input.
+	if prepareWebsocket != nil && !h.AuthManager.HomeEnabled() {
+		canSelectCodex := false
+		for _, provider := range providers {
+			if strings.EqualFold(strings.TrimSpace(provider), "codex") {
+				canSelectCodex = true
+				break
+			}
+		}
+		if !canSelectCodex {
+			var err error
+			rawJSON, err = prepareWebsocket("", rawJSON)
+			if err != nil {
+				return rejectedWebsocketToolTurn(err)
+			}
+			prepareWebsocket = nil
+		}
+	}
 	reqMeta := requestExecutionMetadata(ctx)
 	if execOptions.Path != "" {
 		reqMeta[coreexecutor.RequestPathMetadataKey] = execOptions.Path
@@ -413,6 +446,9 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		ProxyURL:                     execOptions.ProxyURL,
 	}
 	opts.Metadata = reqMeta
+	// Keep the ingress view before plugins replace the body or headers. The
+	// scheduler budget still starts at the original, post-interception boundary.
+	ingressReq, ingressOpts := req, opts
 	ctx = enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata)
 	var interceptErr *interfaces.ErrorMessage
 	req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(ctx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
@@ -424,7 +460,12 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return nil, nil, errChan
 	}
 	ctx = coreauth.WithRequestContinuitySession(enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata))
-	streamResult, err := h.AuthManager.ExecuteStream(ctx, providers, req, opts)
+	ctx = coreauth.WithCodexTurnSource(ctx, providers, ingressReq, ingressOpts)
+	managerCtx := ctx
+	if prepareWebsocket != nil {
+		managerCtx = interfaces.WithResponsesWebsocketAttempt(ctx, prepareWebsocket)
+	}
+	streamResult, err := h.AuthManager.ExecuteStream(managerCtx, providers, req, opts)
 	if err != nil {
 		err = enrichAuthSelectionError(err, providers, normalizedModel)
 		errMsg := executionErrorMessage(err)
@@ -637,7 +678,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			}
 		}
 		bootstrapRetries++
-		retryResult, retryErr := h.AuthManager.ExecuteStream(ctx, providers, req, opts)
+		retryResult, retryErr := h.AuthManager.ExecuteStream(managerCtx, providers, req, opts)
 		if retryErr != nil {
 			originalBootstrapErr := executionErrorMessage(bootstrapStreamErr)
 			if isAuthSelectionUnavailable(retryErr) && originalBootstrapErr.StatusCode >= http.StatusInternalServerError {
@@ -951,4 +992,11 @@ func streamDeliveryCompletion(ctx context.Context, outcome pluginapi.RequestComp
 		return pluginapi.RequestCompletionCanceled, 0, deliveryErr
 	}
 	return pluginapi.RequestCompletionFailed, executionErrorMessage(deliveryErr).StatusCode, deliveryErr
+}
+
+func rejectedWebsocketToolTurn(err error) (<-chan []byte, http.Header, <-chan *interfaces.ErrorMessage) {
+	errs := make(chan *interfaces.ErrorMessage, 1)
+	errs <- executionErrorMessage(err)
+	close(errs)
+	return nil, nil, errs
 }

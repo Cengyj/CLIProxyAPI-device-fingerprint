@@ -50,6 +50,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 		// Follow-up requests keep this caller's live registration check, even
 		// when the physical policy and its owner came from an earlier call.
 		preparedCopy.device = boundDevice
+		preparedCopy.device.codexWebsocketConversation = initial.device.codexWebsocketConversation
 		preparedCopy.device.codexWebsocketRegistration = initial.device.codexWebsocketRegistration
 		initial = &preparedCopy
 	}
@@ -225,6 +226,26 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				eventID,
 			)
 		}
+		// A steer with no explicit parent addresses the latest response observed
+		// on this socket. Let an outstanding create acquire its receipt first.
+		steerSettings := func(parent string, implicit bool) (*codexWebsocketPrepared, bool) {
+			var settings *codexWebsocketPrepared
+			ready := waitFor(func() bool {
+				target := parent
+				if implicit && target == "" {
+					target = responseID
+					if len(pending) != 0 {
+						return false
+					}
+				}
+				settings = responseSettings[target]
+				if settings == nil && implicit {
+					settings = steeringSettings[target]
+				}
+				return settings != nil || len(pending) == 0
+			})
+			return settings, ready
+		}
 		initialModel := ""
 		if initial != nil {
 			initialModel = strings.TrimSpace(ojson.GetBytesNoCopy(initial.originalPayload, "model").String())
@@ -368,7 +389,19 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			return payload, curHeaders, true, true
 		}
+		// Both the client frame and a plugin-replaced parent must obey the
+		// same pending-steer and local-summary boundaries.
+		createParentLocked := func(id string) (item string, local, waitingForOther bool) {
+			item, local = localCompactionItems[id]
+			for _, steer := range acceptedSteers {
+				if steer.successorID == "" && id != waitingParent {
+					return item, local, true
+				}
+			}
+			return item, local, false
+		}
 		processCreatePayload := func(payload []byte) bool {
+			originalFrame := payload
 			consumedPayload = payload
 			if allowed, keepOpen := authorizePayload(payload, false); !allowed {
 				return keepOpen
@@ -381,22 +414,19 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				prevID = latestTurnResponseID
 				payload, _ = ojson.SetBytes(payload, "previous_response_id", prevID)
 			}
-			localCompactionItem, hasLocalCompactionParent := localCompactionItems[prevID]
-			wrongParent := false
-			for _, accepted := range acceptedSteers {
-				if accepted.successorID == "" && prevID != waitingParent {
-					wrongParent = true
-				}
-			}
+			localCompactionItem, hasLocalCompactionParent, wrongParent := createParentLocked(prevID)
 			metadataMu.Unlock()
-			if wrongParent {
-				if !reject("response.create must continue the response waiting for required input") {
-					return false
+			validateParent := func() (bool, bool) {
+				if wrongParent {
+					return false, reject("response.create must continue the response waiting for required input")
 				}
-				return true
+				if prevID != "" && !hasLocalCompactionParent && helps.RecognizedResponsesCompactionResponseID(prevID) {
+					return false, rejectPreviousResponseNotFound(eventID)
+				}
+				return true, true
 			}
-			if prevID != "" && !hasLocalCompactionParent && helps.RecognizedResponsesCompactionResponseID(prevID) {
-				return rejectPreviousResponseNotFound(eventID)
+			if valid, keepOpen := validateParent(); !valid {
+				return keepOpen
 			}
 			model := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "model").String())
 			if model != "" && model != req.Model && model != boundModel {
@@ -415,6 +445,17 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			createDoc := ojson.NewDoc(payload)
 			_ = createDoc.Set("model", model)
+			if initial.device.policy.SessionMode() && (opts.RequestBeforeAuthInterceptor != nil || opts.RequestAfterAuthInterceptor != nil) {
+				if selectedParent := strings.TrimSpace(createDoc.Get("previous_response_id").String()); selectedParent != prevID {
+					prevID = selectedParent
+					metadataMu.Lock()
+					localCompactionItem, hasLocalCompactionParent, wrongParent = createParentLocked(prevID)
+					metadataMu.Unlock()
+					if valid, keepOpen := validateParent(); !valid {
+						return keepOpen
+					}
+				}
+			}
 			metadataMu.Lock()
 			parentSettings := responseSettings[prevID]
 			metadataMu.Unlock()
@@ -466,6 +507,18 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			nextReq.Payload = payload
 			nextOpts.OriginalRequest = payload
 			nextOpts.Headers = turnHeaders
+			var parentRoot helps.CodexSessionRoot
+			if parentSettings != nil {
+				parentRoot = parentSettings.device.root
+			}
+			frameCtx := writerFollowupCtx
+			if initial.device.policy.SessionMode() {
+				frameCtx = cliproxyauth.WithFreshRequestContinuitySession(frameCtx)
+				frameCtx = cliproxyauth.WithCodexWebsocketFrame(frameCtx, originalFrame, parentRoot)
+				frameOpts := nextOpts
+				frameOpts.Headers = opts.Headers
+				frameCtx = cliproxyauth.WithCodexTurnSource(frameCtx, []string{"codex"}, nextReq, frameOpts)
+			}
 			turnBaseModel := thinking.ParseSuffix(nextReq.Model).ModelName
 			if turnIsCompat := e.resolveCodexModelIsCompat(auth, nextReq, turnBaseModel); e.shouldCompactCompatResponsesTrigger(turnIsCompat, nextReq, nextOpts) {
 				if _, errExpand := e.expandCodexResponsesCompaction(auth, &nextReq, &nextOpts, turnBaseModel); errExpand != nil {
@@ -517,7 +570,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
 					return false
 				}
-				compactionResp, errCompact := e.CodexExecutor.executeCodexResponsesCompaction(writerFollowupCtx, auth, nextReq, nextOpts)
+				compactionResp, errCompact := e.CodexExecutor.executeCodexResponsesCompaction(frameCtx, auth, nextReq, nextOpts)
 				if errCompact != nil {
 					if streamCtx.Err() != nil {
 						return false
@@ -541,6 +594,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				if errChunks != nil {
 					return emitDuplexError(http.StatusBadGateway, "server_error", "", "", errChunks.Error(), eventID)
 				}
+				compactionSettings.device.root = cliproxyauth.CodexTurnSourceFromContext(frameCtx).ResolvedRoot()
 				compactedRespID := ""
 				compactedItemRaw := ""
 				for i := len(chunks) - 1; i >= 0; i-- {
@@ -591,7 +645,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				consumedPayload = nil
 				return true
 			}
-			prepared, errPrepare := e.prepareCodexWebsocketStreamWithDevice(streamCtx, auth, nextReq, nextOpts, sess, &initial.device.policy)
+			prepared, errPrepare := e.prepareCodexWebsocketStreamWithDevice(frameCtx, auth, nextReq, nextOpts, sess, &initial.device.policy, parentRoot)
 			if errPrepare != nil {
 				if cliproxyexecutor.IsUpstreamWebsocketTurnError(errPrepare) {
 					return rejectPreviousResponseNotFound(eventID)
@@ -746,15 +800,33 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					if steerUseSIWC {
 						thinking.StripConfigurationUpdatesDoc(steerDoc)
 					}
-					controlPolicy := initial.device.controlPolicy()
-					if initial.device.policy.Enabled {
+					controlDevice := initial.device
+					if controlDevice.policy.Enabled {
 						boundDevice, sameConn := sess.deviceForConn(conn)
 						if !sameConn {
 							fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
 							return
 						}
-						controlPolicy = boundDevice.controlPolicy()
+						controlDevice.identity = boundDevice.identity
 					}
+					var requestedParent string
+					var settings *codexWebsocketPrepared
+					if controlDevice.policy.SessionMode() {
+						requestedParent = strings.Clone(steerDoc.Get("previous_response_id").String())
+						var ready bool
+						settings, ready = steerSettings(requestedParent, true)
+						if !ready {
+							return
+						}
+						if settings == nil || settings.device.sessionIDs.IsZero() {
+							if !rejectPreviousResponseNotFound(steerDoc.Get("event_id").String()) {
+								return
+							}
+							continue
+						}
+						controlDevice.codexWebsocketConversation = settings.device.codexWebsocketConversation
+					}
+					controlPolicy := controlDevice.controlPolicy()
 					if errDevice := controlPolicy.ValidateInput(steerReq.Payload); errDevice != nil {
 						fail(errDevice)
 						return
@@ -763,13 +835,17 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						fail(errDevice)
 						return
 					}
+					if errDevice := controlPolicy.ApplyControlSessionDoc(steerDoc, controlDevice.sessionIDs, steerReq.Payload); errDevice != nil {
+						fail(errDevice)
+						return
+					}
 					steerCtx := helps.WithPayloadFinalizer(streamCtx, helps.NewPayloadFinalizer(e.cfg, "codex-websockets", thinking.ParseSuffix(req.Model).ModelName, "codex", "", steerReq.Payload, steerReq, steerOpts))
 					helps.FinalizePayloadDoc(steerCtx, steerDoc)
 					// The event discriminator is transport framing; device fields
 					// have already passed through the final business payload rules.
 					_ = steerDoc.Set("type", "response.steer")
-					steerDevice := initial.device
-					steerDevice.identity = initial.device.policy.Identity(steerDoc, nil)
+					steerDevice := controlDevice
+					steerDevice.identity = controlPolicy.Identity(steerDoc, nil)
 					parent := strings.Clone(steerDoc.Get("previous_response_id").String())
 					steerEventID := strings.Clone(steerDoc.Get("event_id").String())
 					payload = steerDoc.Bytes()
@@ -783,16 +859,20 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						}
 						continue
 					}
-					metadataMu.Lock()
-					settings := responseSettings[parent]
-					metadataMu.Unlock()
-					if settings == nil {
-						if !waitFor(func() bool { return len(pending) == 0 }) {
+					if settings == nil || parent != requestedParent {
+						var ready bool
+						settings, ready = steerSettings(parent, controlPolicy.SessionMode())
+						if !ready {
 							return
 						}
-						metadataMu.Lock()
-						settings = responseSettings[parent]
-						metadataMu.Unlock()
+						// Final rules own the wire parent. It must still belong to the
+						// logical root used to prepare this control frame.
+						if controlPolicy.SessionMode() && (settings == nil || settings.device.root != controlDevice.root) {
+							if !rejectPreviousResponseNotFound(steerEventID) {
+								return
+							}
+							continue
+						}
 					}
 					if sess.sessionInstructions.Armed() && (settings == nil || !settings.sessionInstructions.AllowsControl(payload, steerReq, steerOpts)) {
 						if !rejectPreviousResponseNotFound(steerEventID) {
@@ -1025,6 +1105,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				}
 				snapshot.clientBody = snapshotDoc.Bytes()
 				storeResponseSettingsLocked(responseID, &snapshot)
+				if current.device.root != (helps.CodexSessionRoot{}) {
+					sess.rememberResponseRoot(conn, responseID, current.device.root)
+				}
 				wasFirstResponse := firstResponse
 				firstResponse = false
 				responseActive = true

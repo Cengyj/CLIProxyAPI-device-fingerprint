@@ -2,8 +2,10 @@ package helps
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/kvstore"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
@@ -113,7 +116,23 @@ func (s *codexSessionInstructionStore) load(ctx context.Context, key, candidate 
 	return candidate, nil
 }
 
-func codexInstructionKey(req cliproxyexecutor.Request, opts cliproxyexecutor.Options) string {
+// CodexInstructionOwner carries the grant actually selected for a session/full
+// attempt. Keep the legacy instruction key for other transports and modes.
+type CodexInstructionOwner struct {
+	root              CodexSessionRoot
+	subject           [32]byte
+	authID            string
+	registrationEpoch uint64
+}
+
+func (p CodexDevicePolicy) InstructionOwner(auth *cliproxyauth.Auth, root CodexSessionRoot) CodexInstructionOwner {
+	if auth == nil || !p.SessionMode() {
+		return CodexInstructionOwner{}
+	}
+	return CodexInstructionOwner{root: root, subject: p.CredentialSubject(), authID: auth.ID, registrationEpoch: auth.RegistrationEpoch}
+}
+
+func codexInstructionKey(req cliproxyexecutor.Request, opts cliproxyexecutor.Options, owner CodexInstructionOwner) string {
 	caller, _ := opts.Metadata[cliproxyexecutor.CallerScopeMetadataKey].(string)
 	if caller == "" {
 		caller, _ = req.Metadata[cliproxyexecutor.CallerScopeMetadataKey].(string)
@@ -138,7 +157,28 @@ func codexInstructionKey(req cliproxyexecutor.Request, opts cliproxyexecutor.Opt
 	if sessionID == "" {
 		return ""
 	}
-	return "cpa:codex:session-instructions:v1:" + kvstore.HashKeyPart(caller) + ":" + kvstore.HashKeyPart(sessionID)
+	if owner.subject == ([32]byte{}) {
+		return "cpa:codex:session-instructions:v1:" + kvstore.HashKeyPart(caller) + ":" + kvstore.HashKeyPart(sessionID)
+	}
+	provenance := func(key string) string {
+		if v := metadataString(opts.Metadata, key); v != "" {
+			return v
+		}
+		return metadataString(req.Metadata, key)
+	}
+	canonical, parent := provenance(cliproxyexecutor.CanonicalSessionIDMetadataKey), provenance(cliproxyexecutor.ParentSessionIDMetadataKey)
+	if canonical == "" {
+		if info, ok := session.ExtractSessionInfo(opts.Headers, req.Payload, req.Metadata); ok {
+			canonical = info.SessionID
+			if parent == "" {
+				parent = info.ParentSessionID
+			}
+		}
+	}
+	digest := codexSessionDigest("instruction-owner", caller, sessionID, hex.EncodeToString(owner.root[:]), hex.EncodeToString(owner.subject[:]),
+		owner.authID, strconv.FormatUint(owner.registrationEpoch, 10),
+		provenance(cliproxyexecutor.ExecutionSessionMetadataKey), canonical, parent)
+	return "cpa:codex:session-instructions:v2:" + hex.EncodeToString(digest[:])
 }
 
 func CodexSessionInstructionErrorStatus(err error) int {
@@ -211,7 +251,7 @@ func codexInstructionFieldsUnique(root ojson.Result, fields ...string) bool {
 
 // PrepareCodexSessionInstructions runs after built-in payload transformations and
 // before payload rules. A nil chain means the consumer has no upstream WS proof.
-func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, chain *CodexInstructionChain, conn *websocket.Conn, summary bool) (CodexInstructionTurn, error) {
+func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, chain *CodexInstructionChain, conn *websocket.Conn, summary bool, owner CodexInstructionOwner) (CodexInstructionTurn, error) {
 	var turn CodexInstructionTurn
 	if opts.SourceFormat != sdktranslator.FormatOpenAIResponse {
 		return turn, nil
@@ -250,7 +290,8 @@ func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cl
 			return turn, codexSessionInstructionsReplay()
 		}
 	}
-	turn.key = codexInstructionKey(req, opts)
+	turn.owner = owner
+	turn.key = codexInstructionKey(req, opts, owner)
 	turn.checkParent = true
 	if incremental {
 		// An implicit append can only target the last proven response on this socket.
@@ -357,6 +398,7 @@ func codexSessionInstructionPrefix(item ojson.Result, digest string) bool {
 
 // CodexInstructionTurn carries only proof metadata, never baseline text.
 type CodexInstructionTurn struct {
+	owner                CodexInstructionOwner
 	key, digest, parent  string
 	conn                 *websocket.Conn
 	managed, checkParent bool
@@ -399,7 +441,7 @@ func (t CodexInstructionTurn) Managed() bool { return t.managed }
 
 func (t CodexInstructionTurn) AllowsControl(body []byte, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) bool {
 	return codexInstructionFieldsUnique(ojson.GetBytesNoCopy(body, "@this"), "type", "previous_response_id") &&
-		(!t.managed || (t.key != "" && t.key == codexInstructionKey(req, opts)))
+		(!t.managed || (t.key != "" && t.key == codexInstructionKey(req, opts, t.owner)))
 }
 
 // CodexInstructionChain retains only the most recent reliably correlated success.

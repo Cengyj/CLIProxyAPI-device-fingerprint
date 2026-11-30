@@ -17,9 +17,55 @@ import (
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
-func (e *CodexWebsocketsExecutor) prepareSessionInstructions(ctx context.Context, doc *ojson.Doc, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, sess *codexWebsocketSession, wsURL string, useSIWC bool, devicePolicy helps.CodexDevicePolicy) (helps.CodexInstructionTurn, error) {
+// A verified parent supplies only the logical root. A new frame retains its
+// own turn and start time. Authorization and final wire identity are checked
+// separately by the connection and registration guards.
+func prepareCodexWebsocketIdentity(ctx context.Context, policy helps.CodexDevicePolicy, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, sess *codexWebsocketSession, parentRoot helps.CodexSessionRoot) (codexWebsocketConversation, error) {
+	var snapshot codexWebsocketConversation
+	if !policy.SessionMode() {
+		return snapshot, nil
+	}
+	turn := codexLogicalTurn(ctx, req, opts)
+	snapshot.callerScope = codexFingerprintCallerScope(ctx, req, opts)
+	parent := strings.TrimSpace(ojson.GetBytesNoCopy(req.Payload, "previous_response_id").String())
+	appendOnSocket := cliproxyexecutor.RequiredUpstreamWebsocket(ctx) && ojson.GetBytesNoCopy(req.Payload, "type").String() == "response.append"
+	if parentRoot != (helps.CodexSessionRoot{}) {
+		turn.Root = parentRoot
+		turn.CallScoped = false
+	} else if parent != "" || appendOnSocket {
+		root, ok := sess.continuationRoot(parent, snapshot.callerScope)
+		if !ok {
+			return snapshot, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+		turn.Root = root
+		turn.CallScoped = false
+	}
+	snapshot.root = turn.Root
+	snapshot.callScoped = turn.CallScoped
+	snapshot.sessionIDs = policy.SessionIDs(turn)
+	return snapshot, nil
+}
+
+// Rules may adjust a parent after preparation. A new reference needs proof on
+// this execution's connection and must agree with its already prepared root.
+func (c codexWebsocketConversation) checkFinalParent(sess *codexWebsocketSession, doc *ojson.Doc, source []byte) error {
+	if c.root == (helps.CodexSessionRoot{}) {
+		return nil
+	}
+	parent := strings.TrimSpace(doc.Get("previous_response_id").String())
+	if parent == "" || parent == strings.TrimSpace(ojson.GetBytesNoCopy(source, "previous_response_id").String()) {
+		return nil
+	}
+	if root, ok := sess.continuationRoot(parent, c.callerScope); !ok || root != c.root {
+		return &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true}
+	}
+	return nil
+}
+
+func (e *CodexWebsocketsExecutor) prepareSessionInstructions(ctx context.Context, doc *ojson.Doc, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, sess *codexWebsocketSession, wsURL string, useSIWC bool, devicePolicy helps.CodexDevicePolicy, conversation codexWebsocketConversation) (helps.CodexInstructionTurn, error) {
+	root := (helps.CodexLogicalTurn{Root: conversation.root, CallScoped: conversation.callScoped}).InstructionRoot()
 	if sess == nil || opts.SourceFormat != sdktranslator.FormatOpenAIResponse {
-		return helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, false)
+		return helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, false, devicePolicy.InstructionOwner(auth, root))
 	}
 	authID := ""
 	if auth != nil {
@@ -32,7 +78,7 @@ func (e *CodexWebsocketsExecutor) prepareSessionInstructions(ctx context.Context
 		device.registrationChecker = opts.WebsocketRegistration
 	}
 	conn, _ := existingCodexWebsocketSessionConn(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC, device)
-	return helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, &sess.sessionInstructions, conn, false)
+	return helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, &sess.sessionInstructions, conn, false, devicePolicy.InstructionOwner(auth, root))
 }
 
 func applyCodexPromptCacheHeaders(from sdktranslator.Format, req cliproxyexecutor.Request, rawJSON []byte) ([]byte, http.Header) {

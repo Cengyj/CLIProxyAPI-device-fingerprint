@@ -22,11 +22,17 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		ctx = context.Background()
 	}
 	ctx = helps.WithCodexCommentaryPolicy(ctx, e.cfg)
+	// Standalone SDK calls may downgrade a rejected WS upgrade to HTTP.
+	// Share the original logical turn across those two physical attempts.
+	if auth.IsActiveCodexFileCredential() && cliproxyauth.CodexTurnSourceFromContext(ctx) == nil {
+		ctx = cliproxyauth.WithCodexTurnSource(ctx, []string{"codex"}, req, opts)
+	}
 	if opts.Alt == "responses/compact" {
 		return e.CodexExecutor.executeCompact(ctx, auth, req, opts)
 	}
 
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
+	sourceReq, sourceOpts := req, opts
 	isCompat, errExpand := e.expandCodexResponsesCompaction(auth, &req, &opts, baseModel)
 	if errExpand != nil {
 		return resp, statusErr{code: http.StatusBadRequest, msg: errExpand.Error()}
@@ -156,7 +162,14 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errDevice := devicePolicy.ApplyDoc(doc, false, body); errDevice != nil {
 		return resp, errDevice
 	}
-	sessionInstructions, errSession := e.prepareSessionInstructions(ctx, doc, auth, req, opts, sess, wsURL, useSIWC, devicePolicy)
+	fp, errIdentity := prepareCodexWebsocketIdentity(ctx, devicePolicy, sourceReq, sourceOpts, sess, helps.CodexSessionRoot{})
+	if errIdentity != nil {
+		return resp, errIdentity
+	}
+	if errSession := devicePolicy.ApplySessionDoc(doc, fp.sessionIDs, body); errSession != nil {
+		return resp, errSession
+	}
+	sessionInstructions, errSession := e.prepareSessionInstructions(ctx, doc, auth, req, opts, sess, wsURL, useSIWC, devicePolicy, fp)
 	if errSession != nil {
 		return resp, errSession
 	}
@@ -168,6 +181,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errMarker := helps.ValidateCodexSessionInstructionMarker(body, from); errMarker != nil {
 		return resp, errMarker
 	}
+	if errParent := fp.checkFinalParent(sess, doc, sourceReq.Payload); errParent != nil {
+		return resp, errParent
+	}
 	if errFinal := sessionInstructions.CheckFinal(body); errFinal != nil {
 		return resp, errFinal
 	}
@@ -176,11 +192,13 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		reporter.SetUpstreamModel(upstreamModel)
 	}
 	reporter.SetTranslatedReasoningEffort(body, to.String())
-	wsHeaders = applyCodexWebsocketAttemptHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, useSIWC, devicePolicy, helps.CodexDeviceSessionIDs{}, opts.Headers)
+	wsHeaders = applyCodexWebsocketAttemptHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, useSIWC, devicePolicy, fp.sessionIDs, opts.Headers)
 	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, body, opts.Headers)
-	applyModelHeaderOverrides(wsHeaders, upstreamModel)
+	applyCodexModelHeaderRules(wsHeaders, upstreamModel, devicePolicy.UsesSessionHeaderRules())
 	helps.FinalizeCodexWebsocketHeaders(wsHeaders)
 	device := newCodexWebsocketDeviceSnapshot(devicePolicy, devicePolicy.IdentityForHandshake(doc, wsHeaders, apiKey), auth)
+	device.codexWebsocketConversation = fp
+	device.sessionIDs.TurnID, device.sessionIDs.StartedMS = "", 0
 	if devicePolicy.Enabled {
 		device.registrationChecker = opts.WebsocketRegistration
 	}
@@ -432,6 +450,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		sessionReceipt.Observe(payload)
 		payload = normalizeCodexWebsocketCompletion(payload)
 		eventType := ojson.GetBytesNoCopy(payload, "type").String()
+		if device.root != (helps.CodexSessionRoot{}) && (eventType == "response.created" || isCodexTerminalEventType(eventType)) {
+			sess.rememberResponseRoot(conn, ojson.GetBytesNoCopy(payload, "response.id").String(), device.root)
+		}
 		if helps.HasMeaningfulCodexOutputDelta(payload) {
 			sawOutputDelta = true
 		}

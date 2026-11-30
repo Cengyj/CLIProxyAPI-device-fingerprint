@@ -204,11 +204,12 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 	sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLDoc(ctx, "codex executor", doc, isCompat, targetModel, baseURL)
 
-	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, isCompactionSummary)
+	root := prepareCodexHTTPLogicalTurn(ctx, req, opts, &devicePolicy, true)
+	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, isCompactionSummary, devicePolicy.InstructionOwner(auth, root))
 	if errSession != nil {
 		return resp, errSession
 	}
-	httpReq, upstreamBody, err := e.cacheHelperDocWithPolicy(ctx, from, url, req, doc, auth, opts.Headers, body, devicePolicy)
+	httpReq, upstreamBody, err := e.cacheHelperDocWithPolicy(ctx, from, url, req, doc, auth, opts, body, devicePolicy)
 	if err != nil {
 		return resp, err
 	}
@@ -501,7 +502,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	url := strings.TrimSuffix(baseURL, "/") + "/responses/compact"
 	// Device fingerprint (deviceResolver.Resolve/ValidateInput/ApplyDoc) is applied
 	// inside cacheHelperDoc at codex_executor_request.go:210-218, not here.
-	httpReq, upstreamBody, err := e.cacheHelperDoc(ctx, from, url, req, doc, auth, opts.Headers, body)
+	httpReq, upstreamBody, err := e.cacheHelperDoc(ctx, from, url, req, doc, auth, opts, body)
 	if err != nil {
 		return resp, err
 	}

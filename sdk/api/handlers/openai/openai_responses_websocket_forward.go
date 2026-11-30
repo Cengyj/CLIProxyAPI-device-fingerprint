@@ -26,8 +26,7 @@ import (
 type responsesWebsocketForwardOptions struct {
 	preserveCompletionOutput func() bool
 	duplexStream             func() bool
-	toolCacheSession         string
-	toolCacheTurn            *responsesWebsocketToolCacheTurn
+	toolPlan                 *responsesWebsocketToolPlan
 	suppressError            func(*interfaces.ErrorMessage) bool
 	onDownstreamCommit       func()
 	localInterrupt           *responsesLocalInterrupt
@@ -50,7 +49,6 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	toolCacheTurn := opts.toolCacheTurn
 	completed := false
 	// turnEnded tracks every terminal outcome (success or failure) for the
 	// local-interrupt window; completed stays success-only for stream
@@ -244,10 +242,10 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				if isResponsesWebsocketCompletionEvent(eventType) && (opts.preserveCompletionOutput == nil || !opts.preserveCompletionOutput()) {
 					payloads[i] = restoreResponsesWebsocketCompletionOutput(payloads[i], outputItemsByIndex, outputItemsFallback)
 				}
-				if toolCacheTurn != nil {
-					toolCacheTurn.recordResponse(payloads[i])
-				} else {
-					recordResponsesWebsocketToolCallsFromPayload(opts.toolCacheSession, payloads[i])
+				if opts.toolPlan != nil {
+					if attempt := opts.toolPlan.active.Load(); attempt != nil {
+						attempt.turn.recordResponse(payloads[i])
+					}
 				}
 				recordPendingToolCallIDsFromPayload(pendingToolCallIDs, payloads[i])
 				var payloadErrMsg *interfaces.ErrorMessage

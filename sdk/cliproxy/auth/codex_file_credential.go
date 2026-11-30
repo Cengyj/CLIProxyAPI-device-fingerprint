@@ -113,7 +113,7 @@ func (a *Auth) IsActiveCodexFileCredential() bool {
 // CodexFileCredentialDone closes when a published file credential is retired.
 // A fresh file observation has no manager registration and returns nil.
 func (a *Auth) CodexFileCredentialDone() <-chan struct{} {
-	if a == nil {
+	if a == nil || !a.codexFileSource {
 		return nil
 	}
 	return a.codexFileDone
@@ -126,7 +126,7 @@ func (a *Auth) IsRetiredCodexFileCredential() bool {
 
 func (a *Auth) codexFileRetired() bool {
 	select {
-	case <-a.CodexFileCredentialDone():
+	case <-a.codexFileDone:
 		return true
 	default:
 		return false
@@ -193,7 +193,19 @@ func (a *Auth) retireCodexFileCredential() {
 // publishCodexFileCredential attaches a fresh lifetime for a new registration
 // or replacement. A retired snapshot cannot establish a new lifetime.
 func (a *Auth) publishCodexFileCredential(previous *Auth, replace bool) {
-	if !a.codexFileSource || a.codexFileRetired() {
+	if !a.codexFileSource || !a.codexFileOAuth() {
+		previous.retireCodexFileCredential()
+		a.codexFileSource = false
+		a.codexFileDone = nil
+		// An API key can replace file OAuth without advancing the epoch.
+		// Retain the old closed handle solely for scoped socket cleanup.
+		// Execution eligibility and CodexFileCredentialDone exclude it.
+		if previous != nil && previous.codexFileDone != nil && previous.RegistrationEpoch == a.RegistrationEpoch && strings.EqualFold(strings.TrimSpace(a.Provider), "codex") {
+			a.codexFileDone = previous.codexFileDone
+		}
+		return
+	}
+	if a.codexFileRetired() {
 		previous.retireCodexFileCredential()
 		return
 	}

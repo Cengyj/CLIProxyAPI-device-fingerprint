@@ -85,6 +85,9 @@ type AuthExecutionSessionEpochCloser interface {
 
 // AuthExecutionSessionManagerCloser scopes a registration epoch to the manager
 // that issued it when an executor shares session storage across SDK instances.
+// A wrapper with private registration state and a shared inner executor should
+// implement this method, clean its own resources, and forward the same owner
+// and epoch. An ID-only close cannot safely forward a delayed file removal.
 type AuthExecutionSessionManagerCloser interface {
 	CloseAuthExecutionSessionsForManager(authID string, registrationEpoch uint64, manager *Manager)
 }

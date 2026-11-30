@@ -3,6 +3,7 @@ package helps
 import (
 	"crypto/sha256"
 	"net/http"
+	"net/textproto"
 	"slices"
 	"strings"
 
@@ -59,6 +60,9 @@ func (p CodexDevicePolicy) IdentityForHandshake(doc *ojson.Doc, headers http.Hea
 	}
 	h.Sum(identity.handshakeAuth[:0])
 	identity.hasHandshakeAuth = true
+	if p.SessionMode() {
+		identity.sessionHandshake = codexSessionHandshakeValues(headers)
+	}
 	return identity
 }
 
@@ -97,6 +101,7 @@ func (p CodexDevicePolicy) HandshakeHeaders(headers http.Header, candidate Codex
 	wire := p.Identity(nil, headers)
 	wire.hasHandshakeAuth = candidate.hasHandshakeAuth
 	wire.handshakeAuth = candidate.handshakeAuth
+	wire.sessionHandshake = candidate.sessionHandshake
 	return wire
 }
 
@@ -118,7 +123,7 @@ func (i CodexDeviceIdentity) AcceptsFirstFrame(other CodexDeviceIdentity) bool {
 	if i.hasHandshakeAuth && other.hasHandshakeAuth && i.handshakeAuth != other.handshakeAuth {
 		return false
 	}
-	return i.hasRequestedHandshakeFields(other)
+	return i.hasRequestedHandshakeFields(other) && i.sessionHandshake.matches(other.sessionHandshake, true)
 }
 
 func (i CodexDeviceIdentity) hasRequestedHandshakeFields(other CodexDeviceIdentity) bool {
@@ -127,7 +132,72 @@ func (i CodexDeviceIdentity) hasRequestedHandshakeFields(other CodexDeviceIdenti
 			return false
 		}
 	}
+	return i.sessionHandshake.matches(other.sessionHandshake, false)
+}
+
+// An upgrade carries one set of headers for the lifetime of a socket. Only
+// the first business frame represents its turn. Subsequent turns may compare
+// the stable fields but must not bind a socket to a timestamp or turn ID.
+type codexSessionHandshake struct {
+	digest [9][sha256.Size]byte
+}
+
+func (h *codexSessionHandshake) matches(other *codexSessionHandshake, firstFrame bool) bool {
+	if other == nil {
+		return true
+	} // device-only check, including controls
+	fields := 7
+	if firstFrame {
+		fields = len(other.digest)
+	}
+	for i, v := range other.digest[:fields] {
+		if v != ([sha256.Size]byte{}) && (h == nil || h.digest[i] != v) {
+			return false
+		}
+	}
 	return true
+}
+
+func codexSessionHandshakeValues(headers http.Header) *codexSessionHandshake {
+	var values [9][]byte
+	for i, name := range [...]string{"Session-Id", "Session_id", "Thread-Id", "X-Codex-Window-Id"} {
+		for _, key := range codexHeaderKeys(headers, name) {
+			for _, value := range headers[key] {
+				values[i] = appendCodexSubjectField(values[i], textproto.TrimString(value))
+			}
+		}
+	}
+	for _, key := range codexHeaderKeys(headers, "X-Codex-Turn-Metadata") {
+		for _, raw := range headers[key] {
+			root := ojson.Parse(raw)
+			if !root.IsObject() || !ojson.Valid(raw) {
+				continue
+			}
+			root.ForEach(func(field, value ojson.Result) bool {
+				for i, name := range [...]string{codexTurnSession, codexTurnThread, codexTurnWindow, codexTurnID, codexTurnStartedMS} {
+					if field.Str == name {
+						repr := "j:" + value.Raw
+						if value.Type == ojson.String {
+							repr = "s:" + value.Str
+						}
+						values[4+i] = appendCodexSubjectField(values[4+i], repr)
+						break
+					}
+				}
+				return true
+			})
+		}
+	}
+	var result *codexSessionHandshake
+	for i, encoded := range values {
+		if encoded != nil {
+			if result == nil {
+				result = new(codexSessionHandshake)
+			}
+			result.digest[i] = sha256.Sum256(encoded)
+		}
+	}
+	return result
 }
 
 // ApplyHeadersFromSource preserves every caller turn-metadata value before the
@@ -178,5 +248,5 @@ func (r *CodexDeviceResolver) CompatibleFrozenAuth(policy CodexDevicePolicy, aut
 		return false
 	}
 	current := r.resolveEnabled(auth, useSIWC, targetURL, policy.Mode)
-	return current.Enabled && current.ID == policy.ID && current.credentialSubject == policy.credentialSubject
+	return current.Enabled && current.ID == policy.ID && current.credentialSubject == policy.credentialSubject && current.sessionID == policy.sessionID
 }

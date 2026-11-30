@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -612,6 +613,29 @@ func isCompletedExecutionPayload(payload []byte) bool {
 	return false
 }
 
+// executeSelectedStream applies tool repair after the actual credential and
+// interceptor output are known, including a retry with a refreshed credential.
+func executeSelectedStream(ctx context.Context, executor ProviderExecutor, auth *Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, prepare interfaces.ResponsesWebsocketAttempt) (*cliproxyexecutor.StreamResult, error) {
+	if prepare != nil {
+		var owner string
+		if auth.IsActiveCodexFileCredential() {
+			if selected, ok := unwrapProviderExecutor(executor).(interface {
+				PrepareCodexWebsocketToolOwner(context.Context, *Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (context.Context, string)
+			}); ok {
+				ctx, owner = selected.PrepareCodexWebsocketToolOwner(ctx, auth, req, opts)
+			}
+		}
+		payload, err := prepare(owner, req.Payload)
+		if err != nil {
+			return nil, wrapRequestStopError(err)
+		}
+		if !bytes.Equal(payload, req.Payload) {
+			req.Payload, opts.OriginalRequest = payload, payload
+		}
+	}
+	return executor.ExecuteStream(ctx, auth, req, opts)
+}
+
 func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor ProviderExecutor, auth *Auth, provider string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, routeModel, executionModel string, execModels []string, pooled bool, aliasResult OAuthModelAliasResult, routing *apiKeyModelRoutingSnapshot, allowRetry bool, ephemeralResult bool) (*cliproxyexecutor.StreamResult, error) {
 	if executor == nil {
 		return nil, &Error{Code: "executor_not_found", Message: "executor not registered"}
@@ -620,6 +644,10 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 		ctx = context.Background()
 	}
 	executor = executorForAuth(executor, auth)
+	prepareWebsocket := interfaces.ResponsesWebsocketAttemptFromContext(ctx)
+	if prepareWebsocket != nil {
+		ctx = interfaces.WithResponsesWebsocketAttempt(ctx, nil)
+	}
 	baseCtx := contextWithRequestedModelAlias(ctx, opts, routeModel)
 	var lastErr error
 	var upstreamErr error
@@ -711,7 +739,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 		activeAuth.Store(auth)
 		attemptCtx := startAttempt(execCtx)
 		startStream := time.Now()
-		streamResult, errStream := executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
+		streamResult, errStream := executeSelectedStream(attemptCtx, executor, auth, execReq, execOpts, prepareWebsocket)
 		syncActiveAuth()
 		errStream = markUpstreamExecutionAttemptFromContext(attemptCtx, errStream)
 		durationStream := time.Since(startStream)
@@ -739,7 +767,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 					activeAuth.Store(auth)
 					attemptCtx = startAttempt(execCtx)
 					startRetry := time.Now()
-					streamResult, errStream = executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
+					streamResult, errStream = executeSelectedStream(attemptCtx, executor, auth, execReq, execOpts, prepareWebsocket)
 					syncActiveAuth()
 					errStream = markUpstreamExecutionAttemptFromContext(attemptCtx, errStream)
 					durationRetry := time.Since(startRetry)
@@ -844,7 +872,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 					activeAuth.Store(auth)
 					attemptCtx = startAttempt(execCtx)
 					startRetry := time.Now()
-					retryStream, retryErr := executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
+					retryStream, retryErr := executeSelectedStream(attemptCtx, executor, auth, execReq, execOpts, prepareWebsocket)
 					syncActiveAuth()
 					retryErr = markUpstreamExecutionAttemptFromContext(attemptCtx, retryErr)
 					retryStream, retryErr = validateStreamResult(retryStream, retryErr)

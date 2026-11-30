@@ -15,12 +15,12 @@ func TestCodexDeviceFingerprintFrozenSubjectWithExplicitID(t *testing.T) {
 			cfg := codexDeviceTestConfig()
 			original := codexDeviceTestAuth("same-file", "account-a")
 			original.Metadata["codex_installation_id"] = codexDeviceTestID
-			original.Metadata["siwc"] = map[string]any{"device_id": codexDeviceTestID}
+			original.Metadata["siwc"] = map[string]any{"device_id": codexDeviceTestID, "access_token": "inner-a"}
 			var resolver CodexDeviceResolver
 			policy := resolver.Resolve(cfg, original, siwc, codexDeviceTestURL)
 			changed := codexDeviceTestAuth(original.ID, "account-b")
 			changed.Metadata["codex_installation_id"] = codexDeviceTestID
-			changed.Metadata["siwc"] = map[string]any{"device_id": codexDeviceTestID}
+			changed.Metadata["siwc"] = map[string]any{"device_id": codexDeviceTestID, "access_token": "inner-b"}
 			if resolver.CompatibleFrozenAuth(policy, changed, siwc, codexDeviceTestURL) {
 				t.Fatal("same explicit device allowed a different subject on the existing authenticated socket")
 			}

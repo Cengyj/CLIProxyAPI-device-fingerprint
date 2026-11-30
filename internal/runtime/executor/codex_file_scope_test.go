@@ -17,7 +17,7 @@ import (
 )
 
 func TestCodexFingerprintIneligibleWire(t *testing.T) {
-	for _, source := range []string{"runtime", "runtime-filename", "configured-key", "json-key", "foreign", "empty-provider"} {
+	for _, source := range []string{"runtime", "runtime-filename", "configured-key", "json-key", "foreign", "empty-provider", "refresh-only-file", "unselected-siwc-file"} {
 		t.Run(source, func(t *testing.T) {
 			httpPeer, captures := fingerprintHTTPServer(t, false)
 			wsPeer, frames, _ := newCodexDeviceWSServer(t)
@@ -34,6 +34,19 @@ func TestCodexFingerprintIneligibleWire(t *testing.T) {
 				case "json-key":
 					auth.Metadata["api_key"] = "synthetic-test-key"
 					auth.BindFileSnapshot(auth.ID, []byte(`{"type":"codex","api_key":"synthetic-test-key","access_token":"oauth-token"}`))
+				case "refresh-only-file", "unselected-siwc-file":
+					delete(auth.Metadata, "access_token")
+					delete(auth.Metadata, "codex_device_fingerprint")
+					if source == "refresh-only-file" {
+						auth.Metadata["refresh_token"] = "fixture-refresh"
+						auth.BindFileSnapshot(auth.ID, []byte(`{"type":"codex","refresh_token":"fixture-refresh"}`))
+					} else {
+						auth.Metadata["siwc"] = map[string]any{"access_token": "unused-inner"}
+						auth.BindFileSnapshot(auth.ID, []byte(`{"type":"codex","siwc":{"access_token":"unused-inner"}}`))
+					}
+					if !auth.IsActiveCodexFileCredential() {
+						t.Fatal("file origin lost before branch selection")
+					}
 				case "foreign", "empty-provider":
 					auth.Provider = "claude"
 					if source == "empty-provider" {

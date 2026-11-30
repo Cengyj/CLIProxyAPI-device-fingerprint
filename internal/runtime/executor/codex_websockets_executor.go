@@ -59,6 +59,10 @@ func NewCodexAutoExecutor(cfg *config.Config) *CodexAutoExecutor {
 
 func (e *CodexAutoExecutor) Identifier() string { return "codex" }
 
+func (e *CodexAutoExecutor) PrepareCodexWebsocketToolOwner(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (context.Context, string) {
+	return e.httpExec.PrepareCodexWebsocketToolOwner(ctx, auth, req, opts)
+}
+
 func (e *CodexAutoExecutor) ShouldPrepareRequestAuth(auth *cliproxyauth.Auth) bool {
 	return e != nil && e.httpExec != nil && e.httpExec.ShouldPrepareRequestAuth(auth)
 }
@@ -244,6 +248,7 @@ func (e *CodexWebsocketsExecutor) InterruptExecutionSession(ctx context.Context,
 	sess.connMu.Lock()
 	conn := sess.conn
 	authID := sess.authID
+	checkCaller := sess.device.policy.SessionMode()
 	sess.connMu.Unlock()
 	if conn == nil {
 		return cliproxyexecutor.ErrNoActiveUpstreamWebsocket
@@ -252,7 +257,11 @@ func (e *CodexWebsocketsExecutor) InterruptExecutionSession(ctx context.Context,
 	// locks across them. Take the lifecycle snapshot only after they finish.
 	authEnabled := cliproxyexecutor.WebsocketAuthEnabled(ctx, authID)
 	targetID := ojson.GetBytesNoCopy(payload, "response_id").String()
-	device, errTarget := sess.interruptTarget(conn, targetID)
+	var callerScope string
+	if checkCaller {
+		callerScope = codexFingerprintCallerScope(ctx, cliproxyexecutor.Request{}, cliproxyexecutor.Options{})
+	}
+	device, errTarget := sess.interruptTarget(conn, targetID, callerScope)
 	if errTarget == errCodexInterruptAlreadyTerminal {
 		log.WithField("outcome", "already_terminal").Debug("codex websockets: response.interrupt handled")
 		return nil
@@ -273,6 +282,9 @@ func (e *CodexWebsocketsExecutor) InterruptExecutionSession(ctx context.Context,
 		if errDevice := devicePolicy.ApplyDoc(doc, true, payload); errDevice != nil {
 			return errDevice
 		}
+		if errDevice := devicePolicy.ApplyControlSessionDoc(doc, device.sessionIDs, payload); errDevice != nil {
+			return errDevice
+		}
 		payload = doc.Bytes()
 		if errMarker := helps.ValidateCodexSessionInstructionMarker(payload, sdktranslator.FormatOpenAIResponse); errMarker != nil {
 			return errMarker
@@ -281,7 +293,7 @@ func (e *CodexWebsocketsExecutor) InterruptExecutionSession(ctx context.Context,
 	}
 	started, errWrite := writeCodexWebsocketDeviceFrame(ctx, sess, conn, payload, device, func() error {
 		if devicePolicy.Enabled {
-			if _, err := sess.interruptTarget(conn, targetID); err != nil {
+			if _, err := sess.interruptTarget(conn, targetID, callerScope); err != nil {
 				return err
 			}
 			if !sess.bindDevice(conn, device) {
