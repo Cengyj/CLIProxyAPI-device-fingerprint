@@ -1,0 +1,90 @@
+pair 1 b
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	      1218 ns/op	    1360 B/op	      15 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	      1355 ns/op	    1688 B/op	      17 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	      3906 ns/op	    5976 B/op	      17 allocs/op
+PASS
+pair 1 only
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	      1003 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	       881.7 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	      1072 ns/op	    1024 B/op	      13 allocs/op
+PASS
+pair 2 only
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	       920.9 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	       877.0 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	      1189 ns/op	    1024 B/op	      13 allocs/op
+PASS
+pair 2 b
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	      1057 ns/op	    1360 B/op	      15 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	      1187 ns/op	    1688 B/op	      17 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	      2316 ns/op	    5976 B/op	      17 allocs/op
+PASS
+pair 3 b
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	      1504 ns/op	    1360 B/op	      15 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	      1172 ns/op	    1688 B/op	      17 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	      2351 ns/op	    5976 B/op	      17 allocs/op
+PASS
+pair 3 only
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	       899.6 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	       882.7 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	       890.0 ns/op	    1024 B/op	      13 allocs/op
+PASS
+pair 4 only
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	       926.1 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	      1323 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	       884.7 ns/op	    1024 B/op	      13 allocs/op
+PASS
+pair 4 b
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	      1053 ns/op	    1360 B/op	      15 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	      1183 ns/op	    1688 B/op	      17 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	      2304 ns/op	    5976 B/op	      17 allocs/op
+PASS
+pair 5 b
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	      1038 ns/op	    1360 B/op	      15 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	      1169 ns/op	    1688 B/op	      17 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	      3015 ns/op	    5976 B/op	      17 allocs/op
+PASS
+pair 5 only
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-0-2         	   30000	       913.3 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-8-2         	   30000	       881.4 ns/op	    1024 B/op	      13 allocs/op
+BenchmarkCodexDeviceFingerprintFrozenAuth/attributes-64-2        	   30000	       862.6 ns/op	    1024 B/op	      13 allocs/op
+PASS

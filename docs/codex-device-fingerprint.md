@@ -1,5 +1,13 @@
 # Codex device fingerprint patch
 
+The first local acceptance report covers credential replacement, protocol replay,
+rollback and wire captures. The subsequent review covers concurrent cancellation,
+persistence compatibility and controlled service load. The third review covers legacy identity conflicts, WebSocket frame commitment, resolver performance and concurrent account isolation. [Initial acceptance](codex-device-audit/README.md) · [Second review](codex-device-audit/commercial/README.md) · [Third review](codex-device-audit/round3/README.md)
+
+The fourth review covers registration ownership during reload, physical WebSocket reuse and device checks at write time. It includes paired end-to-end measurements of duplex tool exchanges. [Fourth review](codex-device-audit/round4/README.md)
+
+The fifth review covers socket ownership across SDK managers, concurrent credential file removal, and allocation costs in JSON validation and WebSocket request preparation. It includes six paired service measurements per mode with individual tool-exchange timings. [Fifth review](codex-device-audit/round5/README.md)
+
 ## Scope and operation
 
 This opt-in local source patch converges the installation identity of Codex OAuth

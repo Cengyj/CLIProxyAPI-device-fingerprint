@@ -651,6 +651,9 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 			}
 			return nil, errIntercept
 		}
+		if !ephemeralResult && provider == "codex" {
+			execOpts.WebsocketRegistration = m
+		}
 		execReq = attachResolvedExecutionModelInfo(routing, execReq, auth, routeModel, execModel, executionModel != "")
 		if errCtx := execCtx.Err(); errCtx != nil {
 			return nil, errCtx

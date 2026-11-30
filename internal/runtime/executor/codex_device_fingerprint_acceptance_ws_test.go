@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -101,8 +102,8 @@ func TestCodexDeviceFingerprintAcceptanceWebsocketHeaderTransitions(t *testing.T
 }
 
 func TestCodexDeviceFingerprintAcceptanceWebsocketCompetingDial(t *testing.T) {
-	for _, same := range []bool{false, true} {
-		t.Run(fmt.Sprint(same), func(t *testing.T) {
+	for _, change := range []string{"none", "installation", "registration", "record"} {
+		t.Run(change, func(t *testing.T) {
 			arrived := make(chan string, 2)
 			releaseA, releaseB := make(chan struct{}), make(chan struct{})
 			var releaseOnceA, releaseOnceB sync.Once
@@ -138,25 +139,32 @@ func TestCodexDeviceFingerprintAcceptanceWebsocketCompetingDial(t *testing.T) {
 			defer exec.CloseExecutionSession(t.Name())
 			sess := exec.getOrCreateSession(t.Name())
 			auth := codexDeviceWSAuth(server.URL)
+			auth.RegistrationEpoch = 1
 			wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/responses"
 			policyA := exec.deviceResolver.Resolve(exec.cfg, auth, false, wsURL)
 			policyB := policyA
-			if !same {
+			secondAuth := auth.Clone()
+			switch change {
+			case "installation":
 				policyB.ID = codexDeviceTestB
+			case "registration":
+				secondAuth.RegistrationEpoch++
+			case "record":
+				secondAuth.ID += " "
 			}
 			type dialResult struct {
 				conn *websocket.Conn
 				err  error
 			}
 			resultA, resultB := make(chan dialResult, 1), make(chan dialResult, 1)
-			dial := func(name string, policy helps.CodexDevicePolicy, result chan<- dialResult) {
+			dial := func(name string, policy helps.CodexDevicePolicy, selected *cliproxyauth.Auth, result chan<- dialResult) {
 				headers := http.Header{"X-Test-Dial": {name}, "X-Codex-Turn-Metadata": {`{"installation_id":"` + policy.ID + `"}`}}
-				device := codexWebsocketDeviceSnapshot{policy: policy, identity: policy.Identity(nil, headers)}
-				conn, _, _, errDial := exec.ensureUpstreamConnWithSIWC(t.Context(), auth, sess, auth.ID, wsURL, headers, false, device)
+				device := newCodexWebsocketDeviceSnapshot(policy, policy.Identity(nil, headers), selected)
+				conn, _, _, errDial := exec.ensureUpstreamConnWithSIWC(t.Context(), selected, sess, selected.ID, wsURL, headers, false, device)
 				result <- dialResult{conn, errDial}
 			}
-			go dial("a", policyA, resultA)
-			go dial("b", policyB, resultB)
+			go dial("a", policyA, auth, resultA)
+			go dial("b", policyB, secondAuth, resultB)
 			<-arrived
 			<-arrived
 			releaseOnceA.Do(func() { close(releaseA) })
@@ -166,7 +174,7 @@ func TestCodexDeviceFingerprintAcceptanceWebsocketCompetingDial(t *testing.T) {
 			}
 			releaseOnceB.Do(func() { close(releaseB) })
 			b := <-resultB
-			if same {
+			if change == "none" {
 				if b.err != nil || b.conn != a.conn {
 					t.Fatal("compatible competing dial did not retain the installed connection")
 				}

@@ -31,14 +31,40 @@ const (
 	codexResponsesWebsocketHandshakeTO     = 30 * time.Second
 )
 
-func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *cliproxyauth.Auth, wsURL string, headers http.Header) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
-	dialer := newProxyAwareWebsocketDialer(ctx, e.cfg, auth)
-	dialer.HandshakeTimeout = codexResponsesWebsocketHandshakeTO
-	dialer.EnableCompression = true
+func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *cliproxyauth.Auth, wsURL string, headers http.Header, protectDial bool) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	dialer := newProxyAwareWebsocketDialerForHandshake(ctx, e.cfg, auth, protectDial)
+	dialer.HandshakeTimeout = codexResponsesWebsocketHandshakeTO
+	dialer.EnableCompression = true
+	var stop func() bool
+	if protectDial {
+		// Gorilla can block reading an HTTP proxy CONNECT or a 101 even
+		// after DialContext's caller is cancelled. Watch the raw socket
+		// until the handshake ends. SOCKS negotiation uses its own context.
+		dial := dialer.NetDialContext
+		dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(dialCtx, network, addr)
+			if err == nil {
+				stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+			}
+			return conn, err
+		}
+	}
 	conn, resp, err := dialer.DialContext(ctx, wsURL, headers)
+	if stop != nil {
+		stop()
+	}
+	if protectDial && ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, nil, nil, context.Cause(ctx)
+	}
 	if err != nil {
 		cliproxyexecutor.MarkUpstreamAttempt(ctx)
 	}
@@ -56,7 +82,7 @@ func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *
 	return conn, closer, resp, err
 }
 
-func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
+func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte, beforeWrite ...func() error) error {
 	provider = strings.TrimSpace(provider)
 	if provider == "" {
 		provider = "codex"
@@ -71,7 +97,7 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 	log.Debugf("%s websockets: write payload started session=%s session_object=%s bytes=%d", provider, sessionID, sessionKind, payloadBytes)
 	var errSend error
 	if sess != nil {
-		errSend = sess.writeMessage(conn, websocket.TextMessage, payload)
+		errSend = sess.writeMessage(conn, websocket.TextMessage, payload, beforeWrite...)
 	} else if conn == nil {
 		errSend = fmt.Errorf("%s websockets executor: websocket conn is nil", provider)
 	} else {
@@ -87,6 +113,52 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 
 func writeCodexWebsocketMessage(sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
 	return writeWebsocketPayloadMessage("codex", sess, conn, payload)
+}
+
+// Commit the physical socket's identity and frame bookkeeping only after the
+// writer has acquired its lock. A failure before that point sent no bytes;
+// once it starts, an I/O failure can mean the upstream saw a partial frame.
+func writeCodexWebsocketDeviceFrame(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte, device codexWebsocketDeviceSnapshot, commit func() error) (bool, error) {
+	if !device.policy.Enabled {
+		if err := commit(); err != nil {
+			return false, err
+		}
+		return true, writeCodexWebsocketMessage(sess, conn, payload)
+	}
+	started := false
+	err := writeWebsocketPayloadMessage("codex", sess, conn, payload, func() error {
+		// The manager callback may block while this attempt is cancelled.
+		enabled := cliproxyexecutor.WebsocketAuthEnabled(ctx, device.authID)
+		current := sess.registrationsCurrent(conn, device.codexWebsocketRegistration)
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !current {
+			return cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+		if !enabled {
+			return fmt.Errorf("websocket credential is no longer enabled")
+		}
+		if err := commit(); err != nil {
+			return err
+		}
+		started = true
+		return nil
+	})
+	return started, err
+}
+
+func writeCodexWebsocketCreate(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte, turn helps.CodexInstructionTurn, device codexWebsocketDeviceSnapshot) (helps.CodexInstructionReceipt, bool, error) {
+	var receipt helps.CodexInstructionReceipt
+	started, err := writeCodexWebsocketDeviceFrame(ctx, sess, conn, payload, device, func() error {
+		if device.policy.Enabled && !sess.bindDevice(conn, device) {
+			return cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+		receipt = sess.sessionInstructions.Sent(conn, turn)
+		cliproxyexecutor.MarkUpstreamAttempt(ctx)
+		return nil
+	})
+	return receipt, started, err
 }
 
 func mapCodexWebsocketWriteError(sess *codexWebsocketSession, conn *websocket.Conn, err error) error {
@@ -244,6 +316,10 @@ func executionProxyURL(ctx context.Context, cfg *config.Config, auth *cliproxyau
 }
 
 func newProxyAwareWebsocketDialer(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth) *websocket.Dialer {
+	return newProxyAwareWebsocketDialerForHandshake(ctx, cfg, auth, false)
+}
+
+func newProxyAwareWebsocketDialerForHandshake(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, protectDial bool) *websocket.Dialer {
 	dialer := &websocket.Dialer{
 		Proxy:             http.ProxyFromEnvironment,
 		HandshakeTimeout:  codexResponsesWebsocketHandshakeTO,
@@ -288,8 +364,12 @@ func newProxyAwareWebsocketDialer(ctx context.Context, cfg *config.Config, auth 
 			return dialer
 		}
 		dialer.Proxy = nil
-		dialer.NetDialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-			return socksDialer.Dial(network, addr)
+		if contextDialer, ok := socksDialer.(proxy.ContextDialer); ok && protectDial {
+			dialer.NetDialContext = contextDialer.DialContext
+		} else {
+			dialer.NetDialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+				return socksDialer.Dial(network, addr)
+			}
 		}
 	case "http", "https":
 		dialer.Proxy = http.ProxyURL(setting.URL)

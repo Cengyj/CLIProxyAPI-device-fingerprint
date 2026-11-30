@@ -191,6 +191,68 @@ func TestCodexDeviceFingerprintEscapedTargetsAndOriginalDoc(t *testing.T) {
 	}
 }
 
+func TestCodexDeviceFingerprintOuterMetadataValidation(t *testing.T) {
+	policy := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
+	for _, tc := range []struct {
+		name, raw                string
+		inputReject, stageReject bool
+	}{
+		{"two-literal", `{"client_metadata":{},"client_metadata":null}`, true, true},
+		{"two-escaped", `{"\u0063lient_metadata":{},"client_metad\u0061ta":{}}`, true, true},
+		{"escaped-and-literal", `{"client_\u006detadata":{},"client_metadata":{}}`, true, true},
+		{"nested-and-text", `{"client_metadata":{},"items":[{"client_metadata":{}},{"client_\u006detadata":4}],"text":"client_metadata"}`, false, false},
+		{"nested-literals", `{"items":[{"client_metadata":1},{"client_metadata":2}],"text":"client_metadata"}`, false, false},
+		{"malformed-after-duplicates", `{"client_metadata":{},"client_metadata":null,"tail":]`, true, false},
+		{"malformed-escaped-key", `{"client_metadata\q":{},"client_metadata":{}}`, true, false},
+		{"malformed-after-target", `{"client_metadata":{"x-codex-installation-id":"old"}} trailing`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(tc.raw)
+			if err := policy.ValidateInput(raw); (err != nil) != tc.inputReject {
+				t.Fatalf("ValidateInput returned %v, reject = %t", err, tc.inputReject)
+			}
+			doc := ojson.NewDoc(raw)
+			if err := policy.ApplyDoc(doc, false, raw); (err != nil) != tc.stageReject {
+				t.Fatalf("ApplyDoc returned %v, reject = %t", err, tc.stageReject)
+			}
+			if got := doc.String(); got != tc.raw {
+				t.Fatalf("body changed to %s", got)
+			}
+		})
+	}
+	t.Run("pending-deletion", func(t *testing.T) {
+		raw := []byte(`{"input":[],"client_metadata":{},"client_\u006detadata":{}}`)
+		doc := ojson.NewDoc(raw)
+		for range 2 {
+			if err := doc.Delete("client_metadata"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if doc.Get("client_metadata").Exists() {
+			t.Fatal("earlier deletion left metadata in the document")
+		}
+		if err := policy.ApplyDoc(doc, false, raw); err == nil {
+			t.Fatal("ambiguous original accepted after earlier deletion")
+		}
+	})
+}
+
+func TestCodexDeviceFingerprintRewritesPendingDeviceField(t *testing.T) {
+	raw := []byte(`{"input":[],"model":"test"}`)
+	doc := ojson.NewDoc(raw)
+	path := "client_metadata." + codexDeviceInstallation
+	if err := doc.Set(path, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	policy := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
+	if err := policy.ApplyDoc(doc, false, raw); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Get(path).String(); got != codexDeviceTestID {
+		t.Fatalf("device ID from earlier mutation = %q, want %q", got, codexDeviceTestID)
+	}
+}
+
 func TestCodexDeviceFingerprintUsesCurrentMetadataToken(t *testing.T) {
 	cfg := codexDeviceTestConfig()
 	auth := codexDeviceTestAuth("team-current", "workspace-current")

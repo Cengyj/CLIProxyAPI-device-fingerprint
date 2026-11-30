@@ -12,6 +12,37 @@ import (
 	"github.com/MoeForge/moego/json"
 )
 
+func TestCodexDeviceFingerprintAccessOnlyFirstIDToken(t *testing.T) {
+	token := func(member string) string {
+		return makeTestJWT(map[string]any{"https://api.openai.com/auth": map[string]any{
+			"chatgpt_account_id": "workspace", "chatgpt_user_id": member,
+		}})
+	}
+	id := token("member-one")
+	for _, tc := range []struct {
+		name, access string
+		keepID       bool
+	}{
+		{"same-member", id + "2", true},
+		{"opaque-access", "opaque-renewal", true},
+		{"different-member", token("member-two"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disk := map[string]any{"type": "codex", "access_token": "old-bearer"}
+			update := map[string]any{"type": "codex", "access_token": tc.access, "id_token": id}
+			saved := MergeCodexCredentialsFromDisk(disk, update)
+			if (saved["id_token"] == id) != tc.keepID || saved["access_token"] != tc.access {
+				t.Error("first ID token did not follow the selected replacement bearer")
+			}
+			for _, key := range []string{"account_id", "chatgpt_user_id"} {
+				if _, present := saved[key]; present {
+					t.Errorf("save added %s to a file without identity history", key)
+				}
+			}
+		})
+	}
+}
+
 func TestCodexDeviceFingerprintStorageSaveIntoEmptyFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auth.json")
 	if errWrite := os.WriteFile(path, ojson.NewDocString(`{}`).Bytes(), 0600); errWrite != nil {

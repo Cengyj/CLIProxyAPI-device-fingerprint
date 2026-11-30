@@ -146,7 +146,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	}
 
 	devicePolicy := e.deviceResolver.Resolve(e.cfg, auth, useSIWC, httpURL)
-	ctx = helps.WithCodexDevicePolicy(ctx, devicePolicy)
 	if errDevice := devicePolicy.ValidateInput(req.Payload); errDevice != nil {
 		return resp, errDevice
 	}
@@ -173,11 +172,14 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		reporter.SetUpstreamModel(upstreamModel)
 	}
 	reporter.SetTranslatedReasoningEffort(body, to.String())
-	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, opts.Headers)
+	wsHeaders = applyCodexWebsocketAttemptHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, useSIWC, devicePolicy, opts.Headers)
 	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, body, opts.Headers)
 	applyModelHeaderOverrides(wsHeaders, upstreamModel)
 	helps.FinalizeCodexWebsocketHeaders(wsHeaders)
-	device := codexWebsocketDeviceSnapshot{policy: devicePolicy, identity: devicePolicy.IdentityForHandshake(doc, wsHeaders, apiKey)}
+	device := newCodexWebsocketDeviceSnapshot(devicePolicy, devicePolicy.IdentityForHandshake(doc, wsHeaders, apiKey), auth)
+	if devicePolicy.Enabled {
+		device.registrationChecker = opts.WebsocketRegistration
+	}
 	if errValidate := helps.ValidateCodexHostedImageGenerationDoc(doc, wsHeaders, e.cfg, !useSIWC && !codexAuthUsesAPIKey(auth)); errValidate != nil {
 		return resp, errValidate
 	}
@@ -208,7 +210,14 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	var respHS *http.Response
 	var errDial error
 	dialCtx := ctx
-	deviceConnectionBound := (devicePolicy.Enabled || sess.hasDevicePolicy()) && strings.TrimSpace(doc.Get("previous_response_id").String()) != ""
+	if isEphemeralSession && device.policy.Enabled {
+		release, errTrack := e.trackEphemeralDevice(ctx, sess, device.authOwner())
+		if errTrack != nil {
+			return resp, errTrack
+		}
+		defer release()
+	}
+	deviceConnectionBound := (devicePolicy.Enabled || sess.lastHandshakeUsedDevice()) && strings.TrimSpace(doc.Get("previous_response_id").String()) != ""
 	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || sessionInstructions.ConnectionBound() || deviceConnectionBound {
 		conn, closer = existingCodexWebsocketSessionConn(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC, device)
 		if conn == nil {
@@ -225,6 +234,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		bodyErr := recordWebsocketDialFailure(ctx, e.cfg, wsReqLog, respHS, errDial)
 		if respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired {
 			if opts.ExecutionLifecycle == nil && !cliproxyexecutor.DownstreamWebsocket(ctx) {
+				if !device.registrationCurrent() {
+					return resp, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+				}
 				return e.CodexExecutor.Execute(ctx, auth, req, opts)
 			}
 			if cliproxyexecutor.UpstreamAttempted(dialCtx) {
@@ -239,9 +251,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			return resp, newCodexStatusErrWithHeadersAndCooling(respHS.StatusCode, respHS.Header, bodyErr, e.modelLevelCooling())
 		}
 		return resp, errDial
-	}
-	if !sess.bindDevice(conn, device) {
-		return resp, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
 	if errConn := sessionInstructions.OnConnection(conn); errConn != nil {
 		return resp, errConn
@@ -265,16 +274,18 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 
 	var readCh chan codexWebsocketRead
 	if sess != nil {
-		readCh = sess.activate(conn)
+		readCh = sess.activateWithRegistration(conn, device.codexWebsocketRegistration)
 		defer func() {
 			sess.clearActive(conn, readCh)
 		}()
 	}
 	restoreMultiAgentV2 := !multiAgentV2Conflict && (optimizeMultiAgentV2 || sess.isMultiAgentV2Optimized(conn))
 
-	sessionReceipt := sess.sessionInstructions.Sent(conn, sessionInstructions)
-	cliproxyexecutor.MarkUpstreamAttempt(ctx)
-	if errSend := writeCodexWebsocketMessage(sess, conn, wsReqBody); errSend != nil {
+	sessionReceipt, started, errSend := writeCodexWebsocketCreate(ctx, sess, conn, wsReqBody, sessionInstructions, device)
+	if errSend != nil {
+		if !started {
+			return resp, errSend
+		}
 		errSend = mapCodexWebsocketWriteError(sess, conn, errSend)
 		if sess != nil && !isEphemeralSession {
 			if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || deviceConnectionBound {
@@ -309,7 +320,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 					closeWebsocketAfterBindFailure(sess, conn, closer)
 					return resp, errBind
 				}
-				readCh = sess.activate(conn)
+				readCh = sess.activateWithRegistration(conn, device.codexWebsocketRegistration)
 				restoreMultiAgentV2 = !multiAgentV2Conflict && (optimizeMultiAgentV2 || sess.isMultiAgentV2Optimized(conn))
 				wsReqBodyRetry := frameCodexWebsocketRequestBody(body)
 				helps.RecordAPIWebsocketRequest(ctx, e.cfg, helps.UpstreamRequestLog{
@@ -325,9 +336,12 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				})
 				recordAPIWebsocketHandshake(ctx, e.cfg, respHSRetry)
 				reporter.StartResponseTTFT()
-				sessionReceipt = sess.sessionInstructions.Sent(conn, sessionInstructions)
-				cliproxyexecutor.MarkUpstreamAttempt(ctx)
-				if errSendRetry := writeCodexWebsocketMessage(sess, conn, wsReqBodyRetry); errSendRetry == nil {
+				var errSendRetry error
+				sessionReceipt, started, errSendRetry = writeCodexWebsocketCreate(ctx, sess, conn, wsReqBodyRetry, sessionInstructions, device)
+				if !started {
+					return resp, errSendRetry
+				}
+				if errSendRetry == nil {
 					wsReqBody = wsReqBodyRetry
 				} else {
 					errSendRetry = mapCodexWebsocketWriteError(sess, connRetry, errSendRetry)

@@ -1,0 +1,148 @@
+{
+  "command": "go test -mod=readonly -json -count=1 ./...",
+  "exit": 0,
+  "packages": {
+    "pass": 110,
+    "skip": 28
+  },
+  "top_level": {
+    "pass": 11545,
+    "skip": 16
+  },
+  "subtests": {
+    "pass": 19985
+  },
+  "exceptions": [
+    {
+      "package": "internal/auth/devin",
+      "test": "TestLiveDevinUserStatus",
+      "status": "skip",
+      "detail": "user_status_test.go:197: skipping live test; set CPA_LIVE_TEST=true to run"
+    },
+    {
+      "package": "internal/signature",
+      "test": "TestIsValidGeminiThoughtSignature_AgyNativeSamples",
+      "status": "skip",
+      "detail": "gemini_validation_test.go:618: agy gemini corpus missing; run docs/native-prompt-capture/scripts/harvest_agy_gemini_signatures.py"
+    },
+    {
+      "package": "internal/signature",
+      "test": "TestInspectGrokEncryptedContent_NativeSamples",
+      "status": "skip",
+      "detail": "grok_validation_test.go:21: grok encrypted_content corpus missing; run docs/native-prompt-capture/scripts/harvest-grok-encrypted-content.sh"
+    },
+    {
+      "package": "internal/signature",
+      "test": "TestInspectGrokEncryptedContent_RejectsAgyGeminiThoughtSignatures",
+      "status": "skip",
+      "detail": "grok_validation_test.go:48: agy gemini corpus missing; run harvest_agy_gemini_signatures.py"
+    },
+    {
+      "package": "internal/signature",
+      "test": "TestDetectSignatureProvider_NeverClassifiesGrok",
+      "status": "skip",
+      "detail": "grok_validation_test.go:383: grok encrypted_content corpus missing; run docs/native-prompt-capture/scripts/harvest-grok-encrypted-content.sh"
+    },
+    {
+      "package": "internal/signature",
+      "test": "TestInspectKimiThinkingSignature_NativeCorpus",
+      "status": "skip",
+      "detail": "kimi_validation_test.go:305: kimi signature corpus missing; see .agents/skills/cpa-signature-catalog-and-collection"
+    },
+    {
+      "package": "internal/signature",
+      "test": "TestDetectSignatureProvider_KimiProbeDoesNotDisturbCatalog",
+      "status": "skip",
+      "detail": "kimi_validation_test.go:326: signature catalog missing; see .agents/skills/cpa-signature-catalog-and-collection"
+    },
+    {
+      "package": "internal/runtime/executor/helps",
+      "test": "TestClaudeCodeTLSClientHelloCapture",
+      "status": "skip",
+      "detail": "utls_client_test.go:363: CPA_TLS_FP_PROXY is not set"
+    },
+    {
+      "package": "internal/pluginhost",
+      "test": "TestShadowHelperProcessExits",
+      "status": "skip",
+      "detail": "shadow_test.go:708: helper process entry point"
+    },
+    {
+      "package": "internal/pluginhost",
+      "test": "TestShadowHelperCopyPlugin",
+      "status": "skip",
+      "detail": "shadow_test.go:737: shadow copy helper process entry point"
+    },
+    {
+      "package": "internal/pluginhost",
+      "test": "TestShadowHelperHoldLockAndExit",
+      "status": "skip",
+      "detail": "shadow_test.go:782: crash lock helper entry point"
+    },
+    {
+      "package": "internal/pluginhost",
+      "test": "TestShadowHelperProcessWaits",
+      "status": "skip",
+      "detail": "shadow_test.go:798: waiting helper process entry point"
+    },
+    {
+      "package": "internal/store",
+      "test": "TestPostgresConcurrentConfigBootstrapAndCAS",
+      "status": "skip",
+      "detail": "postgres_config_integration_test.go:24: requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation"
+    },
+    {
+      "package": "internal/store",
+      "test": "TestPostgresPersistConfigRejectsStaleMirror",
+      "status": "skip",
+      "detail": "postgres_config_integration_test.go:90: requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation"
+    },
+    {
+      "package": "internal/store",
+      "test": "TestPostgresConfigRejectsUTF16BeforePublish",
+      "status": "skip",
+      "detail": "postgres_config_integration_test.go:108: requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation"
+    },
+    {
+      "package": "internal/store",
+      "test": "TestPostgresConcurrentInitialRefreshClaims",
+      "status": "skip",
+      "detail": "postgres_refresh_integration_test.go:66: requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation"
+    }
+  ],
+  "no_test_files": [
+    "cmd/validate_codex_models",
+    "examples/custom-provider",
+    "examples/http-request",
+    "examples/translator",
+    "internal/access",
+    "internal/access/config_access",
+    "internal/antigravitycatalog",
+    "internal/auth/empty",
+    "internal/auth/vertex",
+    "internal/browser",
+    "internal/buildinfo",
+    "internal/constant",
+    "internal/interfaces",
+    "internal/signature/signaturetest",
+    "internal/thinking/provider/codex",
+    "internal/thinking/provider/gemini",
+    "internal/thinking/provider/interactions",
+    "internal/thinking/provider/kimi",
+    "internal/thinking/provider/openai",
+    "internal/thinking/provider/xai",
+    "internal/translator/gemini/common",
+    "internal/translator/translator",
+    "sdk/api",
+    "sdk/auth/copilot",
+    "sdk/cliproxy/pipeline",
+    "sdk/config",
+    "sdk/logging",
+    "sdk/translator/builtin"
+  ],
+  "no_matching_tests": [
+    "internal/translator"
+  ],
+  "data_race": [],
+  "raw_sha256": "f31907ecd50aaca4efcb52e105c2b840a1237167b4707448ecc0697485ba4a96"
+}

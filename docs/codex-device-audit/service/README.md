@@ -1,0 +1,63 @@
+# 运行中的 CPA 服务回放
+
+三对本地运行各比较 52 个场景，共 156 对。每对均通过完整字段及协议引用检查，未解释差异为 0。基线提交为 `b1d1f46e04c7afce1951712fe5af9b6cb4f40d71`。每轮包含三种模式下 14 个场景、全局关闭后的 4 个多轮场景，以及重启、成员/账号切换和管理员过滤共 6 个场景。独立的定向失败样本与修复回归见 [核心实验](../core/README.md) 和 [WS 实验](../transport/README.md)。
+
+| 重复编号 | 实际运行顺序 | 基线原始记录 | 候选原始记录 |
+| --- | --- | --- | --- |
+| 1 | 基线 → 候选 | [before-wire.jsonl.gz](before-wire.jsonl.gz) | [after-wire.jsonl.gz](after-wire.jsonl.gz) |
+| 2 | 候选 → 基线 | [before-wire-2.jsonl.gz](before-wire-2.jsonl.gz) | [after-wire-2.jsonl.gz](after-wire-2.jsonl.gz) |
+| 3 | 基线 → 候选 | [before-wire-3.jsonl.gz](before-wire-3.jsonl.gz) | [after-wire-3.jsonl.gz](after-wire-3.jsonl.gz) |
+
+每对的两行模式内字段差分和一行同配置跨版本汇总均带 `rep` 编号，共九行。三轮使用同一个探针和容器镜像，两个版本的服务二进制分别记录。每版九条压力记录包含 `rep`、模式、延迟分位数、吞吐、错误数、内存和 goroutine 采样。[逐字段差分](delta.jsonl.gz) · [基线构建](before-build.txt) · [候选构建](after-build.txt) · [基线压力数据](before-load.jsonl) · [候选压力数据](after-load.jsonl)
+
+## 核对归档结果
+
+在项目根目录运行，需 Python 3。比较器接受 gzip 或未压缩的原始记录。每对结果末行应为 52 对、0 个未解释差异。
+
+```bash
+set -e
+svc=docs/codex-device-audit/service
+for suffix in '' -2 -3
+do
+  python3 "$svc/compare.py" "$svc/before-wire$suffix.jsonl.gz" "$svc/after-wire$suffix.jsonl.gz"
+done
+PYTHONDONTWRITEBYTECODE=1 python3 "$svc/test_compare.py" "$svc/after-wire.jsonl.gz" -v
+```
+
+测试会复制真实记录，在内存中依次制造 11 种变异。覆盖 turn 从 JSON 字符串变为对象、大整数丢失最低位、重复 JSON 键、增加同名 header 的值、客户端 usage 被改、上游事件错序、下游 WS 丢事件、下游 WS 状态被改、使用其他对话签发的 parent、使用其他对话签发的 call ID，以及凭证 SHA-256 被改。每种都必须被拒绝，原始归档可继续比对。[变异回归](test_compare.py)
+
+## 从源码重跑
+
+需要 Go、Docker、已经安装的 `alpine:3.21` 镜像、支持 `-addext` 的 openssl、shasum 和 Python 3。可用 `CPA_AUDIT_IMAGE` 指定本地已有镜像。两版共用当前工作树的探针与同一镜像。[运行脚本](run.sh) · [服务探针](service_test.go) · [本地上游](sink_test.go)
+
+```bash
+set -e
+root_dir="$(pwd)"
+svc="$root_dir/docs/codex-device-audit/service"
+evidence_dir="$(mktemp -d)"
+mkdir "$evidence_dir/source-before"
+git archive b1d1f46e04c7afce1951712fe5af9b6cb4f40d71 | tar -xf - -C "$evidence_dir/source-before"
+for run in before-1 after-1 after-2 before-2 before-3 after-3
+do
+  case "$run" in
+    before-*) source_dir="$evidence_dir/source-before" ;;
+    after-*) source_dir="$root_dir" ;;
+  esac
+  "$svc/run.sh" "$source_dir" "$evidence_dir/$run"
+done
+for rep in 1 2 3
+do
+  python3 "$svc/compare.py" "$evidence_dir/before-$rep/wire.jsonl" "$evidence_dir/after-$rep/wire.jsonl" > "$evidence_dir/delta-$rep.jsonl"
+done
+PYTHONDONTWRITEBYTECODE=1 python3 "$svc/test_compare.py" "$evidence_dir/after-1/wire.jsonl" -v
+```
+
+每次运行将 `wire.jsonl`、`load.jsonl`、`build.sha256`、`server.log` 和 `test.log` 写入指定的新目录。容器退出即清理，临时证书、合成凭证和中间构建目录随之删除。审阅完输出后可运行 `rm -r "$evidence_dir"` 清理本轮证据及基线源码。[参考项目独立重跑说明](../reference/README.md)
+
+## 固定条件与观察点
+
+- 服务和探针在同一 `--network none` 容器中运行，CPA 在 `127.0.0.1:8317` 受理 API 请求，在 `127.0.0.1:8316` 提供 pprof。探针从 `/v1/models` 等待注册完成，再持测试 key 访问 `/v1/responses`、`/v1/responses/compact` 和 WS。容器将既有上游域名 `chatgpt.com` 指向回环 TLS 接收端。服务使用 `--local-model`、临时 HOME 和 auth 目录，信任证书仅传给 CPA 子进程。
+- 四条导出记录提供同一账号、不同成员和 `self_serve_business_prolite` 计划的关系。测试仅使用合成样本，将 `credentials.chatgpt_account_id` 映射到 `account_id`，保留 `chatgpt_user_id`、显式 `plan_type` 和 `plan_type_defaulted=false`。主场景固定 `workspace-a/member-one`、`selected.json`、前端 key、模型 `gpt-6-luna` 和零次额外重试。各 mode 共用同一凭证文件 SHA-256。测试凭证过期时间为 2099 年，未配置 refresh token。JWT 的两种 aud、过期和刷新/保存路径在 Go 测试中验证。
+- 配置通过原子替换从 off 切到 device/inject=false、device/inject=true，再回到 off，每次通过出站记录等待新状态生效。各状态使用新前端 WS。重启沿用同一完整凭证，再用同一文件名依次验证成员及 workspace 切换。最终规则场景删除整个 body metadata，保留管理员指定的 header，并检查追加规则只执行一次。
+- 第一轮返回的 response、item 和 call ID 由该接收端签发。HTTP 第二轮提交完整用户输入、调用及工具结果，CPA 保留历史并去掉 HTTP parent。WS 第二轮仅提交该 parent 和工具结果，接收端核对账号、会话及物理连接。原始捕获保存每次上游请求、事件、客户端实际响应和下游 WS 的全部事件。比较器核实父子及调用引用后才为这些动态 ID 分配稳定别名，保留嵌套 turn 的外层类型、原始多值 header 的值序和整数精度。按报文字节检查 Content-Length，并验证 WS 握手随机 nonce。凭证头采用稳定别名。[字段比较器](compare.py)
+- 真实服务每个模式执行 64 个请求，四个并发 worker 分四波发送。每 16 个请求采样一次 CPA 的 goroutine 数和 Linux VmRSS，吞吐的分母包含波次间的 pprof 采样。容器设 2 vCPU 配额和 768 MiB 内存，CPA 使用 `GOMAXPROCS=2`。这些数据描述同机短跑的开销和资源趋势。

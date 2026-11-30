@@ -1,0 +1,259 @@
+{
+  "benchmark": "BenchmarkCodexDeviceFingerprintWebsocketReuse/inject",
+  "go": "go1.27.1 darwin/arm64",
+  "system": "macOS 27.2.1, Apple M6, 12 logical CPUs",
+  "gomaxprocs": 2,
+  "execution_order": [
+    "B warm (separate process)",
+    "B profile",
+    "C warm (separate process)",
+    "C profile"
+  ],
+  "warmup_roundtrips": 2000,
+  "profiled_roundtrips": 50000,
+  "fixtures": "Each benchmark invocation additionally completes one untimed first Execute for a total of N+1 frames, all with a single real localhost WS handshake. The Go driver performs an additional initial N=1 calibration with its own fixture before the formal N=50000 run.",
+  "inputs": "Same binary hashes and fixture as ws-reuse.txt and ws-reuse-warmed.json.gz. One synchronous client, loopback peer in the test process, no Service/Manager-provided websocket auth-check callback.",
+  "cpu_period_ns": 10000000,
+  "sample_semantics": "Each retained profile stack contributes its count once per category including inlined frames. Different categories may overlap. Flat uses the innermost inline function at the first sampled location.",
+  "rules": {
+    "device_identity": {
+      "focus": "/codex_device_fingerprint(_connection)?\\.go$|/executor\\.newCodexWebsocketDeviceSnapshot$|codexWebsocketDeviceSnapshot\\)\\.(sameRegistration|compatibleHandshake|controlPolicy)$|codexWebsocketSession\\)\\.(bindDevice|acceptsDeviceHandshake|deviceForConn|lastHandshakeUsedDevice)$"
+    },
+    "write_guard_and_commit_callbacks": {
+      "focus": "/executor\\.(writeCodexWebsocketDeviceFrame|writeCodexWebsocketCreate)\\.func[0-9]+$|\\.WebsocketAuthEnabled$|\\.bindDevice$"
+    },
+    "ws_or_socket_io": {
+      "focus": "^(github\\.com/gorilla/websocket\\.|net\\.\\(\\*(netFD|conn)\\)\\.(Read|Write)$|internal/poll\\.\\(\\*FD\\)\\.(Read|Write)$)"
+    },
+    "runtime_netpoll": {
+      "focus": "^runtime\\.(netpoll|kevent)$"
+    },
+    "gc_mark_or_sweep": {
+      "focus": "/runtime/mgc(mark(_greenteagc)?|sweep)?\\.go$"
+    },
+    "gc_mark_or_sweep_without_netpoll": {
+      "focus": "/runtime/mgc(mark(_greenteagc)?|sweep)?\\.go$",
+      "ignore": "^runtime\\.(netpoll|kevent)$"
+    },
+    "json": {
+      "focus": "^(github\\.com/MoeForge/moego/(ojson|json|internal/jsonsimd)|encoding/json)\\."
+    },
+    "frame_write": {
+      "focus": "\\.writeCodexWebsocketCreate$"
+    },
+    "frame_write_without_ws_or_socket_io": {
+      "focus": "\\.writeCodexWebsocketCreate$",
+      "ignore": "^(github\\.com/gorilla/websocket\\.|net\\.\\(\\*(netFD|conn)\\)\\.(Read|Write)$|internal/poll\\.\\(\\*FD\\)\\.(Read|Write)$)"
+    }
+  },
+  "runs": {
+    "B": {
+      "exe_sha256": "2b5da514b72bc8d68ebd6bcbf0bca49e18d727884f852bb761765da2b92f116e",
+      "wall_seconds": 2.9459669580000014,
+      "process_user_seconds": 2.717358,
+      "process_system_seconds": 0.8020029999999999,
+      "host_busy_percent": 24.110218140068888,
+      "loadbefore": [
+        4.1435546875,
+        4.45458984375,
+        5.61083984375
+      ],
+      "loadafter": [
+        3.8916015625,
+        4.39697265625,
+        5.58349609375
+      ],
+      "pprof_sha256": "248efbece90f5b1938806b568deff8b0767990abb7a78c0434bcc752520023e2",
+      "raw_result": "goos: darwin\ngoarch: arm64\npkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor\ncpu: Apple M6\nBenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2         \t   50000\t     55485 ns/op\t         0 redials\t  250612 B/op\t     210 allocs/op\nPASS\n",
+      "warmup": "goos: darwin\ngoarch: arm64\npkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor\ncpu: Apple M6\nBenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2         \t    2000\t     60576 ns/op\t         0 redials\t  250609 B/op\t     210 allocs/op\nPASS\n",
+      "file": "ws-inject-B.pprof",
+      "profile_total_samples": 318,
+      "profile_total_cpu_seconds": 3.18,
+      "stack_categories": {
+        "device_identity": {
+          "stack_samples": 0,
+          "percent": 0.0,
+          "flat_samples": 0
+        },
+        "write_guard_and_commit_callbacks": {
+          "stack_samples": 0,
+          "percent": 0.0,
+          "flat_samples": 0
+        },
+        "ws_or_socket_io": {
+          "stack_samples": 152,
+          "percent": 47.8,
+          "flat_samples": 0
+        },
+        "runtime_netpoll": {
+          "stack_samples": 75,
+          "percent": 23.58,
+          "flat_samples": 75
+        },
+        "gc_mark_or_sweep": {
+          "stack_samples": 52,
+          "percent": 16.35,
+          "flat_samples": 17
+        },
+        "gc_mark_or_sweep_without_netpoll": {
+          "stack_samples": 28,
+          "percent": 8.81,
+          "flat_samples": 17
+        },
+        "json": {
+          "stack_samples": 5,
+          "percent": 1.57,
+          "flat_samples": 3
+        },
+        "frame_write": {
+          "stack_samples": 127,
+          "percent": 39.94,
+          "flat_samples": 0
+        },
+        "frame_write_without_ws_or_socket_io": {
+          "stack_samples": 0,
+          "percent": 0.0,
+          "flat_samples": 0
+        }
+      },
+      "top_flat_symbols": [
+        [
+          "syscall.rawsyscalln",
+          151
+        ],
+        [
+          "runtime.kevent",
+          75
+        ],
+        [
+          "runtime.pthread_cond_signal",
+          14
+        ],
+        [
+          "runtime.pthread_cond_wait",
+          12
+        ],
+        [
+          "runtime.madvise",
+          7
+        ],
+        [
+          "runtime.pthread_kill",
+          6
+        ],
+        [
+          "runtime.usleep",
+          6
+        ],
+        [
+          "runtime.tryDeferToSpanScan",
+          5
+        ]
+      ]
+    },
+    "C": {
+      "exe_sha256": "9a095d9a365aface8c7fcbf7e729deae46c3cc9f9dfd92a48427ead7dda3f2a6",
+      "wall_seconds": 2.9416374580000024,
+      "process_user_seconds": 2.705138,
+      "process_system_seconds": 0.774296,
+      "host_busy_percent": 21.459350761275495,
+      "loadbefore": [
+        3.8916015625,
+        4.39697265625,
+        5.58349609375
+      ],
+      "loadafter": [
+        3.8916015625,
+        4.39697265625,
+        5.58349609375
+      ],
+      "pprof_sha256": "807a7bc8cec161f8b7c0fa6af5cd1771a51fe9784f835a9aed8b80a58c67a7cb",
+      "raw_result": "goos: darwin\ngoarch: arm64\npkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor\ncpu: Apple M6\nBenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2         \t   50000\t     54428 ns/op\t         0 redials\t  249842 B/op\t     200 allocs/op\nPASS\n",
+      "warmup": "goos: darwin\ngoarch: arm64\npkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor\ncpu: Apple M6\nBenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2         \t    2000\t     57560 ns/op\t         0 redials\t  249844 B/op\t     200 allocs/op\nPASS\n",
+      "file": "ws-inject-C.pprof",
+      "profile_total_samples": 317,
+      "profile_total_cpu_seconds": 3.17,
+      "stack_categories": {
+        "device_identity": {
+          "stack_samples": 2,
+          "percent": 0.63,
+          "flat_samples": 0
+        },
+        "write_guard_and_commit_callbacks": {
+          "stack_samples": 0,
+          "percent": 0.0,
+          "flat_samples": 0
+        },
+        "ws_or_socket_io": {
+          "stack_samples": 167,
+          "percent": 52.68,
+          "flat_samples": 0
+        },
+        "runtime_netpoll": {
+          "stack_samples": 76,
+          "percent": 23.97,
+          "flat_samples": 76
+        },
+        "gc_mark_or_sweep": {
+          "stack_samples": 58,
+          "percent": 18.3,
+          "flat_samples": 11
+        },
+        "gc_mark_or_sweep_without_netpoll": {
+          "stack_samples": 25,
+          "percent": 7.89,
+          "flat_samples": 11
+        },
+        "json": {
+          "stack_samples": 6,
+          "percent": 1.89,
+          "flat_samples": 6
+        },
+        "frame_write": {
+          "stack_samples": 135,
+          "percent": 42.59,
+          "flat_samples": 0
+        },
+        "frame_write_without_ws_or_socket_io": {
+          "stack_samples": 0,
+          "percent": 0.0,
+          "flat_samples": 0
+        }
+      },
+      "top_flat_symbols": [
+        [
+          "syscall.rawsyscalln",
+          166
+        ],
+        [
+          "runtime.kevent",
+          76
+        ],
+        [
+          "runtime.pthread_cond_wait",
+          13
+        ],
+        [
+          "runtime.pthread_cond_signal",
+          9
+        ],
+        [
+          "runtime.usleep",
+          9
+        ],
+        [
+          "runtime.madvise",
+          5
+        ],
+        [
+          "runtime.findObject",
+          4
+        ],
+        [
+          "runtime.scanObject",
+          4
+        ]
+      ]
+    }
+  }
+}

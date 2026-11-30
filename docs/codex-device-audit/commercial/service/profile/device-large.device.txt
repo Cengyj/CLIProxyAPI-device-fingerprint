@@ -1,0 +1,40 @@
+File: baseline
+Build ID: c604715c5f06bd94f1158769f9e2c5627f549c32
+Type: cpu
+Time: 2026-11-30 04:12:34 CST
+Duration: 6s, Total samples = 6.83s (113.83%)
+Active filters:
+   focus=CodexDevice|codexDevice
+Showing nodes accounting for 0.01s, 0.15% of 6.83s total
+Showing top 30 nodes out of 44
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      0.07s  1.02%  github.com/gin-gonic/gin.(*Context).Next (partial-inline)
+         0     0%     0%      0.07s  1.02%  github.com/gin-gonic/gin.(*Engine).ServeHTTP
+         0     0%     0%      0.07s  1.02%  github.com/gin-gonic/gin.(*Engine).handleHTTPRequest
+         0     0%     0%      0.07s  1.02%  github.com/gin-gonic/gin.CustomRecoveryWithWriter.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api.(*Server).exampleAPIKeySafeModeMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api.(*Server).homeHeartbeatMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api.(*Server).maxRequestBodyBytesMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api.(*Server).responseCompressionMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api.accessAuthMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api.corsMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api.responseCompressionMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api.wrapUnconsumedRequestBodyHandler.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware.RequestLoggingMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/logging.CPATraceIDMiddleware.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/logging.GinLogrusLogger.func1
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor.(*CodexAutoExecutor).Execute
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor.(*CodexExecutor).Execute
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor.(*CodexExecutor).cacheHelperDoc
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers.(*BaseAPIHandler).ExecuteWithAuthManager (inline)
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers.(*BaseAPIHandler).executeWithAuthManager
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers.(*BaseAPIHandler).executeWithAuthManagerFormats
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers/openai.(*OpenAIResponsesAPIHandler).Responses
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers/openai.(*OpenAIResponsesAPIHandler).handleNonStreamingResponse
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth.(*Manager).Execute
+         0     0%     0%      0.07s  1.02%  github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth.(*Manager).executeMixedOnce
+         0     0%     0%      0.07s  1.02%  net/http.(*conn).serve
+         0     0%     0%      0.07s  1.02%  net/http.HandlerFunc.ServeHTTP
+         0     0%     0%      0.07s  1.02%  net/http.serverHandler.ServeHTTP
+     0.01s  0.15%  0.15%      0.04s  0.59%  github.com/MoeForge/moego/ojson.Result.ForEach
+         0     0%  0.15%      0.04s  0.59%  github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps.CodexDevicePolicy.ValidateInput

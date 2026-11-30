@@ -1,0 +1,146 @@
+//go:build linux && codexdeviceaudit && codexdevicecommercial
+
+package serviceaudit
+
+import (
+	"compress/gzip"
+	"encoding/json"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestCommercialSustainedLoad(t *testing.T) {
+	const (
+		windows = 6
+		window  = 30 * time.Second
+		step    = 5 * time.Millisecond
+		slots   = int(window / step)
+	)
+	a := newCommercialAudit(t)
+	a.config("device", false)
+	a.start()
+	defer a.stop()
+	a.ready()
+	small, large := steadyBody(false), steadyBody(true)
+	a.checkSteadyInput("small", small)
+	a.checkSteadyInput("large", large)
+
+	var clients [commercialWorkers]*http.Client
+	for i := range clients {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		clients[i] = &http.Client{Transport: transport, Timeout: 10 * time.Second}
+		t.Cleanup(transport.CloseIdleConnections)
+	}
+	file, err := os.Create("/evidence/latencies-ns.jsonl.gz")
+	check(t, err)
+	defer file.Close()
+	z := gzip.NewWriter(file)
+	encoder := json.NewEncoder(z)
+
+	upstream := func() int {
+		a.peer.Lock()
+		defer a.peer.Unlock()
+		return a.peer.next
+	}
+	process := func() object {
+		sample := a.sample()
+		sample["cpu_ticks"] = serverTicks(t, a.proc.Process.Pid)
+		events, err := os.ReadFile("/sys/fs/cgroup/memory.events")
+		if err == nil {
+			sample["cgroup_memory_events"] = strings.Fields(string(events))
+		}
+		return sample
+	}
+	startCount := upstream()
+	startTCP, startWS := a.peer.connections.Load(), a.peer.handshakes.Load()
+	writeJSON(t, "/evidence/windows.jsonl", object{
+		"phase": "start", "process": process(), "upstream": startCount,
+		"target_rps": 200, "workers": len(clients), "slots_per_window": slots,
+		"small_bytes": len(small), "large_bytes": len(large), "large_every": 17,
+	})
+	origin := time.Now()
+	previousBoundary := origin
+	for w := 0; w < windows; w++ {
+		windowStart := origin.Add(time.Duration(w) * window)
+		durations := make([]int64, slots)
+		var firstErrors [commercialWorkers]error
+		before := upstream()
+		var workers sync.WaitGroup
+		for i, client := range clients {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				for slot := i; slot < slots; slot += len(clients) {
+					due := windowStart.Add(time.Duration(slot) * step)
+					time.Sleep(time.Until(due))
+					now := time.Now()
+					if now.Sub(due) >= time.Duration(len(clients))*step {
+						continue
+					}
+					body := small
+					if (w*slots+slot+1)%17 == 0 {
+						body = large
+					}
+					err := postSteady(client, body)
+					ns := time.Since(now).Nanoseconds()
+					if err != nil {
+						ns = -ns
+						if firstErrors[i] == nil {
+							firstErrors[i] = err
+						}
+					}
+					durations[slot] = ns
+				}
+			}()
+		}
+		workers.Wait()
+		time.Sleep(time.Until(windowStart.Add(window)))
+		boundary := time.Now()
+		count, tcp, ws := upstream(), a.peer.connections.Load(), a.peer.handshakes.Load()
+		// In slot order, zero means no request was sent and negative means failure.
+		check(t, encoder.Encode(durations))
+		check(t, z.Flush())
+		measured := make([]int64, 0, slots)
+		errors, largeCount := 0, 0
+		for slot, ns := range durations {
+			if ns == 0 {
+				continue
+			}
+			if ns < 0 {
+				ns = -ns
+				errors++
+			}
+			if (w*slots+slot+1)%17 == 0 {
+				largeCount++
+			}
+			measured = append(measured, ns)
+		}
+		sort.Slice(measured, func(i, j int) bool { return measured[i] < measured[j] })
+		stats := object{
+			"phase": "window", "window": w + 1, "attempts": len(measured), "large": largeCount,
+			"skipped_slots": slots - len(measured), "errors": errors, "upstream": count - before,
+			"upstream_total": count - startCount, "upstream_tcp_total": tcp - startTCP, "ws_total": ws - startWS,
+			"elapsed_ns": boundary.Sub(previousBoundary).Nanoseconds(), "since_start_ns": boundary.Sub(origin).Nanoseconds(),
+		}
+		if len(measured) != 0 {
+			for _, p := range []struct {
+				key string
+				pct int
+			}{{"p50_ns", 50}, {"p95_ns", 95}, {"p99_ns", 99}} {
+				stats[p.key] = measured[(len(measured)*p.pct+99)/100-1]
+			}
+		}
+		writeJSON(t, "/evidence/windows.jsonl", stats)
+		writeJSON(t, "/evidence/windows.jsonl", object{"phase": "sample", "window": w + 1, "process": process()})
+		if len(measured) == 0 || errors != 0 || count-before != len(measured) || ws != startWS {
+			t.Errorf("window %d: attempts %d, errors %d, upstream %d, websocket handshakes %d, first errors %v", w+1, len(measured), errors, count-before, ws-startWS, firstErrors)
+		}
+		previousBoundary = boundary
+	}
+	check(t, z.Close())
+}

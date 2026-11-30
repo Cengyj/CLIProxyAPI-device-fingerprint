@@ -1,0 +1,48 @@
+# executable-sha256 85bd76f1cec3efa4e13fdbff2909f58b46da6de1c1073683a7043d99f53b0e7a
+# fixture-sha256 a54f7245e8bf688789b841767282e38b6f537043324f6cd4ee6db080b683d181
+# -test.list BenchmarkCodexDeviceFingerprintWebsocketReuse
+# pair 1; order before after
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintWebsocketReuse/off-2         	     300	     52966 ns/op	         0 redials	  247065 B/op	     164 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/device-2      	     300	     56095 ns/op	         0 redials	  249207 B/op	     198 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2      	     300	     55539 ns/op	         0 redials	  250629 B/op	     210 allocs/op
+PASS
+# pair 2; order after before
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintWebsocketReuse/off-2         	     300	     51855 ns/op	         0 redials	  247090 B/op	     164 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/device-2      	     300	     54201 ns/op	         0 redials	  249210 B/op	     198 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2      	     300	     54167 ns/op	         0 redials	  250602 B/op	     210 allocs/op
+PASS
+# pair 3; order before after
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintWebsocketReuse/off-2         	     300	     53026 ns/op	         0 redials	  247082 B/op	     164 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/device-2      	     300	     55477 ns/op	         0 redials	  249203 B/op	     198 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2      	     300	     55213 ns/op	         0 redials	  250605 B/op	     210 allocs/op
+PASS
+# pair 4; order after before
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintWebsocketReuse/off-2         	     300	     51716 ns/op	         0 redials	  247068 B/op	     164 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/device-2      	     300	     76079 ns/op	         0 redials	  249209 B/op	     198 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2      	     300	     54902 ns/op	         0 redials	  250622 B/op	     210 allocs/op
+PASS
+# pair 5; order before after
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintWebsocketReuse/off-2         	     300	     55588 ns/op	         0 redials	  247053 B/op	     164 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/device-2      	     300	     56331 ns/op	         0 redials	  249205 B/op	     198 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/inject-2      	     300	     55021 ns/op	         0 redials	  250616 B/op	     210 allocs/op
+PASS

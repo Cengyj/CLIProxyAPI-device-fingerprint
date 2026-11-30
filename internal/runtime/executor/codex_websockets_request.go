@@ -28,7 +28,10 @@ func (e *CodexWebsocketsExecutor) prepareSessionInstructions(ctx context.Context
 	}
 	// A changed mode or subject cannot provide continuation proof. Final device
 	// values are checked after user rules, before the connection can be used.
-	device := codexWebsocketDeviceSnapshot{policy: devicePolicy, identity: devicePolicy.Identity(nil, nil)}
+	device := newCodexWebsocketDeviceSnapshot(devicePolicy, devicePolicy.Identity(nil, nil), auth)
+	if devicePolicy.Enabled {
+		device.registrationChecker = opts.WebsocketRegistration
+	}
 	conn, _ := existingCodexWebsocketSessionConn(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC, device)
 	return helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, &sess.sessionInstructions, conn, false)
 }
@@ -93,7 +96,7 @@ func applyCodexPromptCacheHeadersWithContextDoc(ctx context.Context, from sdktra
 	return headers, changed, nil
 }
 
-func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, cfg *config.Config, nativeRequest bool, clientHeaders ...http.Header) http.Header {
+func applyCodexWebsocketAttemptHeaders(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, cfg *config.Config, nativeRequest, useSIWC bool, device helps.CodexDevicePolicy, clientHeaders http.Header) http.Header {
 	if headers == nil {
 		headers = http.Header{}
 	}
@@ -104,16 +107,12 @@ func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *
 	}
 
 	var ginHeaders http.Header
-	if len(clientHeaders) > 0 && clientHeaders[0] != nil {
-		ginHeaders = clientHeaders[0].Clone()
+	if clientHeaders != nil {
+		ginHeaders = clientHeaders.Clone()
 	} else if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil && ginCtx.Request != nil {
 		ginHeaders = ginCtx.Request.Header.Clone()
 	}
 
-	useSIWC := codexUseSIWCForRequest(ctx, auth, clientHeaders...)
-	if policy, ok := helps.CodexDevicePolicyFromContext(ctx); ok && policy.Enabled {
-		useSIWC = policy.SIWC
-	}
 	if useSIWC {
 		deleteHeaderCaseInsensitive(headers, "conversation_id")
 		ensureCodexWebsocketSessionHeader(headers, ginHeaders, "")
@@ -135,9 +134,7 @@ func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *
 		if auth != nil {
 			attrs = auth.Attributes
 		}
-		if devicePolicy, ok := helps.CodexDevicePolicyFromContext(ctx); ok {
-			devicePolicy.ApplyHeadersFromSource(headers, ginHeaders)
-		}
+		device.ApplyHeadersFromSource(headers, ginHeaders)
 		req := (&http.Request{Header: headers}).WithContext(ctx)
 		util.ApplyCustomHeadersFromAttrs(req, attrs, ginHeaders)
 		return headers
@@ -203,9 +200,7 @@ func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *
 	if auth != nil {
 		attrs = auth.Attributes
 	}
-	if devicePolicy, ok := helps.CodexDevicePolicyFromContext(ctx); ok {
-		devicePolicy.ApplyHeadersFromSource(headers, ginHeaders)
-	}
+	device.ApplyHeadersFromSource(headers, ginHeaders)
 	req := (&http.Request{Header: headers}).WithContext(ctx)
 	util.ApplyCustomHeadersFromAttrs(req, attrs, ginHeaders)
 	applyCodexCloakingHeaders(headers, cfg, auth)

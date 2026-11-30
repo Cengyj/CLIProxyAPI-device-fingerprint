@@ -1,0 +1,78 @@
+{
+  "docs/codex-device-audit/service/commercial_idle_test.go": {
+    "baseline": null,
+    "candidate": "734bb0e489c6871b4dcdfc706fd6f086cdef8f36c6c12edc6c62740532e65a50"
+  },
+  "docs/codex-device-audit/service/commercial_test.go": {
+    "baseline": null,
+    "candidate": "f1da1dbaaacc6861f0b040e124dcc2479eb87708e23cb86ee9b75e0b6ec64f9f"
+  },
+  "internal/auth/codex/token.go": {
+    "baseline": "3980d727deee48af2d09b4bf38939408b7478e286fff065b1c45001c0a086858",
+    "candidate": "74b05a084a001c19e0fcccb37f2a814594567f56e1b7ea7475cb5389c27af308"
+  },
+  "internal/auth/credential_time.go": {
+    "baseline": null,
+    "candidate": "14a052f883e7f60f7e57c573eef1330d74de8adf57ab8e0fede3bf8c53a74e50"
+  },
+  "internal/runtime/executor/codex_device_fingerprint_constructor_bench_test.go": {
+    "baseline": null,
+    "candidate": "6543b8b443fc3b8ab72c30d35391c2c232cdd3e6297b9d54fd34a7f4a7c37d85"
+  },
+  "internal/runtime/executor/codex_device_fingerprint_legacy_save_test.go": {
+    "baseline": null,
+    "candidate": "6e7800e86289a9f7c664913abc7dd9944f7e466c2f2184a0a190c2ac04b1a935"
+  },
+  "internal/runtime/executor/codex_device_fingerprint_pending_test.go": {
+    "baseline": null,
+    "candidate": "dc0303b0697433b9596fa3c52cef16230f2e1b1b39bc45ca9a49f0a4d6cf93fb"
+  },
+  "internal/runtime/executor/codex_websockets_connection.go": {
+    "baseline": "71ff02ff890dbe21bed0035adb2b0171dd8dc719a7dacf68019822ddefe39229",
+    "candidate": "cb0e721e8a486f12b91f48665a869bf59a995896172731da79e5851d04f0c621"
+  },
+  "internal/runtime/executor/codex_websockets_connection_test.go": {
+    "baseline": "0433256aeee69b0e356817b0fe0b8c261d674a1255ef938a0beee15d0b988027",
+    "candidate": "d183e884f9b0d8b8eb663e03ee5d24e74acfbed5388d4c24f2fe50369ab60203"
+  },
+  "internal/runtime/executor/codex_websockets_execute.go": {
+    "baseline": "cf8b93892306ccf9037ea111499c4c5bac13ff2ccf35bd501b3fe327f18d681f",
+    "candidate": "b305ce3f0f1a2efd94670287d951aec09dbb6321b1c443a5dd6c6513d3692995"
+  },
+  "internal/runtime/executor/codex_websockets_executor.go": {
+    "baseline": "c0e2a5b619ca0a3fd386eaa1efb821f582d0e94cfd1d73a7e19f142b5eaf782f",
+    "candidate": "ce85b3b12c850b0210b0fb1fc3063feb0788b73a5c99ced7b8f2fbe1eedf94a1"
+  },
+  "internal/runtime/executor/codex_websockets_session.go": {
+    "baseline": "8ca10af3142da0531c3f02cabd8eeb9e23f8d6c4f4b790fc5b9e2344c597890d",
+    "candidate": "35771fc33c57458ff8ad8a2e6a4ae10bb8efbf032bb4ace3823fc8835bdbb719"
+  },
+  "internal/runtime/executor/codex_websockets_stream.go": {
+    "baseline": "73d075e12daca50f48a3c130100cb0f31386307a8b40d53d4970af11206edbe8",
+    "candidate": "102e13da385c0d96692ae76f807f09e1370c1c13d23d225902bedbb476a1ee0f"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint.go": {
+    "baseline": "dface9e9d8a8a671cd00b7da025c467b6026e33ec7b96e53afccc36fb325da6d",
+    "candidate": "e8561a50b0939083d4771c38927b50d3c7f489d72c09ae1b33da6288a6bda587"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint_bench_test.go": {
+    "baseline": "384f614529128d7b4a763867c814020086bc660247a495091b2dc77e85ffd384",
+    "candidate": "a65c5fe13b652cec6a0f65bc398b950ba8b87cbf9281656ac6c2e999056ab789"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint_connection.go": {
+    "baseline": "9ade3ba8744450891362c2ced46d0f76241c9f136c946c9a2f313d2046e7d1ef",
+    "candidate": "5d03f6a22bd2e48940527a698e5cd0cc61d6160cb50d1f77ba3f8b87206b3c0b"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint_handshake_bench_test.go": {
+    "baseline": null,
+    "candidate": "4d38b238afb1ebe2c447133d77d7aa296e3ca98cf513c9ad88920d67cf8c557c"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint_review_test.go": {
+    "baseline": "bf1c66c74645471d9b4ff180eb2a6bd0f90461ad0949e58909c917be75facb66",
+    "candidate": "60198ff7a289137fde5921cf448d412082878e88fdefa61df4cd496c015fd6b3"
+  },
+  "sdk/cliproxy/auth/types.go": {
+    "baseline": "c7d80f5427a15917a0a9586c7aa2074b0fa9ab8991689ff071824f1f1853a083",
+    "candidate": "ab73879f2480314e671f395f9e6399d9b5365b54c3290f46dca7748052f7c29e"
+  }
+}

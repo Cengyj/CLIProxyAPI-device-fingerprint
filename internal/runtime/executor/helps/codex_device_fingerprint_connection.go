@@ -9,7 +9,6 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -22,50 +21,79 @@ func (p CodexDevicePolicy) IdentityForHandshake(doc *ojson.Doc, headers http.Hea
 	if !p.Enabled || headers == nil {
 		return identity
 	}
-	var keys []string
+	// net/http writes case variants in key order and preserves each value
+	// slice's order. Group the two independent fields in a fixed order.
+	var authKeyBuf, accountKeyBuf [2]string
+	authKeys, accountKeys := authKeyBuf[:0], accountKeyBuf[:0]
 	for key := range headers {
-		if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "ChatGPT-Account-ID") {
-			keys = append(keys, key)
+		switch {
+		case strings.EqualFold(key, "Authorization"):
+			authKeys = append(authKeys, key)
+		case strings.EqualFold(key, "ChatGPT-Account-ID"):
+			accountKeys = append(accountKeys, key)
 		}
 	}
-	slices.Sort(keys)
-	type authHeaderValue struct {
-		Name  string
-		Value [32]byte
-	}
-	var values []authHeaderValue
-	for _, key := range keys {
+	slices.Sort(authKeys)
+	slices.Sort(accountKeys)
+	selectedBearer = strings.TrimSpace(selectedBearer)
+	h := sha256.New()
+	// A one-byte domain and a fixed-width digest preserve value boundaries
+	// without serializing every digest byte as a JSON number.
+	for _, key := range authKeys {
 		for _, value := range headers[key] {
-			value = strings.TrimSpace(value)
-			kind := strings.ToLower(key)
-			var digest [32]byte
-			if strings.EqualFold(key, "Authorization") && len(value) >= len("Bearer ") && strings.EqualFold(value[:len("Bearer ")], "Bearer ") {
-				bearer := strings.TrimSpace(value[len("Bearer "):])
-				if subject, known := codexauth.ParseJWTSubject(bearer); known {
-					encoded, _ := json.Marshal(subject)
-					digest = sha256.Sum256(encoded)
-					kind += ":subject"
-				} else if bearer == strings.TrimSpace(selectedBearer) {
-					digest = p.credentialSubject
-					kind += ":selected"
-				} else {
-					digest = sha256.Sum256([]byte(value))
-				}
-			} else {
-				digest = sha256.Sum256([]byte(value))
-			}
-			values = append(values, authHeaderValue{Name: kind, Value: digest})
+			kind, digest := p.handshakeAuthorization(value, selectedBearer)
+			h.Write([]byte{kind})
+			h.Write(digest[:])
 		}
 	}
-	// Header-name casing cannot change authentication. Preserve the actual
-	// value order within one header, but normalize order across header names.
-	slices.SortStableFunc(values, func(a, b authHeaderValue) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	encoded, _ := json.Marshal(values)
-	identity.handshakeAuth = sha256.Sum256(encoded)
+	for _, key := range accountKeys {
+		for _, value := range headers[key] {
+			digest := sha256.Sum256([]byte(strings.TrimSpace(value)))
+			h.Write([]byte{handshakeAccount})
+			h.Write(digest[:])
+		}
+	}
+	h.Sum(identity.handshakeAuth[:0])
 	identity.hasHandshakeAuth = true
 	return identity
+}
+
+const (
+	handshakeAuthorizationRaw byte = iota + 1
+	handshakeSelectedBearer
+	handshakeJWTSubject
+	handshakeAccount
+)
+
+func (p CodexDevicePolicy) handshakeAuthorization(value, selectedBearer string) (byte, [sha256.Size]byte) {
+	const prefix = "Bearer "
+	value = strings.TrimSpace(value)
+	if len(value) >= len(prefix) && strings.EqualFold(value[:len(prefix)], prefix) {
+		bearer := strings.TrimSpace(value[len(prefix):])
+		if strings.Contains(bearer, ".") {
+			if subject, known := codexauth.ParseJWTSubject(bearer); known {
+				encoded, _ := json.Marshal(subject)
+				return handshakeJWTSubject, sha256.Sum256(encoded)
+			}
+		}
+		if bearer == selectedBearer {
+			return handshakeSelectedBearer, p.credentialSubject
+		}
+	}
+	return handshakeAuthorizationRaw, sha256.Sum256([]byte(value))
+}
+
+// HandshakeHeaders keeps only the identity actually transmitted by a successful
+// upgrade. The candidate already hashed final authentication; do not parse its
+// bearer a second time. The first business frame binds its own body at write.
+func (p CodexDevicePolicy) HandshakeHeaders(headers http.Header, candidate CodexDeviceIdentity) CodexDeviceIdentity {
+	if candidate.values[0] == "" && candidate.values[1] == "" {
+		return candidate
+	}
+	wire := p.Identity(nil, headers)
+	wire.hasHandshakeAuth = candidate.hasHandshakeAuth
+	wire.handshakeAuth = candidate.handshakeAuth
+	return wire
 }
 
 // CompatibleHandshake checks a candidate handshake against the headers actually
@@ -73,9 +101,23 @@ func (p CodexDevicePolicy) IdentityForHandshake(doc *ojson.Doc, headers http.Hea
 // it cannot be learned from a business frame that never transmits those headers.
 // Missing candidate fields impose no new identity requirement.
 func (i CodexDeviceIdentity) CompatibleHandshake(other CodexDeviceIdentity) bool {
-	if !i.Compatible(other) {
+	return i.Compatible(other) && i.hasRequestedHandshakeFields(other)
+}
+
+// AcceptsFirstFrame checks the captured 101 before any business frame starts.
+// Final user rules may deliberately give the first body and handshake different
+// IDs. A header requested by the candidate still had to be sent on the wire.
+func (i CodexDeviceIdentity) AcceptsFirstFrame(other CodexDeviceIdentity) bool {
+	if i.Enabled != other.Enabled || i.SIWC != other.SIWC || i.credentialSubject != other.credentialSubject {
 		return false
 	}
+	if i.hasHandshakeAuth && other.hasHandshakeAuth && i.handshakeAuth != other.handshakeAuth {
+		return false
+	}
+	return i.hasRequestedHandshakeFields(other)
+}
+
+func (i CodexDeviceIdentity) hasRequestedHandshakeFields(other CodexDeviceIdentity) bool {
 	for field := 2; field < len(i.values); field++ {
 		if other.values[field] != "" && i.values[field] != other.values[field] {
 			return false
@@ -92,7 +134,8 @@ func (p CodexDevicePolicy) ApplyHeadersFromSource(target, source http.Header) {
 	if !p.Enabled || target == nil {
 		return
 	}
-	var keys []string
+	var keyBuffer [2]string
+	keys := keyBuffer[:0]
 	for key := range source {
 		if strings.EqualFold(key, "X-Codex-Turn-Metadata") {
 			keys = append(keys, key)
@@ -103,8 +146,13 @@ func (p CodexDevicePolicy) ApplyHeadersFromSource(target, source http.Header) {
 		// across retries that rebuild headers from the same caller snapshot.
 		slices.Sort(keys)
 		var values []string
-		for _, key := range keys {
-			values = append(values, source[key]...)
+		if len(keys) == 1 && p.ID != "" {
+			// ApplyHeaders below reads this slice and always replaces or drops it.
+			values = source[keys[0]]
+		} else {
+			for _, key := range keys {
+				values = append(values, source[key]...)
+			}
 		}
 		for key := range target {
 			if strings.EqualFold(key, "X-Codex-Turn-Metadata") {
@@ -119,22 +167,13 @@ func (p CodexDevicePolicy) ApplyHeadersFromSource(target, source http.Header) {
 // CompatibleFrozenAuth checks identity only. Global/per-auth mode and injection
 // updates cannot change an active duplex, but a different credential subject or
 // explicit installation ID cannot be sent on its already authenticated socket.
-// Auth is a dispatcher-owned immutable snapshot; a temporary copy prevents this
-// check from mutating its metadata or attributes.
 func (r *CodexDeviceResolver) CompatibleFrozenAuth(policy CodexDevicePolicy, auth *cliproxyauth.Auth, useSIWC bool, targetURL string) bool {
 	if !policy.Enabled {
 		return true
 	}
-	if auth == nil || useSIWC != policy.SIWC {
+	if !codexDeviceOAuth(auth) || useSIWC != policy.SIWC {
 		return false
 	}
-	copyAuth := *auth
-	copyAuth.Attributes = make(map[string]string, len(auth.Attributes)+1)
-	for key, value := range auth.Attributes {
-		copyAuth.Attributes[key] = value
-	}
-	copyAuth.Attributes["codex_device_fingerprint"] = "device"
-	cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &policy.InjectMissing}}
-	current := r.Resolve(cfg, &copyAuth, useSIWC, targetURL)
-	return current.Enabled && current.ID == policy.ID && current.SIWC == policy.SIWC && current.credentialSubject == policy.credentialSubject
+	current := r.resolveEnabled(auth, useSIWC, targetURL, policy.InjectMissing)
+	return current.Enabled && current.ID == policy.ID && current.credentialSubject == policy.credentialSubject
 }

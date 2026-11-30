@@ -1,0 +1,198 @@
+{
+  "before": {
+    "internal/runtime/executor": {
+      "top": {
+        "fail": 1
+      },
+      "children": {
+        "pass": 12,
+        "fail": 10
+      },
+      "failed": [
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/camel-refresh-time",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/snake-refreshed-at",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/camel-refreshed-at",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/numeric-refresh-time",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/legacy-date-refresh-alias",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/invalid-first-valid-later-alias",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/clear-canonical-plan",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/clear-claim-plan",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/clear-account-with-reissued-prior-token",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch/clear-account-only-prior-token",
+        "TestCodexDeviceFingerprintLegacySaveAndModeSwitch"
+      ],
+      "skipped": [],
+      "package_status": "fail"
+    }
+  },
+  "after": {
+    "internal/runtime/executor": {
+      "top": {
+        "pass": 1
+      },
+      "children": {
+        "pass": 22
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    }
+  },
+  "packages": {
+    "internal/auth": {
+      "top": {
+        "pass": 9
+      },
+      "children": {},
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    },
+    "internal/auth/codex": {
+      "top": {
+        "pass": 56
+      },
+      "children": {
+        "pass": 75
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    },
+    "sdk/auth": {
+      "top": {
+        "pass": 71
+      },
+      "children": {
+        "pass": 102
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    },
+    "sdk/cliproxy/auth": {
+      "top": {
+        "pass": 1423
+      },
+      "children": {
+        "pass": 1908
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    }
+  },
+  "race": {
+    "internal/auth/codex": {
+      "top": {
+        "pass": 1
+      },
+      "children": {},
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    },
+    "sdk/auth": {
+      "top": {
+        "pass": 7
+      },
+      "children": {
+        "pass": 35
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    },
+    "sdk/cliproxy/auth": {
+      "top": {
+        "pass": 2
+      },
+      "children": {
+        "pass": 8
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    },
+    "internal/runtime/executor/helps": {
+      "top": {
+        "pass": 1
+      },
+      "children": {
+        "pass": 9
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    },
+    "internal/runtime/executor": {
+      "top": {
+        "pass": 2
+      },
+      "children": {
+        "pass": 31
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    },
+    "internal/store": {
+      "top": {
+        "pass": 2
+      },
+      "children": {
+        "pass": 4
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    }
+  },
+  "home_plan": {
+    "internal/runtime/executor/helps": {
+      "top": {
+        "pass": 2
+      },
+      "children": {
+        "pass": 53
+      },
+      "failed": [],
+      "skipped": [],
+      "package_status": "pass"
+    }
+  },
+  "vet": {
+    "packages": [
+      "./internal/auth",
+      "./internal/auth/codex",
+      "./sdk/auth",
+      "./sdk/cliproxy/auth",
+      "./internal/runtime/executor"
+    ],
+    "exit": 0,
+    "output": ""
+  },
+  "commands": {
+    "packages": "go test -mod=readonly -count=1 -json ./internal/auth ./internal/auth/codex ./sdk/auth ./sdk/cliproxy/auth",
+    "race": "go test -mod=readonly -race -count=1 -json ./internal/auth/codex ./sdk/auth ./sdk/cliproxy/auth ./internal/runtime/executor ./internal/runtime/executor/helps ./internal/store -run 'CodexDeviceFingerprintLegacySaveAndModeSwitch|CodexDeviceFingerprintAccessOnlyReplacementOwnsIdentity|CodexDeviceFingerprintHomeIdentityPersistence|CodexDeviceFingerprintOrdinarySaveKeepsCredentialIdentity|CodexOuterRefreshTimestamp|CodexExpirationPatch|FileTokenStoreCodex|GitTokenStoreCorruptionRecovery'",
+    "home_plan": "go test -mod=readonly -count=1 -json ./internal/runtime/executor/helps -run '^(TestCodexHomeSparsePlanOnly|TestCodexDeviceFingerprintHomeIdentityPersistence)$'"
+  },
+  "go_source_sha256": {
+    "internal/auth/codex/token.go": {
+      "before": "3980d727deee48af2d09b4bf38939408b7478e286fff065b1c45001c0a086858",
+      "after": "74b05a084a001c19e0fcccb37f2a814594567f56e1b7ea7475cb5389c27af308"
+    },
+    "internal/auth/credential_time.go": {
+      "before": null,
+      "after": "14a052f883e7f60f7e57c573eef1330d74de8adf57ab8e0fede3bf8c53a74e50"
+    },
+    "sdk/cliproxy/auth/types.go": {
+      "before": "c7d80f5427a15917a0a9586c7aa2074b0fa9ab8991689ff071824f1f1853a083",
+      "after": "ab73879f2480314e671f395f9e6399d9b5365b54c3290f46dca7748052f7c29e"
+    },
+    "internal/runtime/executor/codex_device_fingerprint_legacy_save_test.go": {
+      "before": null,
+      "after": "6e7800e86289a9f7c664913abc7dd9944f7e466c2f2184a0a190c2ac04b1a935"
+    }
+  }
+}

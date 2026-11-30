@@ -1,0 +1,55 @@
+# pair 1
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFinalAuth/Off-2         	   25000	        25.41 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedOpaque-2         	   25000	       724.2 ns/op	     696 B/op	      11 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/CustomOpaque-2           	   25000	       796.9 ns/op	     704 B/op	      10 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedJWT-2            	   25000	      1046 ns/op	    1048 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/MixedValues-2            	   25000	      2020 ns/op	    2552 B/op	      26 allocs/op
+PASS
+# pair 2
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFinalAuth/Off-2         	   25000	        25.59 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedOpaque-2         	   25000	       737.1 ns/op	     696 B/op	      11 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/CustomOpaque-2           	   25000	       815.2 ns/op	     704 B/op	      10 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedJWT-2            	   25000	       997.6 ns/op	    1048 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/MixedValues-2            	   25000	      2006 ns/op	    2552 B/op	      26 allocs/op
+PASS
+# pair 3
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFinalAuth/Off-2         	   25000	        25.70 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedOpaque-2         	   25000	       701.8 ns/op	     696 B/op	      11 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/CustomOpaque-2           	   25000	       767.5 ns/op	     704 B/op	      10 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedJWT-2            	   25000	       997.5 ns/op	    1049 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/MixedValues-2            	   25000	      1961 ns/op	    2552 B/op	      26 allocs/op
+PASS
+# pair 4
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFinalAuth/Off-2         	   25000	        27.26 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedOpaque-2         	   25000	       720.4 ns/op	     696 B/op	      11 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/CustomOpaque-2           	   25000	       758.6 ns/op	     704 B/op	      10 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedJWT-2            	   25000	      1004 ns/op	    1049 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/MixedValues-2            	   25000	      2030 ns/op	    2552 B/op	      26 allocs/op
+PASS
+# pair 5
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintFinalAuth/Off-2         	   25000	        25.84 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedOpaque-2         	   25000	       724.2 ns/op	     696 B/op	      11 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/CustomOpaque-2           	   25000	       794.7 ns/op	     704 B/op	      10 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/SelectedJWT-2            	   25000	      1036 ns/op	    1048 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintFinalAuth/MixedValues-2            	   25000	      2051 ns/op	    2552 B/op	      26 allocs/op
+PASS

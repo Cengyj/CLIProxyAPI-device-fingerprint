@@ -47,7 +47,10 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 	// of that physical socket, not a newly resolved policy masked by overrides.
 	if boundDevice, sameConn := sess.deviceForConn(conn); sameConn {
 		preparedCopy := *initial
+		// Follow-up requests keep this caller's live registration check, even
+		// when the physical policy and its owner came from an earlier call.
 		preparedCopy.device = boundDevice
+		preparedCopy.device.codexWebsocketRegistration = initial.device.codexWebsocketRegistration
 		initial = &preparedCopy
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
@@ -510,6 +513,10 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				metadataMu.Lock()
 				localCompactionDeliveredAny = false
 				metadataMu.Unlock()
+				if initial.device.policy.Enabled && !sess.registrationsCurrent(conn, initial.device.codexWebsocketRegistration) {
+					fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
+					return false
+				}
 				compactionResp, errCompact := e.CodexExecutor.executeCodexResponsesCompaction(writerFollowupCtx, auth, nextReq, nextOpts)
 				if errCompact != nil {
 					if streamCtx.Err() != nil {
@@ -602,32 +609,40 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			if errConn := prepared.sessionInstructions.OnConnection(conn); errConn != nil {
 				return rejectPreviousResponseNotFound(eventID)
 			}
-			if prepared.wsURL != initial.wsURL || (initial.device.policy.Enabled && prepared.useSIWC != initial.useSIWC) || !initial.device.identity.CompatibleHandshake(prepared.device.identity) || !sess.bindDevice(conn, prepared.device) {
+			if prepared.wsURL != initial.wsURL || (initial.device.policy.Enabled && prepared.useSIWC != initial.useSIWC) || !initial.device.compatibleHandshake(prepared.device) {
 				fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
 				return false
 			}
 			payload = frameCodexWebsocketRequestBody(prepared.clientBody)
-			metadataMu.Lock()
-			if len(pending) >= 16 {
-				metadataMu.Unlock()
-				fail(fmt.Errorf("too many outstanding response.create requests"))
-				return false
-			}
-			prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
-			pending = append(pending, prepared)
-			consumedPayload = nil // pending owns it now, including a possibly partial write
-			metadataMu.Unlock()
-			if prepared.optimizeMultiAgentV2 || prepared.multiAgentV2Conflict {
-				sess.setMultiAgentV2Optimized(conn, prepared.optimizeMultiAgentV2 && !prepared.multiAgentV2Conflict)
-			}
-			if !cliproxyexecutor.WebsocketAuthEnabled(streamCtx, auth.ID) {
+			if !prepared.device.policy.Enabled && !cliproxyexecutor.WebsocketAuthEnabled(streamCtx, auth.ID) {
 				fail(fmt.Errorf("websocket credential is no longer enabled"))
 				return false
 			}
 			helps.RecordAPIWebsocketRequest(streamCtx, e.cfg, helps.UpstreamRequestLog{
 				URL: initial.wsURL, Method: "WEBSOCKET", Body: prepared.sessionInstructions.LogBody(payload), Provider: e.Identifier(), AuthID: auth.ID,
 			})
-			if errWrite := writeCodexWebsocketMessage(sess, conn, payload); errWrite != nil {
+			metadataMu.Lock()
+			atLimit := len(pending) >= 16
+			metadataMu.Unlock()
+			if atLimit {
+				fail(fmt.Errorf("too many outstanding response.create requests"))
+				return false
+			}
+			_, errWrite := writeCodexWebsocketDeviceFrame(streamCtx, sess, conn, payload, prepared.device, func() error {
+				if !sess.bindDevice(conn, prepared.device) {
+					return cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+				}
+				metadataMu.Lock()
+				prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
+				pending = append(pending, prepared)
+				consumedPayload = nil // a partial write may already have reached upstream
+				metadataMu.Unlock()
+				if prepared.optimizeMultiAgentV2 || prepared.multiAgentV2Conflict {
+					sess.setMultiAgentV2Optimized(conn, prepared.optimizeMultiAgentV2 && !prepared.multiAgentV2Conflict)
+				}
+				return nil
+			})
+			if errWrite != nil {
 				fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
 				return false
 			}
@@ -753,7 +768,8 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					// The event discriminator is transport framing; device fields
 					// have already passed through the final business payload rules.
 					_ = steerDoc.Set("type", "response.steer")
-					steerDevice := codexWebsocketDeviceSnapshot{policy: initial.device.policy, identity: initial.device.policy.Identity(steerDoc, nil)}
+					steerDevice := initial.device
+					steerDevice.identity = initial.device.policy.Identity(steerDoc, nil)
 					parent := strings.Clone(steerDoc.Get("previous_response_id").String())
 					steerEventID := strings.Clone(steerDoc.Get("event_id").String())
 					payload = steerDoc.Bytes()
@@ -784,28 +800,27 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						}
 						continue
 					}
-					if !sess.bindDevice(conn, steerDevice) {
-						fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
-						return
-					}
-					metadataMu.Lock()
-					unacknowledgedSteers = append(unacknowledgedSteers, codexSteerSubmission{parent: parent, eventID: steerEventID})
-					consumedPayload = nil
-					if settings != nil {
-						steeringSettings[parent] = settings
-					}
-					metadataMu.Unlock()
-					// Control frames bypass response.create translations and built-in defaults.
-					// Except for SIWC configuration_update stripping, unknown fields and unsupported
-					// input are left to upstream validation.
-					if !cliproxyexecutor.WebsocketAuthEnabled(streamCtx, auth.ID) {
+					if !steerDevice.policy.Enabled && !cliproxyexecutor.WebsocketAuthEnabled(streamCtx, auth.ID) {
 						fail(fmt.Errorf("websocket credential is no longer enabled"))
 						return
 					}
 					helps.RecordAPIWebsocketRequest(streamCtx, e.cfg, helps.UpstreamRequestLog{
 						URL: initial.wsURL, Method: "WEBSOCKET", Body: payload, Provider: e.Identifier(), AuthID: auth.ID,
 					})
-					if errWrite := writeCodexWebsocketMessage(sess, conn, payload); errWrite != nil {
+					_, errWrite := writeCodexWebsocketDeviceFrame(streamCtx, sess, conn, payload, steerDevice, func() error {
+						if !sess.bindDevice(conn, steerDevice) {
+							return cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+						}
+						metadataMu.Lock()
+						unacknowledgedSteers = append(unacknowledgedSteers, codexSteerSubmission{parent: parent, eventID: steerEventID})
+						consumedPayload = nil
+						if settings != nil {
+							steeringSettings[parent] = settings
+						}
+						metadataMu.Unlock()
+						return nil
+					})
+					if errWrite != nil {
 						fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
 						return
 					}

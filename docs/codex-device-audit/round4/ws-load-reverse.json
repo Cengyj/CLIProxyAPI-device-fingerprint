@@ -1,0 +1,146 @@
+[
+  {
+    "mode": "off",
+    "B": {
+      "frames": 12288,
+      "median_frames_per_second": 13021.498919995345,
+      "median_latency_ms": [
+        0.5201454999999999,
+        1.0099165,
+        1.3555415
+      ],
+      "rss_kib": [
+        48092,
+        70556
+      ],
+      "goroutines": [
+        89
+      ],
+      "server_cpu_ticks": 135,
+      "throttled_usec": 59432
+    },
+    "C": {
+      "frames": 12288,
+      "median_frames_per_second": 12981.83515537723,
+      "median_latency_ms": [
+        0.5154585,
+        1.0018125,
+        1.3049585000000001
+      ],
+      "rss_kib": [
+        49112,
+        70776
+      ],
+      "goroutines": [
+        89
+      ],
+      "server_cpu_ticks": 136,
+      "throttled_usec": 65724
+    },
+    "paired_rps_pct": [
+      11.827904231929566,
+      0.009876960536070456,
+      -9.597113483736685,
+      5.510688072493863,
+      -8.917776152134739,
+      -0.6058462373740192
+    ],
+    "median_paired_rps_pct": -0.2979846384189744
+  },
+  {
+    "mode": "device",
+    "B": {
+      "frames": 12288,
+      "median_frames_per_second": 12301.379419258663,
+      "median_latency_ms": [
+        0.5478125,
+        1.0576875000000001,
+        1.3474995
+      ],
+      "rss_kib": [
+        47732,
+        70752
+      ],
+      "goroutines": [
+        89
+      ],
+      "server_cpu_ticks": 147,
+      "throttled_usec": 87030
+    },
+    "C": {
+      "frames": 12288,
+      "median_frames_per_second": 12163.020666586013,
+      "median_latency_ms": [
+        0.551354,
+        1.0812505,
+        1.6318335
+      ],
+      "rss_kib": [
+        49640,
+        70484
+      ],
+      "goroutines": [
+        89
+      ],
+      "server_cpu_ticks": 148,
+      "throttled_usec": 83079
+    },
+    "paired_rps_pct": [
+      3.1622317317385518,
+      -0.30227695136958443,
+      -4.297299508155805,
+      12.694205522332247,
+      -10.606428067728025,
+      -3.4767647131590196
+    ],
+    "median_paired_rps_pct": -1.889520832264302
+  },
+  {
+    "mode": "inject",
+    "B": {
+      "frames": 12288,
+      "median_frames_per_second": 12197.279141246492,
+      "median_latency_ms": [
+        0.564271,
+        1.0959375,
+        1.4727085
+      ],
+      "rss_kib": [
+        46356,
+        71580
+      ],
+      "goroutines": [
+        89
+      ],
+      "server_cpu_ticks": 152,
+      "throttled_usec": 72305
+    },
+    "C": {
+      "frames": 12288,
+      "median_frames_per_second": 12299.685250234514,
+      "median_latency_ms": [
+        0.5459375,
+        1.0658124999999998,
+        2.060479
+      ],
+      "rss_kib": [
+        51648,
+        70704
+      ],
+      "goroutines": [
+        89
+      ],
+      "server_cpu_ticks": 149,
+      "throttled_usec": 61172
+    },
+    "paired_rps_pct": [
+      1.589219810712783,
+      2.0352278436361004,
+      43.53051394062908,
+      3.203906675943413,
+      -3.0262658231014927,
+      -7.748260074012303
+    ],
+    "median_paired_rps_pct": 1.8122238271744417
+  }
+]

@@ -243,6 +243,7 @@ func (s *Service) applyConfigRuntime(ctx context.Context, commit configCommit, s
 	s.registerAvailableExecutors(registrationCtx, executorRegistrationOptions{
 		includeBaseline:   cfg.Home.Enabled,
 		forceReplaceAuths: true,
+		updatedConfig:     cfg,
 		auths:             auths,
 	})
 	if errContext := ctx.Err(); errContext != nil {

@@ -215,6 +215,12 @@ type WebSocketResponseEvent struct {
 // WebSocketResponseObserver receives upstream WebSocket response events during execution.
 type WebSocketResponseObserver func(context.Context, WebSocketResponseEvent)
 
+// WebsocketRegistrationChecker verifies the local registration that owns a
+// device socket. A newer registration may be enabled under the same auth ID.
+type WebsocketRegistrationChecker interface {
+	WebsocketRegistrationCurrent(authID string, epoch uint64) bool
+}
+
 // Options controls execution behavior for both streaming and non-streaming calls.
 type Options struct {
 	// Stream toggles streaming mode.
@@ -242,6 +248,8 @@ type Options struct {
 	WebSocketResponseObserver WebSocketResponseObserver
 	// ExecutionLifecycle owns Home-dispatched execution resources. Executors must not add it to request metadata.
 	ExecutionLifecycle ExecutionLifecycle
+	// WebsocketRegistration checks the local owner of a device-enabled upstream socket.
+	WebsocketRegistration WebsocketRegistrationChecker
 	// ProxyURL overrides the credential and global proxy for this execution only.
 	// Credential refresh and token exchange must ignore it.
 	ProxyURL string

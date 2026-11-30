@@ -4,18 +4,22 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/google/uuid"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -60,6 +64,9 @@ type codexDeviceCacheEntry struct {
 	generation        uint64
 }
 
+// One bit for each possible 16-bit eviction hash. Allocated on first eviction.
+type codexDeviceEvictions [1024]uint64
+
 // CodexDeviceResolver retains at most 512 recent auth identities in one executor.
 // It owns no goroutine, stores no tokens, and is discarded with the executor.
 // Eviction or a restart can lose missing-field recovery; explicit IDs avoid it.
@@ -71,7 +78,7 @@ type CodexDeviceResolver struct {
 	// An evicted ordering fence must not be reconstructed by a late snapshot.
 	// This fixed-size history has no false negatives; collisions only disable
 	// cross-version recovery, which follows the documented cold-start fallback.
-	evicted [1024]uint64
+	evicted *codexDeviceEvictions
 }
 
 const (
@@ -96,11 +103,14 @@ func (r *CodexDeviceResolver) warn(kind uint32, reason string) {
 	}
 }
 
-// Resolve reads credentials only once. The executor supplies the actual SIWC
-// route decision and final upstream URL, not the downstream entrypoint.
+func codexDeviceOAuth(auth *cliproxyauth.Auth) bool {
+	return auth != nil && (auth.Provider == "" || strings.EqualFold(strings.TrimSpace(auth.Provider), "codex")) &&
+		auth.AuthKind() != cliproxyauth.AuthKindAPIKey && strings.TrimSpace(auth.Attributes["api_key"]) == ""
+}
+
+// Resolve uses the selected credential and route to build the policy for a new attempt.
 func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Auth, useSIWC bool, targetURL string) CodexDevicePolicy {
-	if auth == nil || (auth.Provider != "" && !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex")) ||
-		auth.AuthKind() == cliproxyauth.AuthKindAPIKey || strings.TrimSpace(auth.Attributes["api_key"]) != "" {
+	if !codexDeviceOAuth(auth) {
 		return CodexDevicePolicy{}
 	}
 	mode := codexDeviceAuthString(auth, "codex_device_fingerprint")
@@ -115,36 +125,54 @@ func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Aut
 		r.warn(codexDeviceWarnMode, "unknown-mode")
 		return CodexDevicePolicy{}
 	}
+	inject := cfg != nil && cfg.Codex.DeviceFingerprintInjectMissing != nil && *cfg.Codex.DeviceFingerprintInjectMissing
+	return r.resolveEnabled(auth, useSIWC, targetURL, inject)
+}
+
+// A live duplex keeps its handshake policy, but must still resolve the current
+// credential's identity and check its route before sending on that connection.
+func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bool, targetURL string, inject bool) CodexDevicePolicy {
 	if !codexDeviceResponsesURL(targetURL) {
 		return CodexDevicePolicy{}
 	}
-	identity := r.accountIdentity(auth)
 	_, accountPresent := auth.Metadata["account_id"]
 	_, tokenPresent := auth.Metadata["id_token"]
+	idToken := codexDeviceMetadataString(auth, "id_token")
+	if !tokenPresent {
+		idToken = strings.TrimSpace(auth.Attributes["id_token"])
+	}
 	_, memberPresent := auth.Metadata["chatgpt_user_id"]
 	memberCleared := memberPresent && codexDeviceMetadataString(auth, "chatgpt_user_id") == ""
+	identity := r.accountIdentity(auth, idToken, memberCleared)
+	bearer := codexDeviceMetadataString(auth, "access_token")
+	var siwc map[string]any
+	if useSIWC {
+		siwc, _ = auth.Metadata["siwc"].(map[string]any)
+	}
+	siwcBearer := codexauth.SIWCAccessToken(siwc)
+	if siwcBearer != "" {
+		// The outer bearer still guards cached member hints. Only the
+		// selected nested tokens contribute to the socket subject.
+		idToken = ""
+	}
+	subjects, hasSubject := codexSocketTokenSubjects(bearer, idToken)
 	// Registration and version tracking use the exact record ID. Trimming here
 	// would let distinct records borrow each other's cached member hints.
 	key := codexDeviceCacheKey{id: auth.ID, registrationEpoch: auth.RegistrationEpoch}
-	identity = r.remember(key, auth.CredentialVersion, auth.Generation, identity, accountPresent && tokenPresent && identity.account == "", memberCleared)
-	policy := CodexDevicePolicy{Enabled: true, SIWC: useSIWC, credentialSubject: identity.subject(auth)}
-	if !useSIWC && cfg != nil && cfg.Codex.DeviceFingerprintInjectMissing != nil {
-		policy.InjectMissing = *cfg.Codex.DeviceFingerprintInjectMissing
+	identity = r.remember(key, auth.CredentialVersion, auth.Generation, identity, subjects[0], accountPresent && tokenPresent && identity.account == "", memberCleared)
+	policy := CodexDevicePolicy{Enabled: true, SIWC: useSIWC, InjectMissing: inject && !useSIWC}
+	if siwcBearer != "" {
+		siwcIDToken, _ := siwc["id_token"].(string)
+		policy.credentialSubject = codexSIWCSocketSubject(siwcBearer, siwcIDToken)
+	} else {
+		policy.credentialSubject = identity.subject(bearer, subjects, hasSubject)
 	}
-	if useSIWC {
-		if siwc, ok := auth.Metadata["siwc"].(map[string]any); ok {
-			if bearer := codexauth.SIWCAccessToken(siwc); bearer != "" {
-				idToken, _ := siwc["id_token"].(string)
-				policy.credentialSubject = codexSIWCSocketSubject(bearer, idToken)
-			}
-			if raw, okID := siwc["device_id"].(string); okID && strings.TrimSpace(raw) != "" {
-				if id, valid := codexDeviceValidUUID(raw); valid {
-					policy.ID = id
-					return policy
-				}
-				r.warn(codexDeviceWarnSIWC, "invalid-siwc-device")
-			}
+	if raw, _ := siwc["device_id"].(string); strings.TrimSpace(raw) != "" {
+		if id, valid := codexDeviceValidUUID(raw); valid {
+			policy.ID = id
+			return policy
 		}
+		r.warn(codexDeviceWarnSIWC, "invalid-siwc-device")
 	}
 	for _, raw := range []string{auth.Attributes["codex_installation_id"], codexDeviceMetadataString(auth, "codex_installation_id")} {
 		if strings.TrimSpace(raw) == "" {
@@ -163,7 +191,7 @@ func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Aut
 			"free_workspace", "enterprise_cbp_usage_based", "enterprise_cbp_automation",
 			"education":
 			// Multi-seat workspace plans use account+member so each member gets its own
-			// stable installation ID. This matches the sub2api device-mode contract.
+			// stable installation ID across records with the same complete identity.
 			if identity.user != "" {
 				policy.ID = codexDeviceUUID("account-user\x00" + identity.account + "\x00" + identity.user)
 				return policy
@@ -187,20 +215,20 @@ func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Aut
 // ID token must not change that identity by being omitted on a normal renewal.
 func codexSIWCSocketSubject(bearer, idToken string) [32]byte {
 	subjects, hasSubject := codexSocketTokenSubjects(bearer, idToken)
-	// The tuple has only string fields. Its encoding preserves claim boundaries.
-	identity, _ := json.Marshal(subjects)
 	// With no identifiable member, only the same bearer can reuse the socket.
 	// Still include any known workspace so two workspace selections stay apart.
-	if !hasSubject {
-		bearerDigest := sha256.Sum256([]byte(bearer))
-		identity = append(identity, bearerDigest[:]...)
-	}
-	return sha256.Sum256(identity)
+	return codexSocketSubjectDigest(subjects, bearer, !hasSubject)
 }
 
 func codexSocketTokenSubjects(bearer, idToken string) ([2]codexauth.JWTSubject, bool) {
-	access, hasAccessSubject := codexauth.ParseJWTSubject(bearer)
-	id, hasIDSubject := codexauth.ParseJWTSubject(strings.TrimSpace(idToken))
+	var access, id codexauth.JWTSubject
+	var hasAccessSubject, hasIDSubject bool
+	if strings.Contains(bearer, ".") {
+		access, hasAccessSubject = codexauth.ParseJWTSubject(bearer)
+	}
+	if strings.Contains(idToken, ".") {
+		id, hasIDSubject = codexauth.ParseJWTSubject(strings.TrimSpace(idToken))
+	}
 	complete := access.Issuer != "" && access.Subject != "" && access.Account != "" && access.User != ""
 	consistent := (id.Issuer == "" || id.Issuer == access.Issuer) &&
 		(id.Subject == "" || id.Subject == access.Subject) &&
@@ -214,7 +242,7 @@ func codexSocketTokenSubjects(bearer, idToken string) ([2]codexauth.JWTSubject, 
 }
 
 // accountIdentity reads only explicit metadata and token claims, never parser defaults.
-func (r *CodexDeviceResolver) accountIdentity(auth *cliproxyauth.Auth) codexDeviceAccount {
+func (r *CodexDeviceResolver) accountIdentity(auth *cliproxyauth.Auth, idToken string, memberCleared bool) codexDeviceAccount {
 	// Match the executor's selected OAuth account header when metadata has it.
 	// Explicit device overrides and mode use the separate Attributes-first rule.
 	account := codexDeviceMetadataString(auth, "account_id")
@@ -228,19 +256,13 @@ func (r *CodexDeviceResolver) accountIdentity(auth *cliproxyauth.Auth) codexDevi
 		user = strings.TrimSpace(auth.Attributes["chatgpt_user_id"])
 	}
 	identity := codexDeviceAccount{account: account, user: user, plan: codexDevicePlanType(auth)}
-	_, memberPresent := auth.Metadata["chatgpt_user_id"]
-	memberCleared := memberPresent && codexDeviceMetadataString(auth, "chatgpt_user_id") == ""
 	if identity.plan == "" {
 		identity.plan = codexDeviceAuthString(auth, "chatgpt_plan_type")
 	}
-	// OAuth refresh writes the canonical token to Metadata. An old auxiliary
-	// attribute must not displace it, including an explicit canonical clear.
-	token := codexDeviceMetadataString(auth, "id_token")
-	if _, present := auth.Metadata["id_token"]; !present {
-		token = strings.TrimSpace(auth.Attributes["id_token"])
-	}
-	if token != "" {
-		claims, errParse := codexauth.ParseJWTToken(token)
+	// Full claims are a fallback for missing public installation inputs.
+	// The independently selected socket subject still reads its identity claims.
+	if idToken != "" && (identity.account == "" || identity.plan == "" || identity.user == "" && !memberCleared) {
+		claims, errParse := codexauth.ParseJWTToken(idToken)
 		if errParse != nil {
 			r.warn(codexDeviceWarnJWT, "unreadable-id-token")
 		} else if claims != nil {
@@ -265,13 +287,7 @@ func (r *CodexDeviceResolver) accountIdentity(auth *cliproxyauth.Auth) codexDevi
 
 // subject deliberately excludes the public installation ID: two administrators
 // may choose one UUID, but a physical authenticated socket still has one subject.
-func (i codexDeviceAccount) subject(auth *cliproxyauth.Auth) [32]byte {
-	bearer := codexDeviceMetadataString(auth, "access_token")
-	idToken := codexDeviceMetadataString(auth, "id_token")
-	if _, present := auth.Metadata["id_token"]; !present {
-		idToken = strings.TrimSpace(auth.Attributes["id_token"])
-	}
-	tokens, hasSubject := codexSocketTokenSubjects(bearer, idToken)
+func (i codexDeviceAccount) subject(bearer string, tokens [2]codexauth.JWTSubject, hasSubject bool) [32]byte {
 	member := i.user
 	if member == "" {
 		for _, token := range tokens {
@@ -292,20 +308,42 @@ func (i codexDeviceAccount) subject(auth *cliproxyauth.Auth) [32]byte {
 			tokens[index].User = ""
 		}
 	}
-	identity := struct {
-		Account string
-		User    string
-		Tokens  [2]codexauth.JWTSubject
-		Opaque  [32]byte
-	}{Account: i.account, User: member, Tokens: tokens}
 	// Legacy OAuth metadata can identify an account without parseable tokens.
 	// Keep its renewal contract, but an entirely unknown subject cannot borrow
 	// the record ID to keep a different bearer on an authenticated socket.
-	if i.account == "" && i.user == "" && !hasSubject {
-		identity.Opaque = sha256.Sum256([]byte(bearer))
+	return codexSocketSubjectDigest(tokens, bearer, i.account == "" && i.user == "" && !hasSubject, i.account, member)
+}
+
+// This private socket digest is never persisted. The field count separates
+// SIWC from the outer account/member tuple, including when both are empty.
+func codexSocketSubjectDigest(tokens [2]codexauth.JWTSubject, bearer string, bindBearer bool, outer ...string) [32]byte {
+	var scratch [256]byte
+	encoded := append(scratch[:0], byte(len(outer)))
+	for _, field := range outer {
+		encoded = appendCodexSubjectField(encoded, field)
 	}
-	encoded, _ := json.Marshal(identity)
+	for _, token := range tokens {
+		for _, field := range [...]string{token.Issuer, token.Subject, token.Account, token.User} {
+			encoded = appendCodexSubjectField(encoded, field)
+		}
+	}
+	if bindBearer {
+		digest := sha256.Sum256([]byte(bearer))
+		encoded = append(encoded, digest[:]...)
+	}
 	return sha256.Sum256(encoded)
+}
+
+func appendCodexSubjectField(dst []byte, field string) []byte {
+	// Direct SDK metadata may contain malformed UTF-8. Preserve the JSON
+	// encoder's equivalence with replacement runes in either Go JSON mode.
+	// The marker cannot occur in valid UTF-8 fields on the ordinary path.
+	if strings.ContainsRune(field, utf8.RuneError) {
+		quoted, _ := json.Marshal(field)
+		field = "\xff" + string(quoted)
+	}
+	dst = binary.AppendUvarint(dst, uint64(len(field)))
+	return append(dst, field...)
 }
 
 // codexDevicePlanType ignores only a documented default, preserving explicit free.
@@ -345,7 +383,7 @@ func codexDeviceMetadataString(auth *cliproxyauth.Auth, key string) string {
 	return strings.TrimSpace(value)
 }
 
-func (r *CodexDeviceResolver) remember(key codexDeviceCacheKey, version, generation uint64, identity codexDeviceAccount, clearedAccount, clearedMember bool) codexDeviceAccount {
+func (r *CodexDeviceResolver) remember(key codexDeviceCacheKey, version, generation uint64, identity codexDeviceAccount, bearer codexauth.JWTSubject, clearedAccount, clearedMember bool) codexDeviceAccount {
 	if r == nil || key.id == "" {
 		return identity
 	}
@@ -355,7 +393,7 @@ func (r *CodexDeviceResolver) remember(key codexDeviceCacheKey, version, generat
 		r.entries = make(map[codexDeviceCacheKey]*list.Element)
 	}
 	if element := r.entries[key]; element != nil {
-		entry := element.Value.(codexDeviceCacheEntry)
+		entry := element.Value.(*codexDeviceCacheEntry)
 		// Direct SDK/file snapshots have no runtime ordering. Versioned Manager
 		// snapshots must neither borrow newer hints nor displace their fence.
 		ordered := version != 0 || generation != 0
@@ -367,7 +405,12 @@ func (r *CodexDeviceResolver) remember(key codexDeviceCacheKey, version, generat
 			version, generation = entry.credentialVersion, entry.generation
 		}
 		different := version != entry.credentialVersion || generation != entry.generation
-		if clearedAccount || different && r.wasEvicted(key) {
+		cached := entry.identity
+		// The access token cannot supply the public ID, but positive evidence
+		// of an account or member switch disqualifies the old recovery hints.
+		bearerConflict := bearer.Account != "" && cached.account != "" && bearer.Account != cached.account ||
+			bearer.User != "" && cached.user != "" && bearer.User != cached.user
+		if clearedAccount || bearerConflict || different && r.wasEvicted(key) {
 			cachedIdentity := identity
 			if clearedAccount {
 				cachedIdentity = codexDeviceAccount{}
@@ -375,7 +418,6 @@ func (r *CodexDeviceResolver) remember(key codexDeviceCacheKey, version, generat
 			r.storeIdentityLocked(element, key, version, generation, cachedIdentity)
 			return identity
 		}
-		cached := entry.identity
 		if identity.account == "" || identity.account == cached.account {
 			// When the account is absent but a new member is present, we
 			// cannot safely attach that member to the cached workspace.
@@ -417,38 +459,46 @@ func (r *CodexDeviceResolver) storeIdentityLocked(element *list.Element, key cod
 		return
 	}
 	if element != nil {
-		entry := element.Value.(codexDeviceCacheEntry)
-		// Compare the merged state after clear/delete handling so an unchanged
-		// identity cannot hide an ordering update or retain cleared hints.
-		if entry.key == key && entry.identity == identity && entry.credentialVersion == version && entry.generation == generation {
-			r.recent.MoveToFront(element)
-			return
+		entry := element.Value.(*codexDeviceCacheEntry)
+		if entry.identity != identity {
+			entry.identity = identity.clone()
 		}
-	}
-	key.id = strings.Clone(key.id)
-	entry := codexDeviceCacheEntry{key: key, identity: identity.clone(), credentialVersion: version, generation: generation}
-	if element != nil {
-		element.Value = entry
+		entry.credentialVersion, entry.generation = version, generation
 		r.recent.MoveToFront(element)
 		return
 	}
+	key.id = strings.Clone(key.id)
+	var entry *codexDeviceCacheEntry
 	if len(r.entries) >= codexDeviceCacheLimit {
-		oldest := r.recent.Back()
-		oldKey := oldest.Value.(codexDeviceCacheEntry).key
-		bit := codexDeviceEvictionBit(oldKey)
+		element = r.recent.Back()
+		entry = element.Value.(*codexDeviceCacheEntry)
+		if r.evicted == nil {
+			r.evicted = new(codexDeviceEvictions)
+		}
+		bit := codexDeviceEvictionBit(entry.key)
 		r.evicted[bit/64] |= 1 << (bit % 64)
-		delete(r.entries, oldKey)
-		r.recent.Remove(oldest)
+		delete(r.entries, entry.key)
+		r.recent.MoveToFront(element)
+	} else {
+		entry = new(codexDeviceCacheEntry)
+		element = r.recent.PushFront(entry)
 	}
-	r.entries[key] = r.recent.PushFront(entry)
+	*entry = codexDeviceCacheEntry{key: key, identity: identity.clone(), credentialVersion: version, generation: generation}
+	r.entries[key] = element
 }
 
 func codexDeviceEvictionBit(key codexDeviceCacheKey) uint16 {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s", key.registrationEpoch, key.id)))
+	var scratch [64]byte
+	buf := strconv.AppendUint(scratch[:0], key.registrationEpoch, 10)
+	buf = append(buf, 0)
+	sum := sha256.Sum256(append(buf, key.id...))
 	return uint16(sum[0])<<8 | uint16(sum[1])
 }
 
 func (r *CodexDeviceResolver) wasEvicted(key codexDeviceCacheKey) bool {
+	if r.evicted == nil {
+		return false
+	}
 	bit := codexDeviceEvictionBit(key)
 	return r.evicted[bit/64]&(1<<(bit%64)) != 0
 }
@@ -515,16 +565,30 @@ func (p CodexDevicePolicy) ValidateInput(raw []byte) error {
 	if !p.Enabled {
 		return nil
 	}
-	return codexDeviceCheckRoot(ojson.ParseBytes(raw))
+	return codexDeviceCheckRoot(util.ParseGJSONBytesNoCopy(raw))
 }
 
 func codexDeviceCheckRoot(root ojson.Result) error {
 	if !root.IsObject() {
 		return nil
 	}
+	// Each spelling of this key needs an underscore, either literal or
+	// encoded as a Unicode escape ending in 005f/005F. Exclude an impossible
+	// duplicate without unquoting unrelated top-level strings.
+	const name = "client_metadata"
+	// Metadata often follows the full conversation. Two underscores near
+	// the end already require the structural walk; avoid scanning history
+	// just to reach the same decision.
+	const tailSize = 128
+	if len(root.Raw) <= tailSize || strings.Count(root.Raw[len(root.Raw)-tailSize:], "_") < 2 {
+		first := strings.IndexByte(root.Raw, '_')
+		if (first < 0 || strings.IndexByte(root.Raw[first+1:], '_') < 0) && !strings.Contains(root.Raw, "005") {
+			return nil
+		}
+	}
 	count := 0
 	root.ForEach(func(key, value ojson.Result) bool {
-		if key.String() == "client_metadata" {
+		if key.String() == name {
 			count++
 		}
 		return count < 2
@@ -546,43 +610,46 @@ func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]
 	// callers may omit it when applying to a fresh local Doc.
 	var root ojson.Result
 	if len(original) > 0 {
-		root = ojson.ParseBytes(original[0])
+		root = util.ParseGJSONBytesNoCopy(original[0])
 	} else {
 		root = doc.Get("@this")
 	}
-	if !root.IsObject() || !ojson.Valid(root.Raw) {
+	if !root.IsObject() {
+		return nil
+	}
+	metadata := doc.Get("client_metadata")
+	inject := p.InjectMissing && !p.SIWC && !control
+	if !inject && !metadata.IsObject() {
+		// A no-op still rejects an ambiguous valid original if an earlier
+		// mutation removed the metadata. Other malformed inputs pass through.
+		if errRoot := codexDeviceCheckRoot(root); errRoot != nil && ojson.Valid(root.Raw) {
+			return errRoot
+		}
+		return nil
+	}
+	if !ojson.Valid(root.Raw) {
 		return nil
 	}
 	if errRoot := codexDeviceCheckRoot(root); errRoot != nil {
 		return errRoot
 	}
-	metadata := doc.Get("client_metadata")
-	inject := p.InjectMissing && !p.SIWC && !control
 	if !metadata.Exists() {
-		if inject {
-			return doc.Set("client_metadata."+codexDeviceInstallation, p.ID)
-		}
-		return nil
+		return doc.Set("client_metadata."+codexDeviceInstallation, p.ID)
 	}
 	if !metadata.IsObject() {
-		// Non-object client_metadata (null, array, scalar) cannot carry installation ID.
-		// When inject=false: leave unchanged to preserve passthrough behavior.
-		// When inject=true: normalize to {} and inject installation ID (opt-in normalization).
-		if !inject {
-			return nil
-		}
-		normalized := ojson.NewDocString(`{}`)
-		if errSet := normalized.Set(codexDeviceInstallation, p.ID); errSet != nil {
+		normalized, errSet := ojson.Set("{}", codexDeviceInstallation, p.ID)
+		if errSet != nil {
 			return errSet
 		}
-		return doc.SetRaw("client_metadata", normalized.String())
+		return doc.SetRaw("client_metadata", normalized)
 	}
 	installationCount, turnCount := 0, 0
-	var turn ojson.Result
+	var installation, turn ojson.Result
 	metadata.ForEach(func(key, value ojson.Result) bool {
 		switch key.String() {
 		case codexDeviceInstallation:
 			installationCount++
+			installation = value
 		case codexDeviceTurnMetadata:
 			turnCount++
 			turn = value
@@ -594,8 +661,7 @@ func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]
 	local := ojson.NewDocString(metadata.Raw)
 	changed := false
 	if installationCount > 0 || inject {
-		current := local.Get(codexDeviceInstallation)
-		if installationCount != 1 || current.Type != ojson.String || current.Str != p.ID {
+		if installationCount != 1 || installation.Type != ojson.String || installation.Str != p.ID {
 			if installationCount > 1 {
 				if errDelete := codexDeviceDeleteAll(local, codexDeviceInstallation); errDelete != nil {
 					return errDelete
@@ -654,19 +720,11 @@ func codexDeviceRewriteTurn(raw, id string) (string, bool) {
 }
 
 func codexDeviceRewriteTurnWith(raw, id string, injectMissing bool) (string, bool) {
-	if !ojson.Valid(raw) {
-		if !injectMissing {
-			return "", false
-		}
-		// Rebuild as minimal metadata when injection is requested (body path).
-		return codexDeviceBuildMinimalTurnMetadata(id), true
-	}
 	root := ojson.Parse(raw)
-	if !root.IsObject() {
+	if !root.IsObject() || !ojson.Valid(raw) {
 		if !injectMissing {
 			return "", false
 		}
-		// Rebuild non-object as minimal metadata (body path).
 		return codexDeviceBuildMinimalTurnMetadata(id), true
 	}
 	return codexDeviceRewriteTurnObject(raw, root, id, injectMissing)
@@ -692,11 +750,13 @@ func codexDeviceRewriteTurnObject(raw string, root ojson.Result, id string, inje
 	} else if count == 1 && already {
 		return raw, true
 	}
+	if count <= 1 {
+		result, err := ojson.Set(raw, "installation_id", id)
+		return result, err == nil
+	}
 	doc := ojson.NewDocString(raw)
-	if count > 1 {
-		if errDelete := codexDeviceDeleteAll(doc, "installation_id"); errDelete != nil {
-			return "", false
-		}
+	if errDelete := codexDeviceDeleteAll(doc, "installation_id"); errDelete != nil {
+		return "", false
 	}
 	if errSet := doc.Set("installation_id", id); errSet != nil {
 		return "", false
@@ -707,9 +767,8 @@ func codexDeviceRewriteTurnObject(raw string, root ojson.Result, id string, inje
 // codexDeviceBuildMinimalTurnMetadata constructs a minimal turn_metadata object
 // containing only the installation_id field. Used when rebuilding malformed metadata.
 func codexDeviceBuildMinimalTurnMetadata(id string) string {
-	doc := ojson.NewDoc([]byte("{}"))
-	_ = doc.Set("installation_id", id)
-	return doc.String()
+	raw, _ := ojson.Set("{}", "installation_id", id)
+	return raw
 }
 
 // ApplyHeaders runs before administrator header overrides. It does not mutate
@@ -799,14 +858,25 @@ func (p CodexDevicePolicy) Identity(doc *ojson.Doc, headers http.Header) CodexDe
 					values[0] = append(values[0], codexDeviceIdentityValue(value))
 				case codexDeviceTurnMetadata:
 					if value.Type == ojson.String {
-						values[1] = append(values[1], codexDeviceTurnIdentityValues(value.Str)...)
+						values[1] = codexDeviceAppendTurnIdentityValues(values[1], value.Str)
 					}
 				}
 				return true
 			})
 		}
 	}
-	for key, list := range headers {
+	// net/http writes the original header names in sorted order and preserves
+	// each value slice's order. Case variants must follow that same wire order.
+	var headerKeyBuffer [2]string
+	headerKeys := headerKeyBuffer[:0]
+	for key := range headers {
+		if strings.EqualFold(key, "X-Codex-Installation-Id") || strings.EqualFold(key, "X-Codex-Turn-Metadata") {
+			headerKeys = append(headerKeys, key)
+		}
+	}
+	sort.Strings(headerKeys)
+	for _, key := range headerKeys {
+		list := headers[key]
 		if strings.EqualFold(key, "X-Codex-Installation-Id") {
 			for _, value := range list {
 				if id, valid := codexDeviceValidUUID(value); valid {
@@ -814,10 +884,9 @@ func (p CodexDevicePolicy) Identity(doc *ojson.Doc, headers http.Header) CodexDe
 				}
 				values[2] = append(values[2], "s:"+value)
 			}
-		}
-		if strings.EqualFold(key, "X-Codex-Turn-Metadata") {
+		} else {
 			for _, value := range list {
-				values[3] = append(values[3], codexDeviceTurnIdentityValues(value)...)
+				values[3] = codexDeviceAppendTurnIdentityValues(values[3], value)
 			}
 		}
 	}
@@ -825,21 +894,22 @@ func (p CodexDevicePolicy) Identity(doc *ojson.Doc, headers http.Header) CodexDe
 		if len(list) == 0 {
 			continue
 		}
-		sort.Strings(list)
-		unique := list[:0]
 		for _, value := range list {
-			if len(unique) == 0 || unique[len(unique)-1] != value {
-				unique = append(unique, value)
-			}
 			if identity.single == "" {
 				identity.single = value
 			} else if identity.single != value {
 				identity.conflicting = true
 			}
 		}
-		canonical := ojson.NewDocString(`{}`)
-		_ = canonical.Set("values", unique)
-		identity.values[i] = canonical.String()
+		// A single typed value already starts with "s:" or "j:". Arrays
+		// preserve the wire order of duplicate keys and the JSON encoder's
+		// equivalence for malformed UTF-8 and literal replacement runes.
+		if len(list) == 1 && !strings.ContainsRune(list[0], utf8.RuneError) {
+			identity.values[i] = list[0]
+		} else {
+			encoded, _ := json.Marshal(list)
+			identity.values[i] = string(encoded)
+		}
 	}
 	return identity
 }
@@ -854,15 +924,14 @@ func codexDeviceIdentityValue(value ojson.Result) string {
 	return "j:" + value.Raw
 }
 
-func codexDeviceTurnIdentityValues(raw string) []string {
+func codexDeviceAppendTurnIdentityValues(values []string, raw string) []string {
 	if !ojson.Valid(raw) {
-		return nil
+		return values
 	}
 	root := ojson.Parse(raw)
 	if !root.IsObject() {
-		return nil
+		return values
 	}
-	var values []string
 	root.ForEach(func(key, value ojson.Result) bool {
 		if key.String() == "installation_id" {
 			values = append(values, codexDeviceIdentityValue(value))
@@ -870,6 +939,19 @@ func codexDeviceTurnIdentityValues(raw string) []string {
 		return true
 	})
 	return values
+}
+
+func codexDeviceVisitFieldValues(field string, visit func(string) bool) {
+	if field == "" {
+		return
+	}
+	if field[0] != '[' {
+		visit(field)
+		return
+	}
+	ojson.Parse(field).ForEach(func(_, member ojson.Result) bool {
+		return visit(member.String())
+	})
 }
 
 func (i CodexDeviceIdentity) Compatible(other CodexDeviceIdentity) bool {
@@ -902,8 +984,8 @@ func (i CodexDeviceIdentity) Compatible(other CodexDeviceIdentity) bool {
 		}
 		known := make(map[string]bool)
 		for _, value := range i.values {
-			ojson.Get(value, "values").ForEach(func(_, member ojson.Result) bool {
-				known[member.String()] = true
+			codexDeviceVisitFieldValues(value, func(member string) bool {
+				known[member] = true
 				return true
 			})
 		}
@@ -912,8 +994,8 @@ func (i CodexDeviceIdentity) Compatible(other CodexDeviceIdentity) bool {
 				continue
 			}
 			compatible := true
-			ojson.Get(value, "values").ForEach(func(_, member ojson.Result) bool {
-				compatible = known[member.String()]
+			codexDeviceVisitFieldValues(value, func(member string) bool {
+				compatible = known[member]
 				return compatible
 			})
 			if !compatible {

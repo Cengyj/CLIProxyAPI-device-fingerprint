@@ -1,0 +1,62 @@
+{
+  "docs/codex-device-audit/service/isolation_test.go": {
+    "baseline": null,
+    "candidate": "0b05f3d4fe2f783cffce3634057e25317327f1f57bd325c76cb122e1222d95ed"
+  },
+  "internal/auth/codex/token.go": {
+    "baseline": "74b05a084a001c19e0fcccb37f2a814594567f56e1b7ea7475cb5389c27af308",
+    "candidate": "582631e30f396bb828ec909f04892c5407f7cf0c4ef0a47e1c63845d464b46a6"
+  },
+  "internal/auth/codex/token_test.go": {
+    "baseline": "58150e676e37465228582eab73d398f48eb32d7a8214cfbe65a0419e699043d6",
+    "candidate": "acfd62f5989737949533dca5d2f42a6ab17d645b15a1664a0b59fbadd8f270ed"
+  },
+  "internal/runtime/executor/codex_device_fingerprint_legacy_save_test.go": {
+    "baseline": "6e7800e86289a9f7c664913abc7dd9944f7e466c2f2184a0a190c2ac04b1a935",
+    "candidate": "518cd09ffd962bb4bbcc2bd48ee0962f895d82ee9385d950603e571fc5cb5fe5"
+  },
+  "internal/runtime/executor/codex_device_fingerprint_write_commit_test.go": {
+    "baseline": null,
+    "candidate": "7187e3623cd07525c5f83ee7211ee46eeea0ca4020a6bc9f90e461f856aa27fd"
+  },
+  "internal/runtime/executor/codex_websockets_connection.go": {
+    "baseline": "cb0e721e8a486f12b91f48665a869bf59a995896172731da79e5851d04f0c621",
+    "candidate": "406fc71f0289db210bb6aa9d1d0752183c89a6ef95345edf7c7119204ffb63d8"
+  },
+  "internal/runtime/executor/codex_websockets_duplex.go": {
+    "baseline": "d43a247dbf7569bfedbf125691e90c076201f59f2c4ee7f3c4c914d6e32ec848",
+    "candidate": "bfcc1af63b9394c024f6108b73f02c4c5d2013614a5445c4e89cbc18f9f72149"
+  },
+  "internal/runtime/executor/codex_websockets_execute.go": {
+    "baseline": "b305ce3f0f1a2efd94670287d951aec09dbb6321b1c443a5dd6c6513d3692995",
+    "candidate": "94099691d7bdb640c831f0b1bc25fcdc46eb21936bae153a1075a40fea2d1e2a"
+  },
+  "internal/runtime/executor/codex_websockets_executor.go": {
+    "baseline": "ce85b3b12c850b0210b0fb1fc3063feb0788b73a5c99ced7b8f2fbe1eedf94a1",
+    "candidate": "f3692dfeeb114021509e6429645b4a713f161f724fde5456cd9dd68510f29053"
+  },
+  "internal/runtime/executor/codex_websockets_session.go": {
+    "baseline": "35771fc33c57458ff8ad8a2e6a4ae10bb8efbf032bb4ace3823fc8835bdbb719",
+    "candidate": "1c51ac556dafde85e7ec81e3890cf37d2ab0915bc479a724a6f2c8dca96f4395"
+  },
+  "internal/runtime/executor/codex_websockets_stream.go": {
+    "baseline": "102e13da385c0d96692ae76f807f09e1370c1c13d23d225902bedbb476a1ee0f",
+    "candidate": "86c0b1d3dfca7d464eab54550a7e475637d600cad939f6d5e79ac1159ae08b89"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint.go": {
+    "baseline": "e8561a50b0939083d4771c38927b50d3c7f489d72c09ae1b33da6288a6bda587",
+    "candidate": "b8c5461aadad2877c60bd95a612e1ef88a3c8a7819668a9781bdf964284fa2bf"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint_connection.go": {
+    "baseline": "5d03f6a22bd2e48940527a698e5cd0cc61d6160cb50d1f77ba3f8b87206b3c0b",
+    "candidate": "63d638b14b8d133b78eccab2dd981b4010d7f3b2a21b59967de98d8863508199"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint_frozen_test.go": {
+    "baseline": null,
+    "candidate": "e547fefb37a8c8cb7ce981c9d8f90483d79175e73cbee2b4e4ce2e18eed6dbe1"
+  },
+  "internal/runtime/executor/helps/codex_device_fingerprint_resolver_round3_test.go": {
+    "baseline": null,
+    "candidate": "32f057afa5b4a04d92fdf1719802d9979023148c6469380de57d8b2268e31313"
+  }
+}

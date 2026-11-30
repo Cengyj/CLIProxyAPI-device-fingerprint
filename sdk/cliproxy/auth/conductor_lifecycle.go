@@ -857,10 +857,15 @@ func (m *Manager) Remove(ctx context.Context, id string) {
 // RemoveIf deletes an auth from runtime state while holding the per-auth
 // mutation gate when predicate is nil or returns true for the current auth.
 func (m *Manager) RemoveIf(ctx context.Context, id string, predicate func(*Auth) bool) bool {
+	return m.RemoveExactIf(ctx, strings.TrimSpace(id), predicate)
+}
+
+// RemoveExactIf applies the same predicate under the mutation gate for a known
+// registration key. File watchers can distinguish names that differ by spaces.
+func (m *Manager) RemoveExactIf(ctx context.Context, id string, predicate func(*Auth) bool) bool {
 	if m == nil {
 		return false
 	}
-	id = strings.TrimSpace(id)
 	if id == "" {
 		return false
 	}
@@ -916,7 +921,7 @@ func (m *Manager) RemoveIf(ctx context.Context, id string, predicate func(*Auth)
 		m.rebuildAPIKeyModelAliasFromRuntimeConfig()
 	}
 	if m.scheduler != nil {
-		m.scheduler.RecordRemovalTombstone(id, tombstoneEpoch)
+		m.scheduler.RecordRemovalTombstone(schedulerAuthID(existing), tombstoneEpoch)
 	}
 	m.structuralEpoch.Add(1)
 	m.queueRefreshUnschedule(id)
@@ -924,15 +929,40 @@ func (m *Manager) RemoveIf(ctx context.Context, id string, predicate func(*Auth)
 
 	if provider != "" {
 		if exec, ok := m.Executor(provider); ok && exec != nil {
-			if authCloser, okAuthCloser := exec.(AuthExecutionSessionCloser); okAuthCloser && authCloser != nil {
-				authCloser.CloseAuthExecutionSessions(id)
-			} else if closer, okCloser := exec.(ExecutionSessionCloser); okCloser {
-				closer.CloseExecutionSession(CloseAllExecutionSessionsID)
-			}
+			m.closeRemovedAuthSessions(exec, existing)
 		}
 	}
 	m.persistCooldownStates(context.Background())
 	return true
+}
+
+func (m *Manager) closeRemovedAuthSessions(exec ProviderExecutor, removed *Auth) {
+	if removed.RegistrationEpoch != 0 {
+		byOwner, _ := exec.(AuthExecutionSessionManagerCloser)
+		byEpoch, _ := exec.(AuthExecutionSessionEpochCloser)
+		if byOwner == nil {
+			// A wrapper may expose an older close method while its built-in
+			// executor can distinguish two managers with the same ID and epoch.
+			inner := unwrapProviderExecutor(exec)
+			byOwner, _ = inner.(AuthExecutionSessionManagerCloser)
+			if byEpoch == nil {
+				byEpoch, _ = inner.(AuthExecutionSessionEpochCloser)
+			}
+		}
+		if byOwner != nil {
+			byOwner.CloseAuthExecutionSessionsForManager(removed.ID, removed.RegistrationEpoch, m)
+			return
+		}
+		if byEpoch != nil {
+			byEpoch.CloseAuthExecutionSessionsThroughEpoch(removed.ID, removed.RegistrationEpoch)
+			return
+		}
+	}
+	if closer, ok := exec.(AuthExecutionSessionCloser); ok {
+		closer.CloseAuthExecutionSessions(removed.ID)
+	} else if closer, ok := exec.(ExecutionSessionCloser); ok {
+		closer.CloseExecutionSession(CloseAllExecutionSessionsID)
+	}
 }
 
 func (m *Manager) invalidateSessionAffinity(authID string) {
@@ -1064,7 +1094,7 @@ func (m *Manager) Load(ctx context.Context) error {
 
 	if m.scheduler != nil {
 		for _, rt := range removedTombstones {
-			m.scheduler.RecordRemovalTombstone(rt.id, rt.epoch)
+			m.scheduler.RecordRemovalTombstone(schedulerAuthID(previousAuths[rt.id]), rt.epoch)
 		}
 	}
 	for _, rt := range removedTombstones {

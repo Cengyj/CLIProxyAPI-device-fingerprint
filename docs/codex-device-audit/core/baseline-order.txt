@@ -1,0 +1,34 @@
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/body-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60061/responses session_object=persistent reused=false"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/body-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60061/responses session_object=persistent reused=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/body-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60061/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/body-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60063/responses session_object=persistent reused=false"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/body-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60063/responses session_object=persistent reused=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/body-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60063/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/turn-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60065/responses session_object=persistent reused=false"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/turn-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60065/responses session_object=persistent reused=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/turn-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60065/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/turn-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60067/responses session_object=persistent reused=false"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/turn-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60067/responses session_object=persistent reused=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/turn-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60067/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/header-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60069/responses session_object=persistent reused=false"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/header-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60069/responses session_object=persistent reused=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/header-order/stream=false auth=device-ws-test url=ws://127.0.0.1:60069/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/header-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60071/responses session_object=persistent reused=false"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/header-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60071/responses session_object=persistent reused=true"
+time="2026-11-30T03:14:58+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/header-order/stream=true auth=device-ws-test url=ws://127.0.0.1:60071/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+--- FAIL: TestCodexDeviceFingerprintWebsocketFinalIdentityShapes (0.01s)
+    --- FAIL: TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/body-order/stream=false (0.00s)
+        codex_device_fingerprint_round3_ws_test.go:165: changed final identity reused a required socket: <nil>
+    --- FAIL: TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/body-order/stream=true (0.00s)
+        codex_device_fingerprint_round3_ws_test.go:165: changed final identity reused a required socket: <nil>
+    --- FAIL: TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/turn-order/stream=false (0.00s)
+        codex_device_fingerprint_round3_ws_test.go:165: changed final identity reused a required socket: <nil>
+    --- FAIL: TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/turn-order/stream=true (0.00s)
+        codex_device_fingerprint_round3_ws_test.go:165: changed final identity reused a required socket: <nil>
+    --- FAIL: TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/header-order/stream=false (0.00s)
+        codex_device_fingerprint_round3_ws_test.go:165: changed final identity reused a required socket: <nil>
+    --- FAIL: TestCodexDeviceFingerprintWebsocketFinalIdentityShapes/header-order/stream=true (0.00s)
+        codex_device_fingerprint_round3_ws_test.go:165: changed final identity reused a required socket: <nil>
+FAIL
+FAIL	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor	0.662s
+FAIL

@@ -367,6 +367,9 @@ func TestCodexDeviceFingerprintRefreshPatchPreservesOperatorChanges(t *testing.T
 func TestCodexDeviceFingerprintOrdinarySaveKeepsCredentialIdentity(t *testing.T) {
 	for _, withStorage := range []bool{false, true} {
 		sources := []string{"member-hint", "token-only", "account-change", "access-only"}
+		if !withStorage {
+			sources = append(sources, "access-only-token-member")
+		}
 		for _, source := range sources {
 			t.Run(map[bool]string{false: "metadata", true: "storage"}[withStorage]+"/"+source, func(t *testing.T) {
 				server, captured := fingerprintHTTPServer(t, false)
@@ -379,10 +382,11 @@ func TestCodexDeviceFingerprintOrdinarySaveKeepsCredentialIdentity(t *testing.T)
 				wantID, wantAccount := "fd5de10e-f853-4dd0-92f4-ece041b115a9", "acc-team-1"
 				wantAccess, wantRefresh := "disk-access", "disk-refresh"
 				wantHint := "user-bbb"
+				sparseReplacement := source == "access-only-token-member"
 				if source != "member-hint" {
 					wantHint = ""
 				}
-				if source == "access-only" {
+				if source == "access-only" || sparseReplacement {
 					_ = disk.Delete("refresh_token")
 					wantRefresh = ""
 					if !withStorage {
@@ -391,6 +395,9 @@ func TestCodexDeviceFingerprintOrdinarySaveKeepsCredentialIdentity(t *testing.T)
 						// follow that selected snapshot, not the displaced disk token.
 						wantAccess, wantRefresh = "memory-access", "memory-refresh"
 						wantID, wantHint = "2d1c341a-5607-4894-ae5e-6cf59c2e7dde", "user-aaa"
+						if sparseReplacement {
+							wantHint = ""
+						}
 					}
 				}
 				if source == "account-change" {
@@ -402,7 +409,7 @@ func TestCodexDeviceFingerprintOrdinarySaveKeepsCredentialIdentity(t *testing.T)
 				if errSet := disk.Set("id_token", newToken); errSet != nil {
 					t.Fatal(errSet)
 				}
-				if source != "member-hint" {
+				if source != "member-hint" && !sparseReplacement {
 					_ = disk.Delete("chatgpt_user_id")
 					_ = disk.Delete("chatgpt_plan_type")
 				}
@@ -424,6 +431,11 @@ func TestCodexDeviceFingerprintOrdinarySaveKeepsCredentialIdentity(t *testing.T)
 					"expired": "2099-01-01T00:00:00Z",
 				} {
 					auth.Metadata[key] = value
+				}
+				if sparseReplacement {
+					for _, key := range []string{"account_id", "chatgpt_user_id", "chatgpt_plan_type", "plan_type"} {
+						delete(auth.Metadata, key)
+					}
 				}
 				var originalStorage *codexauth.CodexTokenStorage
 				if withStorage {
@@ -460,7 +472,7 @@ func TestCodexDeviceFingerprintOrdinarySaveKeepsCredentialIdentity(t *testing.T)
 				request := core.Request{Model: "gpt-5.4", Payload: []byte(`{"input":[],"client_metadata":{"x-codex-installation-id":"client"}}`)}
 				options := core.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, Headers: http.Header{"X-Codex-Turn-Metadata": {`{"installation_id":"client","turn_id":"keep"}`}}}
 				exec := NewCodexExecutor(cfg)
-				assertWire := func(candidate *cliproxyauth.Auth) {
+				assertWire := func(stage string, candidate *cliproxyauth.Auth) {
 					t.Helper()
 					candidate.Attributes["base_url"] = server.URL
 					manager := cliproxyauth.NewManager(nil, nil, nil)
@@ -470,16 +482,23 @@ func TestCodexDeviceFingerprintOrdinarySaveKeepsCredentialIdentity(t *testing.T)
 					}
 					fingerprintRunHTTP(t, t.Context(), exec, registered, request, options, false)
 					wire := <-captured
-					if wire.headers.Get("Authorization") != "Bearer "+wantAccess || wire.headers.Get("ChatGPT-Account-ID") != wantAccount || ojson.GetBytes(wire.body, "client_metadata.x-codex-installation-id").String() != wantID || ojson.Get(wire.headers.Get("X-Codex-Turn-Metadata"), "installation_id").String() != wantID {
+					bodyID := ojson.GetBytes(wire.body, "client_metadata.x-codex-installation-id").String()
+					headerID := ojson.Get(wire.headers.Get("X-Codex-Turn-Metadata"), "installation_id").String()
+					matchingBearer := wire.headers.Get("Authorization") == "Bearer "+wantAccess
+					account := wire.headers.Get("ChatGPT-Account-ID")
+					if sparseReplacement {
+						t.Logf("stage=%s replacement_bearer=%t account=%q body_installation=%q turn_header_installation=%q", stage, matchingBearer, account, bodyID, headerID)
+					}
+					if !matchingBearer || account != wantAccount || bodyID != wantID || headerID != wantID {
 						t.Error("saved credential and member were inconsistent on the wire")
 					}
 				}
-				assertWire(auth)
+				assertWire("saved", auth)
 				synthesized, errSynthesize := synthesizer.SynthesizeAuthFile(&synthesizer.SynthesisContext{Config: cfg, AuthDir: dir, IDGenerator: synthesizer.NewStableIDGenerator()}, path, saved)
 				if errSynthesize != nil || len(synthesized) != 1 {
 					t.Fatalf("synthesis failed: %v count=%d", errSynthesize, len(synthesized))
 				}
-				assertWire(synthesized[0])
+				assertWire("reloaded", synthesized[0])
 			})
 		}
 	}

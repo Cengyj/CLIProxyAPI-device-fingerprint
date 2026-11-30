@@ -1,0 +1,36 @@
+=== RUN   TestCodexDeviceFingerprintSparseBearerWire
+=== RUN   TestCodexDeviceFingerprintSparseBearerWire/http/stream=false
+time="2026-11-30T03:09:22+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=team-member-missing
+time="2026-11-30T03:09:22+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+=== RUN   TestCodexDeviceFingerprintSparseBearerWire/http/stream=true
+time="2026-11-30T03:09:22+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=team-member-missing
+time="2026-11-30T03:09:22+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+=== RUN   TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false auth=commercial-readd.json url=ws://127.0.0.1:62669/responses session_object=persistent reused=false"
+time="2026-11-30T03:09:22+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=team-member-missing
+time="2026-11-30T03:09:22+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false auth=commercial-readd.json url=ws://127.0.0.1:62669/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false auth=commercial-readd.json url=ws://127.0.0.1:62669/responses session_object=persistent reused=false"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false auth=commercial-readd.json url=ws://127.0.0.1:62669/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false auth=commercial-readd.json url=ws://127.0.0.1:62669/responses session_object=persistent reused=false"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false auth=commercial-readd.json url=ws://127.0.0.1:62669/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false auth=commercial-readd.json url=ws://127.0.0.1:62669/responses session_object=persistent reused=false"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false auth=commercial-readd.json url=ws://127.0.0.1:62669/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true auth=commercial-readd.json url=ws://127.0.0.1:62674/responses session_object=persistent reused=false"
+time="2026-11-30T03:09:22+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=team-member-missing
+time="2026-11-30T03:09:22+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true auth=commercial-readd.json url=ws://127.0.0.1:62674/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true auth=commercial-readd.json url=ws://127.0.0.1:62674/responses session_object=persistent reused=false"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true auth=commercial-readd.json url=ws://127.0.0.1:62674/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true auth=commercial-readd.json url=ws://127.0.0.1:62674/responses session_object=persistent reused=false"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true auth=commercial-readd.json url=ws://127.0.0.1:62674/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true auth=commercial-readd.json url=ws://127.0.0.1:62674/responses session_object=persistent reused=false"
+time="2026-11-30T03:09:22+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true auth=commercial-readd.json url=ws://127.0.0.1:62674/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+--- PASS: TestCodexDeviceFingerprintSparseBearerWire (0.01s)
+    --- PASS: TestCodexDeviceFingerprintSparseBearerWire/http/stream=false (0.00s)
+    --- PASS: TestCodexDeviceFingerprintSparseBearerWire/http/stream=true (0.00s)
+    --- PASS: TestCodexDeviceFingerprintSparseBearerWire/ws/stream=false (0.00s)
+    --- PASS: TestCodexDeviceFingerprintSparseBearerWire/ws/stream=true (0.00s)
+PASS
+ok  	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor	0.671s

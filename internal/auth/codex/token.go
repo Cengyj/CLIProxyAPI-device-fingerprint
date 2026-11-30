@@ -171,20 +171,24 @@ func MergeWithDiskMap(diskMap, incomingMap map[string]any) map[string]any {
 		}
 		merged[key] = value
 	}
-	for _, key := range codexOuterCredentialKeys {
-		if value, exists := diskMap[key]; exists {
-			merged[key] = value
-		} else if len(diskMap) > 0 {
-			delete(merged, key)
-		}
-	}
 	if len(diskMap) > 0 {
-		ReplaceExpirationFields(merged, diskMap)
+		replaceOuterCredential(merged, diskMap)
 	}
 	if _, exists := diskMap["siwc"]; !exists && len(diskMap) > 0 {
 		delete(merged, "siwc")
 	}
 	return merged
+}
+
+func replaceOuterCredential(target, source map[string]any) {
+	for _, key := range codexOuterCredentialKeys {
+		if value, exists := source[key]; exists {
+			target[key] = value
+		} else {
+			delete(target, key)
+		}
+	}
+	ReplaceExpirationFields(target, source)
 }
 
 func hasDiskOAuthOuter(diskMap map[string]any) bool {
@@ -194,8 +198,14 @@ func hasDiskOAuthOuter(diskMap map[string]any) bool {
 	if rt, ok := diskMap["refresh_token"].(string); ok && strings.TrimSpace(rt) != "" {
 		return true
 	}
-	if lr, ok := diskMap["last_refresh"].(string); ok && strings.TrimSpace(lr) != "" {
+	// Historically any nonblank canonical string marks a disk-owned grant.
+	if stamp, _ := diskMap["last_refresh"].(string); strings.TrimSpace(stamp) != "" {
 		return true
+	}
+	for _, key := range RefreshTimeMetadataKeys() {
+		if ts, known := baseauth.ParseCredentialTime(diskMap[key]); known {
+			return !ts.IsZero()
+		}
 	}
 	return false
 }
@@ -203,30 +213,18 @@ func hasDiskOAuthOuter(diskMap map[string]any) bool {
 // MergeCodexCredentialsFromDisk protects disk credentials during configuration
 // saves while allowing intentional changes or deletions of non-credential settings.
 func MergeCodexCredentialsFromDisk(diskMap, incomingMetadata map[string]any) map[string]any {
+	return mergeCodexSettings(diskMap, incomingMetadata, hasDiskOAuthOuter(diskMap))
+}
+
+func mergeCodexSettings(diskMap, incomingMetadata map[string]any, keepDiskOuter bool) map[string]any {
 	merged := cloneStringAnyMap(incomingMetadata)
 	if merged == nil {
 		merged = make(map[string]any)
 	}
-	if hasDiskOAuthOuter(diskMap) {
-		for _, key := range codexOuterCredentialKeys {
-			if value, exists := diskMap[key]; exists {
-				merged[key] = value
-			} else {
-				delete(merged, key)
-			}
-		}
-		ReplaceExpirationFields(merged, diskMap)
+	if keepDiskOuter {
+		replaceOuterCredential(merged, diskMap)
 	} else {
-		for _, key := range codexOuterCredentialKeys {
-			if value, exists := diskMap[key]; exists {
-				if inVal, hadIn := merged[key]; !hadIn || inVal == nil || (func() bool {
-					s, ok := inVal.(string)
-					return ok && strings.TrimSpace(s) == ""
-				}()) {
-					merged[key] = value
-				}
-			}
-		}
+		mergeAccessOnlyOuter(merged, diskMap)
 	}
 	if value, exists := diskMap["siwc"]; exists {
 		if siwcMap, ok := value.(map[string]any); ok {
@@ -243,6 +241,140 @@ func MergeCodexCredentialsFromDisk(diskMap, incomingMetadata map[string]any) map
 		}
 	}
 	return merged
+}
+
+// Legacy metadata-only saves can replace an access-only grant. Sparse settings
+// updates can borrow its fields while the selected bearer and subject agree.
+func mergeAccessOnlyOuter(incoming, disk map[string]any) {
+	text := func(value any) string {
+		s, _ := value.(string)
+		return strings.TrimSpace(s)
+	}
+	access, diskAccess := text(incoming["access_token"]), text(disk["access_token"])
+	firstBearer := access != "" && diskAccess == ""
+	replaceBearer := access != "" && diskAccess != "" && access != diskAccess
+	rawAccount, hasAccount := incoming["account_id"]
+	account := text(rawAccount)
+	token, member := text(incoming["id_token"]), text(incoming["chatgpt_user_id"])
+	diskAccount, diskToken := text(disk["account_id"]), text(disk["id_token"])
+	var bearer JWTSubject
+	if firstBearer || token != "" && (replaceBearer || token != diskToken) {
+		chosenAccess := access
+		if chosenAccess == "" {
+			chosenAccess = diskAccess
+		}
+		bearer, _ = ParseJWTSubject(chosenAccess)
+	}
+	conflicts := func(account, member string) bool {
+		return bearer.Account != "" && account != "" && bearer.Account != account ||
+			bearer.User != "" && member != "" && bearer.User != member
+	}
+	// A first bearer can complete a partially populated legacy file. Keep
+	// its existing hints only while their known account and member agree.
+	var displacedDisk bool
+	if firstBearer && (bearer.Account != "" || bearer.User != "") {
+		displacedDisk = conflicts(diskAccount, text(disk["chatgpt_user_id"]))
+		if !displacedDisk && diskToken != "" {
+			previous, _ := ParseJWTSubject(diskToken)
+			displacedDisk = conflicts(previous.Account, previous.User)
+		}
+	}
+	plan, hasPlan := incoming["plan_type"]
+	claimPlan, hasClaimPlan := incoming["chatgpt_plan_type"]
+	planSupplied := hasPlan || hasClaimPlan
+	if !hasPlan {
+		plan = claimPlan
+		if explicit := text(plan); explicit != "" {
+			incoming["plan_type"] = explicit
+		}
+	}
+	replaceIdentity := replaceBearer || displacedDisk ||
+		(hasAccount && (account == "" || account != diskAccount)) ||
+		(token != "" && token != diskToken) ||
+		(member != "" && member != text(disk["chatgpt_user_id"]))
+	if !replaceBearer {
+		for _, key := range codexOuterCredentialKeys {
+			old, exists := disk[key]
+			if !exists {
+				continue
+			}
+			current, present := incoming[key]
+			switch key {
+			case "plan_type", "chatgpt_plan_type", "plan_type_defaulted":
+				// A plan, its claim alias and its provenance belong to one update.
+				if !present && !replaceIdentity && !planSupplied {
+					incoming[key] = old
+				}
+			case "id_token", "account_id", "chatgpt_user_id":
+				if !present && !replaceIdentity {
+					incoming[key] = old
+				}
+			default:
+				s, isString := current.(string)
+				if current == nil || (isString && strings.TrimSpace(s) == "") {
+					incoming[key] = old
+				}
+			}
+		}
+	}
+	if !replaceIdentity {
+		if planSupplied && text(plan) == "" {
+			// An explicit clear must survive a cold load with the same old ID token.
+			incoming["plan_type"] = DefaultPlanType
+			incoming["plan_type_defaulted"] = true
+			incoming["chatgpt_plan_type"] = ""
+		}
+		return
+	}
+	_, hadAccount := disk["account_id"]
+	_, hadMember := disk["chatgpt_user_id"]
+	_, hadToken := disk["id_token"]
+	hadIdentity := hadAccount || hadMember || hadToken
+	claimAccount, claimMember := "", ""
+	if token != "" && (hadIdentity || bearer.Account != "" || bearer.User != "") {
+		if claims, err := ParseJWTToken(token); err == nil {
+			claimAccount = strings.TrimSpace(claims.CodexAuthInfo.ChatgptAccountID)
+			claimMember = strings.TrimSpace(claims.CodexAuthInfo.ChatgptUserID)
+		}
+		repeated := token == diskToken
+		displaced := false
+		if hasAccount && account == "" {
+			// A reissued ID token can still name the explicitly cleared workspace.
+			previousAccount := diskAccount
+			if previousAccount == "" && !repeated {
+				previous, _ := ParseJWTSubject(diskToken)
+				previousAccount = previous.Account
+			}
+			displaced = repeated || claimAccount != "" && claimAccount == previousAccount
+		}
+		// A reissued ID token may still describe the previous member. A
+		// newly selected pair can be checked even if the file had no hints.
+		if displaced || conflicts(claimAccount, claimMember) {
+			incoming["id_token"] = nil
+			claimAccount, claimMember = "", ""
+		}
+	}
+	// Emit missing-field markers only when the record has identity history
+	// that a warm resolver could recover.
+	if !hadIdentity {
+		return
+	}
+	if !hasAccount && claimAccount != "" && claimAccount == diskAccount {
+		// Preserve an established account header confirmed by the new token.
+		incoming["account_id"] = claimAccount
+	}
+	if account == "" && claimAccount == "" {
+		if !hasAccount {
+			incoming["account_id"] = nil
+		}
+		if _, present := incoming["id_token"]; !present {
+			incoming["id_token"] = nil
+		}
+	}
+	foreignToken := account != "" && claimAccount != "" && claimAccount != account
+	if _, present := incoming["chatgpt_user_id"]; !present && (claimMember == "" || foreignToken) {
+		incoming["chatgpt_user_id"] = nil
+	}
 }
 
 // CodexTokenStorage stores OAuth2 token information for OpenAI Codex API authentication.
@@ -350,30 +482,16 @@ func (ts *CodexTokenStorage) SaveTokenToFile(authFilePath string) error {
 			if ts.RefreshPatch != nil {
 				return WriteJSONFileAtomic(authFilePath, ts.RefreshPatch.Apply(diskMap))
 			}
-			merged := MergeWithDiskMap(diskMap, data)
 			if ts.Metadata != nil && !ts.ReplaceCredentials && len(diskMap) > 0 {
-				// A metadata snapshot carries intentional configuration deletions.
-				merged = MergeCodexCredentialsFromDisk(diskMap, data)
-				for _, key := range codexOuterCredentialKeys {
-					if value, exists := diskMap[key]; exists {
-						merged[key] = value
-					} else {
-						delete(merged, key)
-					}
+				// Typed configuration saves take deletions from memory and the entire outer grant from disk.
+				data = mergeCodexSettings(diskMap, data, true)
+			} else {
+				merged := MergeWithDiskMap(diskMap, data)
+				if ts.ReplaceCredentials {
+					replaceOuterCredential(merged, data)
 				}
-				ReplaceExpirationFields(merged, diskMap)
+				data = merged
 			}
-			if ts.ReplaceCredentials {
-				for _, key := range codexOuterCredentialKeys {
-					if value, exists := data[key]; exists {
-						merged[key] = value
-					} else {
-						delete(merged, key)
-					}
-				}
-				ReplaceExpirationFields(merged, data)
-			}
-			data = merged
 		}
 
 		return WriteJSONFileAtomic(authFilePath, data)

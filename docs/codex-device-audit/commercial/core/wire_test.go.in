@@ -1,0 +1,65 @@
+package helps
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/MoeForge/moego/ojson"
+)
+
+// Overlay this file into helps to observe the same raw bytes and pending edits
+// using each build's real validation, Doc and final serialization.
+func TestCommercialDevicePayloadWire(t *testing.T) {
+	const id = "11111111-2222-4333-8444-555555555555"
+	history := "[" + strings.Repeat(`{"content":"工具回传\\n{\"result\":900719925474099312345}"},`, 127) + `{"content":"尾"}]`
+	for _, src := range []struct{ name, raw string }{
+		{"absent", `{"input":[]}`},
+		{"nonobject", `{"client_metadata":null}`},
+		{"nested-only", `{"input":[{"client_metadata":{}},{"text":"client_metadata"}]}`},
+		{"tail", `{"input":` + history + `,"client_metadata":{"x-codex-installation-id":"old","x-codex-turn-metadata":"{\"installation_id\":\"old\"}"}}`},
+		{"escaped-tail", `{"input":` + history + `,"client_\u006detadata":{"x-codex-installation-\u0069d":"old","keep":900719925474099312345}}`},
+		{"ambiguous-tail", `{"client_metadata":{},"input":` + history + `,"client_\u006detadata":{}}`},
+		{"malformed-duplicates", `{"client_metadata":{},"client_metadata\q":{},"unclosed":`},
+		{"malformed-later", `{"client_metadata":{"x-codex-installation-id":"old"}} trailing`},
+		{"nonobject-root", `[{"client_metadata":{}}]`},
+		{"malformed-turn", `{"input":[],"client_metadata":{"x-codex-turn-metadata":"broken","keep":"稳定"}}`},
+	} {
+		for _, mode := range []string{"off", "device", "inject", "control", "siwc"} {
+			p := CodexDevicePolicy{Enabled: mode != "off", ID: id, InjectMissing: mode != "device", SIWC: mode == "siwc"}
+			for _, pending := range []string{"none", "add", "delete"} {
+				raw := []byte(src.raw)
+				doc := ojson.NewDoc(raw)
+				var edit error
+				switch pending {
+				case "add":
+					edit = doc.Set("client_metadata."+codexDeviceInstallation, "pending")
+				case "delete":
+					edit = doc.Delete("client_metadata")
+				}
+				inputErr := p.ValidateInput(raw)
+				applyErr := p.ApplyDoc(doc, mode == "control", raw)
+				wire := doc.Bytes()
+				finalErr := p.ValidateInput(wire)
+				if (src.name == "tail" || src.name == "escaped-tail") && pending == "none" && p.Enabled {
+					if doc.Get("client_metadata."+codexDeviceInstallation).String() != id ||
+						doc.Get("input").Raw != history || inputErr != nil || applyErr != nil || finalErr != nil {
+						t.Fatalf("%s/%s changed history or failed to rewrite the final field", src.name, mode)
+					}
+				}
+				// json.Marshal encodes the full wire bytes in base64, including malformed JSON.
+				row := struct {
+					Case, Mode, Pending string
+					Errors              [4]string
+					Body                []byte
+				}{src.name, mode, pending, [4]string{fmt.Sprint(edit), fmt.Sprint(inputErr), fmt.Sprint(applyErr), fmt.Sprint(finalErr)}, wire}
+				line, err := json.Marshal(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fmt.Printf("WIRE %s\n", line)
+			}
+		}
+	}
+}

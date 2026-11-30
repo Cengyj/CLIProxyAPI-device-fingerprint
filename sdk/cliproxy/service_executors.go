@@ -272,10 +272,10 @@ func (s *Service) registerAvailableExecutors(ctx context.Context, opts executorR
 	// Keep all Service-owned executor registration paths here so native, Home,
 	// auth-derived, and plugin executors stay in the same binding order.
 	if opts.includeBaseline {
-		s.registerExecutorsForAuths(baselineExecutorAuths(), opts.forceReplaceAuths)
+		s.registerExecutorsForAuths(baselineExecutorAuths(), opts)
 	}
 	if len(opts.auths) > 0 {
-		s.registerExecutorsForAuths(opts.auths, opts.forceReplaceAuths)
+		s.registerExecutorsForAuths(opts.auths, opts)
 	}
 	if opts.includePlugins && s.pluginHost != nil {
 		registerPluginExecutors(s.pluginHost, s.coreManager)
@@ -314,23 +314,32 @@ func baselineExecutorAuths() []*coreauth.Auth {
 	return auths
 }
 
-func (s *Service) registerExecutorsForAuths(auths []*coreauth.Auth, forceReplace bool) {
+func (s *Service) registerExecutorsForAuths(auths []*coreauth.Auth, opts executorRegistrationOptions) {
 	reboundCodex := false
 	reboundXAI := false
 	for _, auth := range auths {
 		if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-			if reboundCodex && forceReplace {
+			if reboundCodex && opts.forceReplaceAuths {
 				continue
 			}
 			reboundCodex = true
+			// A concurrent auth update can bind the newly committed config before
+			// its reload reaches this stage. Keep the resolver already serving it.
+			if cfg := opts.updatedConfig; cfg != nil && cfg == s.currentConfig() {
+				owned, _ := s.ownedExecutors["codex"].(*executor.CodexAutoExecutor)
+				revision := s.ownedRevisions["codex"]
+				if owned.UsesConfig(cfg) && revision != 0 && revision == s.coreManager.ExecutorRevision("codex") {
+					continue
+				}
+			}
 		}
 		if auth != nil && !auth.Disabled && strings.EqualFold(strings.TrimSpace(auth.Provider), "xai") {
-			if reboundXAI && forceReplace {
+			if reboundXAI && opts.forceReplaceAuths {
 				continue
 			}
 			reboundXAI = true
 		}
-		s.registerExecutorForAuth(auth, forceReplace)
+		s.registerExecutorForAuth(auth, opts.forceReplaceAuths)
 	}
 }
 

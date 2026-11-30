@@ -116,6 +116,9 @@ func TestCodexDeviceFingerprintWebsocketFinalIdentityShapes(t *testing.T) {
 		{"turn-type", turnMetadata(`{"installation_id":900719925474099312345,"turn_id":"keep"}`), turnMetadata(`{"installation_id":900719925474099312346,"turn_id":"keep"}`), false},
 		{"turn-escaped-duplicate", turnMetadata(`{"installation_id":"` + codexDeviceTestA + `","installation_\u0069d":"` + codexDeviceTestB + `","turn_id":"keep"}`), turnMetadata(`{"installation_id":"` + codexDeviceTestA + `","installation_\u0069d":"` + third + `","turn_id":"keep"}`), false},
 		{"header-escaped-duplicate", `{"installation_id":"` + codexDeviceTestA + `","installation_\u0069d":"` + codexDeviceTestB + `","turn_id":"keep"}`, `{"installation_id":"` + codexDeviceTestA + `","installation_\u0069d":"` + third + `","turn_id":"keep"}`, true},
+		{"body-order", `{"x-codex-installation-id":"a","x-codex-installation-\u0069d":"b"}`, `{"x-codex-installation-id":"b","x-codex-installation-\u0069d":"a"}`, false},
+		{"turn-order", turnMetadata(`{"installation_id":"a","installation_\u0069d":"b"}`), turnMetadata(`{"installation_id":"b","installation_\u0069d":"a"}`), false},
+		{"header-order", `{"installation_id":"a","installation_\u0069d":"b"}`, `{"installation_id":"b","installation_\u0069d":"a"}`, true},
 	} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", test.name, stream), func(t *testing.T) {

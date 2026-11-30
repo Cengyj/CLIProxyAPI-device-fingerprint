@@ -2212,21 +2212,50 @@ func modelRegistrationInputsMatch(current *Auth, registrationEpoch uint64, prefi
 		maps.Equal(current.Attributes, attributes)
 }
 
+// WebsocketRegistrationCurrent checks the exact credential selected for a
+// local WS attempt, including removal and re-registration during preparation.
+func (m *Manager) WebsocketRegistrationCurrent(authID string, epoch uint64) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	current := m.auths[authID]
+	return current != nil && current.RegistrationEpoch == epoch && !current.Disabled && current.Status != StatusDisabled
+}
+
+// WebsocketAuthEnabled reads the live status before a frame is written.
+// A registered record takes precedence over a session-scoped Home credential.
+func (m *Manager) WebsocketAuthEnabled(sessionID, authID string) bool {
+	if m == nil || authID == "" {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	auth, found := m.auths[authID]
+	if !found {
+		auth = m.executionSessionAuthLocked(sessionID, authID)
+	}
+	return auth != nil && !auth.Disabled && auth.Status != StatusDisabled
+}
+
 // GetExecutionSessionAuthByID retrieves a Home runtime auth scoped to an execution session.
 func (m *Manager) GetExecutionSessionAuthByID(sessionID string, authID string) (*Auth, bool) {
-	sessionID = strings.TrimSpace(sessionID)
-	authID = strings.TrimSpace(authID)
-	if m == nil || sessionID == "" || authID == "" {
+	if m == nil {
 		return nil, false
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	sessionAuths := m.homeRuntimeAuths[sessionID]
-	auth := sessionAuths[authID]
+	auth := m.executionSessionAuthLocked(sessionID, authID)
 	if auth == nil {
 		return nil, false
 	}
 	return auth.Clone(), true
+}
+
+func (m *Manager) executionSessionAuthLocked(sessionID, authID string) *Auth {
+	sessionID, authID = strings.TrimSpace(sessionID), strings.TrimSpace(authID)
+	if sessionID == "" || authID == "" {
+		return nil
+	}
+	return m.homeRuntimeAuths[sessionID][authID]
 }
 
 func canonicalSchedulingProvider(key string) string {

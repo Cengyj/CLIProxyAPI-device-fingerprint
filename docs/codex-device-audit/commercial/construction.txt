@@ -1,0 +1,70 @@
+round=1 variant=before
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	      1087 ns/op	   19016 B/op	       6 allocs/op
+PASS
+round=1 variant=after
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	        41.55 ns/op	     136 B/op	       4 allocs/op
+PASS
+round=2 variant=after
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	       101.2 ns/op	     136 B/op	       4 allocs/op
+PASS
+round=2 variant=before
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	      1212 ns/op	   19016 B/op	       6 allocs/op
+PASS
+round=3 variant=before
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	      1256 ns/op	   19016 B/op	       6 allocs/op
+PASS
+round=3 variant=after
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	        25.74 ns/op	     136 B/op	       4 allocs/op
+PASS
+round=4 variant=after
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	        35.27 ns/op	     136 B/op	       4 allocs/op
+PASS
+round=4 variant=before
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	      1173 ns/op	   19016 B/op	       6 allocs/op
+PASS
+round=5 variant=before
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	      1257 ns/op	   19016 B/op	       6 allocs/op
+PASS
+round=5 variant=after
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintExecutorConstruction-2   	    5000	        24.58 ns/op	     136 B/op	       4 allocs/op
+PASS

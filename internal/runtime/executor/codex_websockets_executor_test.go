@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
@@ -30,6 +31,15 @@ import (
 )
 
 var benchmarkBuildCodexWebsocketRequestBodyOutput []byte
+
+// Standalone header tests do not run the executor's route selection.
+func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, cfg *config.Config, native bool, sources ...http.Header) http.Header {
+	var source http.Header
+	if len(sources) != 0 {
+		source = sources[0]
+	}
+	return applyCodexWebsocketAttemptHeaders(ctx, headers, auth, token, cfg, native, codexUseSIWCForRequest(ctx, auth, source), helps.CodexDevicePolicy{}, source)
+}
 
 func TestBuildCodexWebsocketRequestBodyPreservesPreviousResponseID(t *testing.T) {
 	body := []byte(`{"model":"gpt-5-codex","previous_response_id":"resp-1","input":[{"type":"message","id":"msg-1"}]}`)

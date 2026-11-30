@@ -1,0 +1,21 @@
+{
+  "go": "go version go1.27.1 darwin/arm64",
+  "linux_arch": "arm64",
+  "image": "sha256:44a6f7553c8c781e866bff55925265f24b20949ef5bfc318aa3280c90ee499d5",
+  "cpus": 2,
+  "memory_mib": 768,
+  "hashes": {
+    "baseline": "d849107fe319dc8d24b5d2645957ccaf15379039ebd0556b52eeab9c6b4de0e9",
+    "probe": "c909a8f07e0b61b48d81d8bcd265621de926d0d1c298450218e5eaf66a6c6a7f"
+  },
+  "orders": [
+    [
+      "baseline"
+    ]
+  ],
+  "mode_orders": [
+    [
+      "device"
+    ]
+  ]
+}

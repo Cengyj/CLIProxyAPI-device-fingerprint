@@ -77,6 +77,18 @@ type AuthExecutionSessionCloser interface {
 	CloseAuthExecutionSessions(authID string)
 }
 
+// AuthExecutionSessionEpochCloser releases the removed registration and its older
+// sessions without closing sessions opened after the same ID was registered again.
+type AuthExecutionSessionEpochCloser interface {
+	CloseAuthExecutionSessionsThroughEpoch(authID string, registrationEpoch uint64)
+}
+
+// AuthExecutionSessionManagerCloser scopes a registration epoch to the manager
+// that issued it when an executor shares session storage across SDK instances.
+type AuthExecutionSessionManagerCloser interface {
+	CloseAuthExecutionSessionsForManager(authID string, registrationEpoch uint64, manager *Manager)
+}
+
 // Result captures execution outcome used to adjust auth state.
 type Result struct {
 	// AuthID references the auth that produced this result.

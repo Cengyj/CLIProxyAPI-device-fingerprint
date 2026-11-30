@@ -1,0 +1,30 @@
+# 按目标条款查找验收证据
+
+每轮 B 均指该轮开始时的源码。首轮 B 为 `b1d1f46e04c7afce1951712fe5af9b6cb4f40d71`，第四轮 B 是第三轮最终候选，其 `cmd/internal/sdk` 下全部 Go 文件加 `go.mod/go.sum` 共 2,492 个，整树 SHA-256 为 `8e8c2462a0f5211c3add929ebe3774d2f7422253c48903a64b3f199eab633018`。第四轮 C 共 2,499 个，SHA-256 为 `195cf6d10b8e6472b652cc1bb874915e9ef88120a6b29135fb2d48303fa7c05b`。两者均按相对路径、NUL 和文件内容摘要独立重算。[树指纹算法](../round3/README.md) · [逐文件 B/C 清单](sources.json) · [第四轮冻结补丁](baseline-go.patch.gz)
+
+| 目标文件条款 | 核验对象与可复查观测 |
+|---|---|
+| 1. 材料与授权 | 原导出仅在本机核实字段、数量及关系。四条记录属于同一工作区、四个不同成员。合成样本把 `chatgpt_account_id` 映射到 CPA 的 `account_id`，另造 bearer、ID token、前端 key 与回环服务。8.1.4 用于追溯原有行为。[合成映射与 Home 字段](../lifecycle/README.md) · [版本和原始材料用途](../README.md) |
+| 2. 范围与出口 | 逐项追到实际 HTTP Execute、SSE、compact、WS 握手、业务帧、控制帧、summary HTTP 再 append。接收端核对压缩失败回退、多个 header 值与最终字段。独立图片、CountTokens、通用 HttpRequest 等负向路径与转换到 Responses 的图片分别核对。[出口和逐文件地图](../transport/README.md) · [回归及观测](../transport/regressions.json) |
+| 3. 调用链与优先级 | 从 config/watcher、注册/选中凭证，到单次快照、内置改写、用户规则、实际发送和恢复。模式/显式 UUID 的 Attributes 优先，账号与成员按 canonical 元数据存在性，SIWC 取本次真实选路。公开 UUID 的固定向量、重新注册与缓存淘汰均有可重复结果。[源码地图和优先级](../README.md) · [身份、版本及容量回归](../round3/resolver.md) |
+| 4. 兼容契约 | 缺失账号或成员、显式清空、计划默认值、JWT 的可选或冲突身份、opaque bearer 及选中 SIWC 均有同公开 ID 下的握手比较。第四轮在四个最终载体上，160 组输入逐字节比较 body/header 及错误，另对 100 个最终快照的 10,000 对有向兼容、绑定、合并决策取基线摘要。数字、位置、重复键、header 顺序和异常字符均有观察点。[第三轮注册隔离](../round3/resolver.md) · [第四轮载体原始证据](carriers-evidence.tar.gz) |
+| 5. 差分与参考 | 每版先对照 off/device、inject=false/true，再比较同一输入 B/C。比较器验证 parent/call 归属后给动态 ID 命名，保留原始 JSON 数字、嵌套 turn 和多值头。参考实现使用同一账号、正常创建的 seed 和 API key ID 41，普通/passthrough Forward 真实向回环 HTTP 发送。第四轮参考归档含 48 笔、36 行差分与构建版本，覆盖 compact、非法/缺失 metadata 及切换后重开。[CPA 比较器与变异回归](../service/README.md) · [两项目逐项取舍](../reference/README.md) · [第四轮参考捕获](reference-evidence.tar.gz) |
+| 6. 本地运行与上下文 | 每版通过容器内真实 CPA URL 和前端 key 完成单凭证 52 场景，涵盖 HTTP/SSE、compact、WS、重启与用户覆盖。多账号另有 80 个对话、700 轮工具交换、1,400 笔请求，分别消费本实例签发的 response/call，并检查事件与物理连接归属。第四轮两份比较器从 B/C 原始捕获重算，未解释差异均为零。B 的探针保留完整通过日志，外层 shell 退出码未单独采集。固定响应 ID 的字段矩阵仅用于单条报文比较。[第四轮服务、输入与重放](service.md) · [单凭证逐字段差分](matrix-diff.jsonl.gz) · [多账号配对结果](accounts-diff.json) |
+| 7. 功能、时序与并发 | 真实保存→冷读→HTTP 对照 bearer、账号头与设备，第三轮有 204 笔磁盘及出站观测。第四轮 watcher 发布与凭证事件交错，B 重建 executor 后成员 ID 退成账号 ID；同 ID 重注册后，旧删除回调还能注销新模型。C 保住成员与新物理连接，21 笔出站比 B 多 1 笔，另有一对的两个设备字段得到纠正。WS 端对已取消的 101、426 回退、部分写入、interrupt 与冷连接上的 parent 分别观测握手和帧。[保存](../round3/lifecycle.md) · [并发热重载与同 ID 注册](reload.md) · [WS 收发与收尾](transport.md) · [Manager 调度的原始握手](dispatch-evidence.tar.gz) |
+| 8. 架构、性能及资源 | 512 项 LRU、8 KiB 淘汰位表及 8,192 次轮转后的恢复边界有独立观测。四个正常握手载体由 28 降至 14 次堆分配。第四轮 WS 服务以四条并发连接记录 147,456 个计量帧、额外握手为零，反序后 device 的吞吐变化方向反转；inject 的 p99 两组均上升。另以每模式 1,024 轮实测同一连接的通用终态响应 ID 表随响应数增长，关闭后经 GC 可回收。[第三轮 HTTP 持续负载](../round3/sustained.md) · [第四轮 WS 服务与吞吐/分位表](ws-load.md) · [反序复核](ws-load-reverse.json) · [WS 对象留存](transport.md) · [载体微基准](carriers.md) · [只读授权回调](auth-check.md) |
+| 9. 工程验收 | 第四轮最终 C 全仓通过 110 个包。28 个包无测试文件，另有 16 个顶层 skip，记录列出各项原因。200 个 device 顶层、五个最终规则/会话边界、相关 race、30 秒 348,985 次 payload fuzz、vet、gofmt、差异空白及服务构建均有实际结果。第三轮 AIStudio 首次完整回归的 3 秒超时、独立复核以及第四轮 SDK 接入期间的三次中间构建失败均保留归因。[第四轮检查与 skip 明细](checks.json) · [第三轮完整复核](../round3/full-recheck.json) · [AIStudio 复现](../commercial/aistudio-recheck.json) · [SDK 中间构建](reload.md) |
+| 10. 保留与回退 | 公共安装 ID 继续使用既有 v2 派生及显式覆盖，身份材料完整时可跨进程恢复。恢复稀疏提示依赖有界进程内缓存。显式关闭/移除凭证级 device 覆盖之后，新 attempt 才跟随全局 off，active duplex 沿用握手策略至重建。恢复旧二进制也会恢复对应版本的缺陷。[配置与代码回退](../round3/README.md) · [冻结的连接策略](../round3/frozen.md) |
+| 11. 交付与复现 | 本轮主报告和各专题提供源码指纹、调用与改动、具体前置条件和 B/C 原文。服务说明含启动、合成凭证、请求与清理；载体和注册调度归档另有离线复算以及源码重放步骤。[第四轮结果、配置与回退](README.md) · [实际服务及重放](service.md) · [载体基准与复算](carriers.md) · [注册调度重放](dispatch-evidence.tar.gz) |
+
+## SDK 注册、Home 与传输入口
+
+- 本地 Manager 在完成凭证选择和请求拦截后，将自身作为 `Options.WebsocketRegistration` 传给 Codex 的同步、流式及 `VerifyInference` 调度。device WS 以实际选中的精确 auth ID、非零 `RegistrationEpoch` 和当前启用状态核对归属。独立的 `WebsocketAuthEnabled` 只读当前状态，先查精确本地 ID，再查当前执行会话的 Home 记录；它的计时只涵盖这一步。[本地同步与验证](../../../sdk/cliproxy/auth/conductor_execution.go) · [流式分派](../../../sdk/cliproxy/auth/conductor_stream.go) · [状态与注册轮次查询](../../../sdk/cliproxy/auth/conductor_selection.go) · [回调测量](auth-check.md)
+- 在真实 Manager 选中旧 epoch 1 后、executor 开始请求前，以相同 ID 重注册为 epoch 3。自动选择 WS、SDK 显式注册原生 WS executor 各组合 Execute/ExecuteStream、有无执行会话 ID，共 8 例。另 2 例为 `VerifyInference` 的流式和预期的同步回退。B 的 10 例均在回环接收端留下 1 次握手、1 帧及测试旧 bearer；两例验证虽在完成后返回 `credential_superseded`，旧凭证已被发送。C 的 10 次旧调用均在本地返回要求回放，握手和帧为 0；随后新注册逐例恰有 1 次握手、1 个 `response.create` 和新 bearer。完整帧和返回事件、记录原始多值头的观测夹具、四份 Go JSON 原文和离线比较器均已归档。[测试调用与断言](../../../internal/runtime/executor/codex_device_fingerprint_dispatch_epoch_test.go) · [SDK 调度证据与重放](dispatch-evidence.tar.gz)
+- 绕过 Manager 直接调用 SDK 时，调用方可显式传入注册检查器。使用没有检查器的新 Auth 快照独立拨号时，本地已知状态来自调用上下文和关闭通知；epoch 为零时保留精确 ID、主体及最终握手字段的兼容判断。直接 SDK 调用若复用已有受管连接，仍须通过该物理连接原有的注册检查。旧注册退役后，真实 parent 的 SDK 续接在同步及流式两个入口均只保留既有的 1 次握手和 1 帧，接着新注册以完整输入在连接 #2 恢复。[SDK 检查接口](../../../sdk/cliproxy/executor/types.go) · [物理连接写入](../../../internal/runtime/executor/codex_websockets_connection.go) · [两次中间失败及最终结果](transport.md)
+- Home 同步分支使用选中的 Home dispatch，stream 标记为 ephemeral。Home 记录的 ID 本身不能证明本地 Manager 的注册 epoch。C 的本地模拟 Home 生产者有 20 个首请求场景，涵盖凭证字段冲突、仅 Attributes、管理员开启或关闭、API-key，经 HTTP、HTTP stream、WS、WS stream 核对上游手中的 bearer、账号头、设备及非设备字段。WS 还验证第二次调用复用原物理连接和选中凭证，关闭后没有 in-flight 记录。远端生产者尚需确认 outer 与 SIWC 各自随版本发布，以及缺省/显式清空的表达。[Home 同步分派](../../../sdk/cliproxy/auth/conductor_home_execution.go) · [Home 回环夹具](../../../internal/runtime/executor/codex_device_fingerprint_home_dispatch_test.go) · [本轮实际结果](dispatch-evidence.tar.gz) · [生产者字段契约](../lifecycle/README.md)
+
+## 验证边界
+
+通用 SDK 的 `Manager.RemoveIf` 仍先去除 ID 两端空白，`Register/GetByID` 则使用原键。调用删除接口时的既有差异会影响只靠首尾空白区分的记录；device 的实时归属核验按精确 ID 处理。[首轮源码核查](../transport/README.md) · [通用删除入口](../../../sdk/cliproxy/auth/conductor_lifecycle.go)
+
+真实上游 OAuth、实际渠道 TLS/服务端兼容性和远端 Home 生产者尚无有效凭证或相应环境。参考项目的运行覆盖了实际 Forward 及回环 HTTP，其数据库迁移、Web UI 与 WS 池按源码对照；本次参考记录没有部署这些组件。短时压测可以复算给定速率、资源配额与观测窗口的结果；全天负载、不同平台/Go 版本和生产延迟 SLO 仍须另测。[本地参考范围](../reference/README.md) · [CPA 服务压测方法与原始波次](../commercial/README.md)

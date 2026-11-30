@@ -60,6 +60,92 @@ func TestCodexDeviceFingerprintLoginPlanProvenance(t *testing.T) {
 	}
 }
 
+func TestCodexDeviceFingerprintAccessOnlyReplacementOwnsIdentity(t *testing.T) {
+	const fileName = "replacement.json"
+	const target = "http://localhost/responses"
+	cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}}
+	claims := ojson.NewDocString(`{"https://api.openai.com/auth":{"chatgpt_account_id":"acc-team-1","chatgpt_user_id":"user-aaa","chatgpt_plan_type":"team"}}`)
+	oldToken := "e30." + base64.RawURLEncoding.EncodeToString(claims.Bytes()) + ".sig"
+	if err := claims.Set("https://api\\.openai\\.com/auth.chatgpt_user_id", "user-bbb"); err != nil {
+		t.Fatal(err)
+	}
+	newToken := "e30." + base64.RawURLEncoding.EncodeToString(claims.Bytes()) + ".sig"
+	stored := ojson.NewDocString(`{"type":"codex","access_token":"old","account_id":"acc-team-1","chatgpt_user_id":"user-aaa","plan_type":"free","plan_type_defaulted":true,"siwc":{"access_token":"independent"}}`)
+	if err := stored.Set("id_token", oldToken); err != nil {
+		t.Fatal(err)
+	}
+	const recordID = "c276b0c3-fb08-4c4f-abaa-ec20b7551804"
+	for _, tc := range []struct {
+		name       string
+		fields     map[string]any
+		wantAccess string
+		wantID     string
+	}{
+		{"settings-only", map[string]any{}, "old", "2d1c341a-5607-4894-ae5e-6cf59c2e7dde"},
+		{"explicit-free", map[string]any{"plan_type": "free"}, "old", "c2a63432-aabe-4908-8fe6-ec89af8327c9"},
+		{"explicit-claim-plan-free", map[string]any{"chatgpt_plan_type": "free"}, "old", "c2a63432-aabe-4908-8fe6-ec89af8327c9"},
+		{"new-member-in-token", map[string]any{"access_token": "new", "id_token": newToken}, "new", "fd5de10e-f853-4dd0-92f4-ece041b115a9"},
+		{"new-bearer-repeats-displaced-token", map[string]any{"access_token": newToken, "id_token": oldToken}, newToken, recordID},
+		{"new-bearer-explicit-member", map[string]any{"access_token": newToken, "id_token": oldToken, "account_id": "acc-team-1", "chatgpt_user_id": "user-aaa", "plan_type": "team"}, newToken, "2d1c341a-5607-4894-ae5e-6cf59c2e7dde"},
+		{"new-bearer-same-token-subject", map[string]any{"access_token": oldToken + "2", "id_token": oldToken}, oldToken + "2", "2d1c341a-5607-4894-ae5e-6cf59c2e7dde"},
+		{"new-workspace-without-member", map[string]any{"access_token": "new", "account_id": "workspace-b", "plan_type": "team"}, "new", recordID},
+		{"new-bearer-without-hints", map[string]any{"access_token": "new"}, "new", recordID},
+		{"new-bearer-without-member", map[string]any{"access_token": "new", "account_id": "acc-team-1", "plan_type": "team"}, "new", recordID},
+		{"same-bearer-new-token", map[string]any{"access_token": "old", "id_token": newToken}, "old", "fd5de10e-f853-4dd0-92f4-ece041b115a9"},
+		{"same-bearer-new-token-without-member", map[string]any{"id_token": makeTestCodexJWT("business", "acc-team-1")}, "old", recordID},
+		{"same-bearer-new-workspace", map[string]any{"account_id": "workspace-b", "plan_type": "team"}, "old", recordID},
+		{"clear-member", map[string]any{"chatgpt_user_id": ""}, "old", recordID},
+		{"clear-account", map[string]any{"account_id": nil}, "old", recordID},
+		{"clear-account-repeated-token", map[string]any{"account_id": "", "id_token": oldToken}, "old", recordID},
+		{"clear-account-and-token", map[string]any{"account_id": "", "id_token": nil}, "old", recordID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, fileName)
+			if err := os.WriteFile(path, stored.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			metadata := map[string]any{"type": "codex", "codex_device_fingerprint": "device"}
+			for key, value := range tc.fields {
+				metadata[key] = value
+			}
+			record := &coreauth.Auth{ID: fileName, Provider: "codex", Metadata: metadata}
+			store := NewFileTokenStore()
+			store.SetBaseDir(dir)
+			var warm helps.CodexDeviceResolver
+			before, err := store.List(t.Context())
+			if err != nil || len(before) != 1 {
+				t.Fatalf("initial auth count = %d: %v", len(before), err)
+			}
+			if got := warm.Resolve(cfg, before[0], false, target).ID; got != "2d1c341a-5607-4894-ae5e-6cf59c2e7dde" {
+				t.Fatalf("initial installation ID = %q", got)
+			}
+			if _, err := store.Save(t.Context(), record); err != nil {
+				t.Fatal(err)
+			}
+			reloaded, err := store.List(t.Context())
+			if err != nil || len(reloaded) != 1 {
+				t.Fatalf("reloaded %d records: %v", len(reloaded), err)
+			}
+			for _, snapshot := range []*coreauth.Auth{record, reloaded[0]} {
+				if snapshot.Metadata["access_token"] != tc.wantAccess {
+					t.Fatal("selected outer bearer changed during persistence")
+				}
+				var cold helps.CodexDeviceResolver
+				for _, resolver := range []*helps.CodexDeviceResolver{&cold, &warm} {
+					if got := resolver.Resolve(cfg, snapshot, false, target).ID; got != tc.wantID {
+						t.Errorf("saved installation ID = %q, want %q", got, tc.wantID)
+					}
+				}
+				siwc, _ := snapshot.Metadata["siwc"].(map[string]any)
+				if siwc["access_token"] != "independent" || snapshot.Metadata["codex_device_fingerprint"] != "device" {
+					t.Fatal("saving the outer credential lost independent SIWC or operator settings")
+				}
+			}
+		})
+	}
+}
+
 func TestCodexDeviceFingerprintLoginIgnoresForeignAccountClaims(t *testing.T) {
 	bundle := &codex.CodexAuthBundle{TokenData: codex.CodexTokenData{
 		IDToken: makeTestCodexJWT("team", "acc-team-1"), AccountID: "acc-test-2",

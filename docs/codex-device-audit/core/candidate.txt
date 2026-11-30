@@ -1,0 +1,81 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintBody/Off-4    	 1676641	       276.1 ns/op	       191.0 input-B	     368 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Off-4    	  786523	       484.6 ns/op	       191.0 input-B	     368 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Off-4    	 1000000	       559.6 ns/op	       191.0 input-B	     368 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Off-4    	 1000000	       286.7 ns/op	       191.0 input-B	     368 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Off-4    	 1274790	       267.6 ns/op	       191.0 input-B	     368 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/NoMetadata-4         	  504014	       568.9 ns/op	        64.00 input-B	     240 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/NoMetadata-4         	  622567	       538.2 ns/op	        64.00 input-B	     240 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/NoMetadata-4         	 1000000	       362.1 ns/op	        64.00 input-B	     240 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/NoMetadata-4         	 1000000	       295.6 ns/op	        64.00 input-B	     240 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/NoMetadata-4         	 1000000	       307.4 ns/op	        64.00 input-B	     240 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/AlreadyCorrect-4     	  367899	       817.6 ns/op	       257.0 input-B	     720 B/op	       4 allocs/op
+BenchmarkCodexDeviceFingerprintBody/AlreadyCorrect-4     	  350005	       920.5 ns/op	       257.0 input-B	     720 B/op	       4 allocs/op
+BenchmarkCodexDeviceFingerprintBody/AlreadyCorrect-4     	  234109	      1328 ns/op	       257.0 input-B	     720 B/op	       4 allocs/op
+BenchmarkCodexDeviceFingerprintBody/AlreadyCorrect-4     	  258957	      1338 ns/op	       257.0 input-B	     720 B/op	       4 allocs/op
+BenchmarkCodexDeviceFingerprintBody/AlreadyCorrect-4     	  283350	      1177 ns/op	       257.0 input-B	     720 B/op	       4 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Rewrite-4            	  195392	      1999 ns/op	       191.0 input-B	    2000 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Rewrite-4            	  177358	      3155 ns/op	       191.0 input-B	    2000 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Rewrite-4            	  151653	      2022 ns/op	       191.0 input-B	    2000 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Rewrite-4            	  161515	      2001 ns/op	       191.0 input-B	    2000 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Rewrite-4            	  174264	      1706 ns/op	       191.0 input-B	    2000 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Inject-4             	  480525	       601.8 ns/op	        64.00 input-B	     912 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Inject-4             	  528517	       566.1 ns/op	        64.00 input-B	     912 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Inject-4             	  589641	       570.4 ns/op	        64.00 input-B	     912 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Inject-4             	  587505	       564.2 ns/op	        64.00 input-B	     912 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/Inject-4             	  525922	       634.4 ns/op	        64.00 input-B	     912 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeMetadata-4      	   49035	      7084 ns/op	      8393 input-B	   20480 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeMetadata-4      	   56145	      5592 ns/op	      8393 input-B	   20480 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeMetadata-4      	   57594	      5315 ns/op	      8393 input-B	   20480 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeMetadata-4      	   59425	      4622 ns/op	      8393 input-B	   20480 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeMetadata-4      	   62917	      5363 ns/op	      8393 input-B	   20480 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryOff-4    	   20434	     13695 ns/op	    160925 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryOff-4    	   32700	      9384 ns/op	    160925 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryOff-4    	   35616	     11785 ns/op	    160925 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryOff-4    	   20161	     12668 ns/op	    160925 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryOff-4    	   30655	      9391 ns/op	    160925 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryNoMetadata-4         	    3404	     84874 ns/op	    160798 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryNoMetadata-4         	    3729	     87366 ns/op	    160798 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryNoMetadata-4         	    3668	     87878 ns/op	    160798 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryNoMetadata-4         	    3319	     85940 ns/op	    160798 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryNoMetadata-4         	    3430	     87950 ns/op	    160798 input-B	  164016 B/op	       2 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryRewrite-4            	    3116	     97693 ns/op	    160925 input-B	  165552 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryRewrite-4            	    3340	     97362 ns/op	    160925 input-B	  165552 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryRewrite-4            	    3165	    100997 ns/op	    160925 input-B	  165552 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryRewrite-4            	    3136	    103057 ns/op	    160925 input-B	  165552 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryRewrite-4            	    3202	    136257 ns/op	    160925 input-B	  165552 B/op	      14 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryInject-4             	    2437	    160186 ns/op	    160798 input-B	  164592 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryInject-4             	    2949	    111828 ns/op	    160798 input-B	  164592 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryInject-4             	    3013	    100676 ns/op	    160798 input-B	  164592 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryInject-4             	    3164	     96514 ns/op	    160798 input-B	  164592 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintBody/LargeHistoryInject-4             	    3392	    102567 ns/op	    160798 input-B	  164592 B/op	       7 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Off-4                         	 5393734	        56.21 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Off-4                         	 5117691	        58.64 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Off-4                         	 5383273	        69.89 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Off-4                         	 3213662	        88.80 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Off-4                         	 4110986	        94.93 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/WarmJWT-4                     	  115684	      2431 ns/op	    1440 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/WarmJWT-4                     	  123244	      2438 ns/op	    1440 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/WarmJWT-4                     	  147976	      2082 ns/op	    1440 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/WarmJWT-4                     	  252595	      1201 ns/op	    1440 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/WarmJWT-4                     	  252294	      1334 ns/op	    1440 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/ColdChurn-4                   	  197803	      1703 ns/op	    1756 B/op	      22 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/ColdChurn-4                   	  158347	      1663 ns/op	    1756 B/op	      22 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/ColdChurn-4                   	  170172	      1586 ns/op	    1756 B/op	      22 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/ColdChurn-4                   	  196941	      1578 ns/op	    1756 B/op	      22 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/ColdChurn-4                   	  211956	      1449 ns/op	    1756 B/op	      22 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Parallel64-4                  	  582991	       515.7 ns/op	    1458 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Parallel64-4                  	  615090	       510.4 ns/op	    1458 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Parallel64-4                  	  572240	       531.9 ns/op	    1457 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Parallel64-4                  	  518481	       504.8 ns/op	    1457 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintResolve/Parallel64-4                  	  571418	       711.5 ns/op	    1458 B/op	      12 allocs/op
+BenchmarkCodexDeviceFingerprintHandshake-4                           	  156663	      2129 ns/op	    1512 B/op	      24 allocs/op
+BenchmarkCodexDeviceFingerprintHandshake-4                           	  165043	      1908 ns/op	    1512 B/op	      24 allocs/op
+BenchmarkCodexDeviceFingerprintHandshake-4                           	  212971	      1599 ns/op	    1512 B/op	      24 allocs/op
+BenchmarkCodexDeviceFingerprintHandshake-4                           	  144255	      2222 ns/op	    1512 B/op	      24 allocs/op
+BenchmarkCodexDeviceFingerprintHandshake-4                           	  131774	      2459 ns/op	    1512 B/op	      24 allocs/op
+PASS
+ok  	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps	25.353s

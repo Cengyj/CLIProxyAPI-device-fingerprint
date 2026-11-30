@@ -1,0 +1,599 @@
+{
+  "baseline_commit": "b1d1f46e04c7afce1951712fe5af9b6cb4f40d71",
+  "report_date": "2026-11-30",
+  "timezone": "Asia/Shanghai",
+  "environment": {
+    "go": "go1.27.1",
+    "os": "macOS 27.2.1",
+    "target": "darwin/arm64",
+    "cpu": "Apple M6"
+  },
+  "counting": "按 go test -json 的终态事件统计。顶层包含不带斜线的 Test 与 Fuzz 目标；subtests 包含所有带斜线的嵌套用例与 fuzz seed。未出现的计数为零。包级 skip 表示没有测试文件。固定重复运行按实际次数统计。",
+  "full_repository": {
+    "baseline": {
+      "command": "go test -mod=readonly -json ./...",
+      "go_json_filename": "baseline-full.jsonl",
+      "sha256": "d11cd8d52c7982092f894171f553cde4b412ba421bccfe00103f5524e4e8fc84",
+      "started": "2026-11-30T03:09:26.536758+08:00",
+      "finished": "2026-11-30T03:10:35.968166+08:00",
+      "packages": {
+        "pass": 110,
+        "skip": 28
+      },
+      "top_level": {
+        "pass": 11523,
+        "skip": 16
+      },
+      "subtests": {
+        "pass": 19855
+      },
+      "tests_skipped": 16,
+      "packages_with_no_matching_tests": [
+        "internal/translator"
+      ],
+      "fuzz_targets_in_top_level": [
+        "internal/runtime/executor/helps::FuzzParseClaudeCodeUserAgent",
+        "internal/runtime/executor/helps::FuzzPrefilterMatchesReference",
+        "internal/runtime/executor/helps::FuzzCodexDeviceFingerprintPayload",
+        "internal/runtime/executor::FuzzRemapOAuthToolNamesWithBatchedEditsMatchesLegacy"
+      ]
+    },
+    "intermediate": {
+      "go_json_filename": "candidate-full.jsonl",
+      "sha256": "134c4b7731f3556dbb3c924851b9b6c16b093225c043cb8057c726012f92ebc7",
+      "started": "2026-11-30T03:26:26.538075+08:00",
+      "finished": "2026-11-30T03:29:03.79742+08:00",
+      "packages": {
+        "pass": 109,
+        "skip": 28,
+        "fail": 1
+      },
+      "top_level": {
+        "pass": 11529,
+        "skip": 16,
+        "fail": 2
+      },
+      "subtests": {
+        "pass": 19897,
+        "fail": 2
+      },
+      "tests_skipped": 16,
+      "packages_with_no_matching_tests": [
+        "internal/translator"
+      ],
+      "fuzz_targets_in_top_level": [
+        "internal/runtime/executor/helps::FuzzParseClaudeCodeUserAgent",
+        "internal/runtime/executor/helps::FuzzPrefilterMatchesReference",
+        "internal/runtime/executor/helps::FuzzCodexDeviceFingerprintPayload",
+        "internal/runtime/executor::FuzzRemapOAuthToolNamesWithBatchedEditsMatchesLegacy"
+      ]
+    },
+    "final": {
+      "command": "go test -mod=readonly -json ./... -count=1",
+      "go_json_filename": "final-full.jsonl",
+      "sha256": "ccce84e0e3b1152a08d5aa5cbd54dbdbcbf3929268ea54c066f3ed167524dfe6",
+      "started": "2026-11-30T03:33:34.796504+08:00",
+      "finished": "2026-11-30T03:35:48.644977+08:00",
+      "packages": {
+        "pass": 109,
+        "skip": 28,
+        "fail": 1
+      },
+      "top_level": {
+        "pass": 11530,
+        "skip": 16,
+        "fail": 1
+      },
+      "subtests": {
+        "pass": 19904,
+        "fail": 1
+      },
+      "tests_skipped": 16,
+      "packages_with_no_matching_tests": [
+        "internal/translator"
+      ],
+      "fuzz_targets_in_top_level": [
+        "internal/runtime/executor/helps::FuzzParseClaudeCodeUserAgent",
+        "internal/runtime/executor/helps::FuzzPrefilterMatchesReference",
+        "internal/runtime/executor/helps::FuzzCodexDeviceFingerprintPayload",
+        "internal/runtime/executor::FuzzRemapOAuthToolNamesWithBatchedEditsMatchesLegacy"
+      ]
+    },
+    "uncached_baseline": {
+      "go_json_filename": "baseline-full-uncached.jsonl",
+      "command": "go test -mod=readonly -json ./... -count=1",
+      "sha256": "987d2f3019e4b16657b4df1ea432c996b59a5faa9c07a5580b40f65610fee95b",
+      "started": "2026-11-30T03:39:18.692084+08:00",
+      "finished": "2026-11-30T03:42:37.446599+08:00",
+      "packages": {
+        "pass": 110,
+        "skip": 28
+      },
+      "top_level": {
+        "pass": 11523,
+        "skip": 16
+      },
+      "subtests": {
+        "pass": 19855
+      },
+      "tests_skipped": 16,
+      "packages_with_no_matching_tests": [
+        "internal/translator"
+      ],
+      "cached_packages": [],
+      "fuzz_targets_in_top_level": [
+        "internal/runtime/executor/helps::FuzzParseClaudeCodeUserAgent",
+        "internal/runtime/executor/helps::FuzzPrefilterMatchesReference",
+        "internal/runtime/executor/helps::FuzzCodexDeviceFingerprintPayload",
+        "internal/runtime/executor::FuzzRemapOAuthToolNamesWithBatchedEditsMatchesLegacy"
+      ]
+    }
+  },
+  "targeted": {
+    "baseline": {
+      "command": "go test -mod=readonly -json ./internal/config ./internal/watcher/diff ./internal/watcher/synthesizer ./internal/auth/codex ./internal/runtime/executor/helps ./internal/runtime/executor ./sdk/auth ./sdk/cliproxy ./sdk/cliproxy/auth -run 'CodexDeviceFingerprint' -count=1",
+      "go_json_filename": "before-tests.jsonl",
+      "sha256": "c42b4b133ff82771ce8240dd6d56e9b15cae2a5b8dfeb840fc9e33dcc84d4259",
+      "started": "2026-11-30T02:44:27.179163+08:00",
+      "finished": "2026-11-30T02:44:37.921903+08:00",
+      "packages": {
+        "pass": 9
+      },
+      "top_level": {
+        "pass": 156
+      },
+      "subtests": {
+        "pass": 1125
+      },
+      "tests_skipped": 0,
+      "packages_with_no_matching_tests": [],
+      "fuzz_targets_in_top_level": [
+        "internal/runtime/executor/helps::FuzzCodexDeviceFingerprintPayload"
+      ]
+    },
+    "final": {
+      "command": "go test -mod=readonly -json ./internal/config ./internal/watcher/diff ./internal/watcher/synthesizer ./internal/auth/codex ./internal/runtime/executor/helps ./internal/runtime/executor ./sdk/auth ./sdk/cliproxy ./sdk/cliproxy/auth -run 'CodexDeviceFingerprint' -count=1",
+      "go_json_filename": "final-feature.jsonl",
+      "sha256": "4535c9f72c225e98d4e888b9dec4768d9acc4f4633471b7dde8724fbe30011d5",
+      "started": "2026-11-30T03:34:29.335845+08:00",
+      "finished": "2026-11-30T03:34:38.618502+08:00",
+      "packages": {
+        "pass": 9
+      },
+      "top_level": {
+        "pass": 164
+      },
+      "subtests": {
+        "pass": 1175
+      },
+      "tests_skipped": 0,
+      "packages_with_no_matching_tests": [],
+      "fuzz_targets_in_top_level": [
+        "internal/runtime/executor/helps::FuzzCodexDeviceFingerprintPayload"
+      ],
+      "passed_top_level_by_package": {
+        "internal/config": 5,
+        "internal/watcher/diff": 2,
+        "internal/auth/codex": 4,
+        "internal/watcher/synthesizer": 2,
+        "internal/runtime/executor/helps": 48,
+        "sdk/auth": 5,
+        "internal/runtime/executor": 86,
+        "sdk/cliproxy/auth": 2,
+        "sdk/cliproxy": 10
+      }
+    },
+    "final_barriers": {
+      "command": "go test -mod=readonly -json ./internal/runtime/executor/helps ./internal/runtime/executor -run '^(TestPayloadRulesMatchFinalBodyAndTrackPaths|TestFinalizePayloadDocCrossMethodPipeline|TestCodexSessionInstructionsHTTP|TestCodexSessionInstructionsWebsocket|TestCodexDuplexSteerPayloadBarrier)$' -count=1",
+      "go_json_filename": "final-barriers.jsonl",
+      "sha256": "7521e0006fd3dd28964ebe39b9be2b07ebcf39d8757f5394dd7abe2dca27065c",
+      "started": "2026-11-30T03:33:36.345313+08:00",
+      "finished": "2026-11-30T03:34:27.733283+08:00",
+      "packages": {
+        "pass": 2
+      },
+      "top_level": {
+        "pass": 5
+      },
+      "subtests": {
+        "pass": 9
+      },
+      "tests_skipped": 0,
+      "packages_with_no_matching_tests": [],
+      "selected_names": [
+        "TestPayloadRulesMatchFinalBodyAndTrackPaths",
+        "TestFinalizePayloadDocCrossMethodPipeline",
+        "TestCodexSessionInstructionsHTTP",
+        "TestCodexSessionInstructionsWebsocket",
+        "TestCodexDuplexSteerPayloadBarrier"
+      ]
+    },
+    "final_race": {
+      "command": "go test -race -mod=readonly -json ./internal/config ./internal/watcher ./internal/watcher/diff ./internal/watcher/synthesizer ./internal/auth/codex ./internal/runtime/executor/helps ./internal/runtime/executor ./sdk/auth ./sdk/cliproxy ./sdk/cliproxy/auth -run 'CodexDeviceFingerprint|^TestInterruptExecutionSession|^TestCodexWebsocketWriteLoss|CodexRefresh|MergeRefreshed|ConfigWatch|ConfigReload' -count=1",
+      "go_json_filename": "final-race.jsonl",
+      "sha256": "a6a2addf5e066c587cf2ce3252506373f2b3cad55b7bdffe1f04257e52c793da",
+      "started": "2026-11-30T03:37:19.050623+08:00",
+      "finished": "2026-11-30T03:37:35.603544+08:00",
+      "packages": {
+        "pass": 10
+      },
+      "top_level": {
+        "pass": 189
+      },
+      "subtests": {
+        "pass": 1222
+      },
+      "tests_skipped": 0,
+      "packages_with_no_matching_tests": [],
+      "fuzz_targets_in_top_level": [
+        "internal/runtime/executor/helps::FuzzCodexDeviceFingerprintPayload"
+      ],
+      "passed_top_level_by_package": {
+        "internal/watcher/diff": 2,
+        "internal/watcher/synthesizer": 2,
+        "internal/auth/codex": 5,
+        "internal/config": 5,
+        "internal/watcher": 7,
+        "internal/runtime/executor/helps": 49,
+        "sdk/auth": 6,
+        "sdk/cliproxy/auth": 4,
+        "sdk/cliproxy": 13,
+        "internal/runtime/executor": 96
+      }
+    }
+  },
+  "full_repository_skips": {
+    "description": "四次完整回归的跳过测试、无测试文件包和无匹配测试包清单分别一致。internal/translator 只有包级通过记录，无功能测试匹配。",
+    "tests": [
+      {
+        "test": "internal/auth/devin::TestLiveDevinUserStatus",
+        "reason": "user_status_test.go:197: skipping live test; set CPA_LIVE_TEST=true to run"
+      },
+      {
+        "test": "internal/pluginhost::TestShadowHelperCopyPlugin",
+        "reason": "shadow_test.go:737: shadow copy helper process entry point"
+      },
+      {
+        "test": "internal/pluginhost::TestShadowHelperHoldLockAndExit",
+        "reason": "shadow_test.go:782: crash lock helper entry point"
+      },
+      {
+        "test": "internal/pluginhost::TestShadowHelperProcessExits",
+        "reason": "shadow_test.go:708: helper process entry point"
+      },
+      {
+        "test": "internal/pluginhost::TestShadowHelperProcessWaits",
+        "reason": "shadow_test.go:798: waiting helper process entry point"
+      },
+      {
+        "test": "internal/runtime/executor/helps::TestClaudeCodeTLSClientHelloCapture",
+        "reason": "utls_client_test.go:363: CPA_TLS_FP_PROXY is not set"
+      },
+      {
+        "test": "internal/signature::TestDetectSignatureProvider_KimiProbeDoesNotDisturbCatalog",
+        "reason": "kimi_validation_test.go:326: signature catalog missing; see .agents/skills/cpa-signature-catalog-and-collection"
+      },
+      {
+        "test": "internal/signature::TestDetectSignatureProvider_NeverClassifiesGrok",
+        "reason": "grok_validation_test.go:383: grok encrypted_content corpus missing; run docs/native-prompt-capture/scripts/harvest-grok-encrypted-content.sh"
+      },
+      {
+        "test": "internal/signature::TestInspectGrokEncryptedContent_NativeSamples",
+        "reason": "grok_validation_test.go:21: grok encrypted_content corpus missing; run docs/native-prompt-capture/scripts/harvest-grok-encrypted-content.sh"
+      },
+      {
+        "test": "internal/signature::TestInspectGrokEncryptedContent_RejectsAgyGeminiThoughtSignatures",
+        "reason": "grok_validation_test.go:48: agy gemini corpus missing; run harvest_agy_gemini_signatures.py"
+      },
+      {
+        "test": "internal/signature::TestInspectKimiThinkingSignature_NativeCorpus",
+        "reason": "kimi_validation_test.go:305: kimi signature corpus missing; see .agents/skills/cpa-signature-catalog-and-collection"
+      },
+      {
+        "test": "internal/signature::TestIsValidGeminiThoughtSignature_AgyNativeSamples",
+        "reason": "gemini_validation_test.go:618: agy gemini corpus missing; run docs/native-prompt-capture/scripts/harvest_agy_gemini_signatures.py"
+      },
+      {
+        "test": "internal/store::TestPostgresConcurrentConfigBootstrapAndCAS",
+        "reason": "postgres_config_integration_test.go:24: requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation"
+      },
+      {
+        "test": "internal/store::TestPostgresConcurrentInitialRefreshClaims",
+        "reason": "postgres_refresh_integration_test.go:66: requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation"
+      },
+      {
+        "test": "internal/store::TestPostgresConfigRejectsUTF16BeforePublish",
+        "reason": "postgres_config_integration_test.go:108: requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation"
+      },
+      {
+        "test": "internal/store::TestPostgresPersistConfigRejectsStaleMirror",
+        "reason": "postgres_config_integration_test.go:90: requires opt-in CLIPROXY_TEST_POSTGRES=1 and a non-root Unix PostgreSQL installation"
+      }
+    ],
+    "packages_with_no_test_files": [
+      "cmd/validate_codex_models",
+      "examples/custom-provider",
+      "examples/http-request",
+      "examples/translator",
+      "internal/access",
+      "internal/access/config_access",
+      "internal/antigravitycatalog",
+      "internal/auth/empty",
+      "internal/auth/vertex",
+      "internal/browser",
+      "internal/buildinfo",
+      "internal/constant",
+      "internal/interfaces",
+      "internal/signature/signaturetest",
+      "internal/thinking/provider/codex",
+      "internal/thinking/provider/gemini",
+      "internal/thinking/provider/interactions",
+      "internal/thinking/provider/kimi",
+      "internal/thinking/provider/openai",
+      "internal/thinking/provider/xai",
+      "internal/translator/gemini/common",
+      "internal/translator/translator",
+      "sdk/api",
+      "sdk/auth/copilot",
+      "sdk/cliproxy/pipeline",
+      "sdk/config",
+      "sdk/logging",
+      "sdk/translator/builtin"
+    ],
+    "packages_with_no_matching_tests": [
+      "internal/translator"
+    ]
+  },
+  "intermediate_failures": [
+    {
+      "issue": "WS 测试的参数使用 cliproxyauth.Auth 时缺少导入，executor 测试包编译失败。",
+      "logs": [
+        "barriers.jsonl",
+        "core-feature.jsonl"
+      ],
+      "diagnostic": "internal/runtime/executor/codex_device_fingerprint_acceptance_ws_test.go:158:72: undefined: cliproxyauth",
+      "resolution": "补全测试导入后的两个包均通过最终顺序边界和专项。"
+    },
+    {
+      "issue": "首版严格比较注册 epoch，文件刚合成的 epoch 0 与已登记的同一成员握手误报 426。",
+      "logs": [
+        "core-feature.jsonl",
+        "core-feature-complete.jsonl"
+      ],
+      "failed_subtests": [
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/same-member/stream=false",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/same-member/stream=true",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/oidc-same-member/stream=false",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/oidc-same-member/stream=true",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/oidc-bearer-same-member/stream=false",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/oidc-bearer-same-member/stream=true",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/bearer-same-member/stream=false",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/bearer-same-member/stream=true",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/bearer-same-member-omitted-id/stream=false",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/bearer-same-member-omitted-id/stream=true",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/native-codex-uses-outer/stream=false",
+        "internal/runtime/executor/helps::TestCodexDeviceFingerprintHomeSIWCWebsocketSubject/native-codex-uses-outer/stream=true"
+      ],
+      "diagnostic": "home_refresh_siwc_websocket_test.go:216: upstream_http_replay_required",
+      "resolution": "epoch 0 走未知来源兼容验证，仍检查确切记录、主体和最终握手；已知序号保留到下一次登记。最终专项和 race 通过。"
+    },
+    {
+      "issue": "Git store 恢复测试发现保存无历史身份的文件时，首版清理逻辑多写了空身份字段。",
+      "logs": [
+        "candidate-full.jsonl",
+        "baseline-store.jsonl"
+      ],
+      "failures": [
+        {
+          "test": "internal/store::TestGitTokenStoreCorruptionRecoveryUsesLatestRemoteAuthTree/modification",
+          "assertion": "gitstore_test.go:1395: remote file auths/victim.json contents = \"{\\\"access_token\\\":\\\"remote-new\\\",\\\"account_id\\\":null,\\\"chatgpt_user_id\\\":null,\\\"disabled\\\":false,\\\"id_token\\\":null,\\\"type\\\":\\\"codex\\\"}\", want \"{\\\"access_token\\\":\\\"remote-new\\\",\\\"disabled\\\":false,\\\"type\\\":\\\"codex\\\"}\""
+        },
+        {
+          "test": "internal/store::TestGitTokenStoreCorruptionRecoveryPreservesOnlyNonConflictingLocalChanges/same-path_conflict",
+          "assertion": "gitstore_test.go:1467: remote file auths/victim.json contents = \"{\\\"access_token\\\":\\\"remote-new\\\",\\\"account_id\\\":null,\\\"chatgpt_user_id\\\":null,\\\"disabled\\\":false,\\\"id_token\\\":null,\\\"type\\\":\\\"codex\\\"}\", want \"{\\\"access_token\\\":\\\"remote-new\\\",\\\"disabled\\\":false,\\\"type\\\":\\\"codex\\\"}\""
+        }
+      ],
+      "baseline_targeted": {
+        "go_json_filename": "baseline-store.jsonl",
+        "sha256": "9f1ac5bdfc91626d0b5b4844657d5effdc352b8c82f932ee642320351725c879",
+        "started": "2026-11-30T03:29:29.513943+08:00",
+        "finished": "2026-11-30T03:29:32.552338+08:00",
+        "packages": {
+          "pass": 1
+        },
+        "top_level": {
+          "pass": 2
+        },
+        "subtests": {
+          "pass": 4
+        },
+        "tests_skipped": 0,
+        "packages_with_no_matching_tests": []
+      },
+      "resolution": "收窄写入条件后，最终全库中 internal/store 的两个恢复测试均通过。"
+    },
+    {
+      "issue": "首版修复尚未处理显式 free 与重复旧 ID token 两种轮替输入。",
+      "logs": [
+        "independent-access.log",
+        "lifecycle/evidence.json"
+      ],
+      "resolution": "新增来源与继承测试覆盖这些输入，最终专项和 race 通过。"
+    }
+  ],
+  "open_full_repository_failure": {
+    "failed": [
+      {
+        "test": "internal/runtime/executor::TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure/stream_end",
+        "assertion": "aistudio_executor_test.go:804: timed out waiting for conductor result"
+      }
+    ],
+    "observations": {
+      "baseline_ten_repetitions": {
+        "go_json_filename": "flake-before.jsonl",
+        "sha256": "10bf4731c4c250ecf18da747dc131fa720cda3f87f2ca782f1516c055989aaba",
+        "started": "2026-11-30T03:37:52.067113+08:00",
+        "finished": "2026-11-30T03:37:52.643073+08:00",
+        "packages": {
+          "pass": 1
+        },
+        "top_level": {
+          "pass": 10
+        },
+        "subtests": {
+          "pass": 20
+        },
+        "tests_skipped": 0,
+        "packages_with_no_matching_tests": [],
+        "passed_top_level_by_package": {
+          "internal/runtime/executor": 10
+        }
+      },
+      "candidate_ten_repetitions": {
+        "go_json_filename": "flake-after.jsonl",
+        "sha256": "69bf21c1fa4477c8576b12979c501ecd05f7fd82d977e9d5f46f396a23e58b4f",
+        "started": "2026-11-30T03:37:52.068545+08:00",
+        "finished": "2026-11-30T03:37:55.479602+08:00",
+        "packages": {
+          "fail": 1
+        },
+        "top_level": {
+          "fail": 1,
+          "pass": 9
+        },
+        "subtests": {
+          "fail": 1,
+          "pass": 19
+        },
+        "tests_skipped": 0,
+        "packages_with_no_matching_tests": [],
+        "passed_top_level_by_package": {
+          "internal/runtime/executor": 9
+        }
+      }
+    },
+    "attribution": "该测试注册 AIStudio executor、模拟 WS relay，取消 Claude 流后等待通用 Manager 的 OnResult。两版相关路径源码相同。默认调度下候选自然复现，固定单 CPU 的二十对均通过。受控安排相同事件顺序后，两版均在原断言超时；此次超时可由起始版本已有的取消与终止事件顺序触发。自然复现频率的差异没有统计结论，最终未加观测的候选全库记录仍为失败。",
+    "forced_order_diagnostic": {
+      "method": "临时 Go overlay 只加入同步观测。公开流关闭且失败 usage 已发布之后，允许 executor 发送终止 Err。记录送出结果，并执行原 OnResult 断言。",
+      "results": {
+        "before": {
+          "stream_end": "fail",
+          "http_resp": "pass",
+          "terminal_err_send": "sent",
+          "assertion": "timed out waiting for conductor result",
+          "jsonl_sha256": "fed24c11eeb41a51af6cc8aecddc3b212452af081c3c9e95f1ca2f477f27bebc"
+        },
+        "after": {
+          "stream_end": "fail",
+          "http_resp": "pass",
+          "terminal_err_send": "sent",
+          "assertion": "timed out waiting for conductor result",
+          "jsonl_sha256": "c6286de25125dc6f036135beedd6a7bdcc8bc0b6f3207a82c7a1207459ade165"
+        }
+      },
+      "distinction": "两次运行演示可达的事件顺序，独立于默认调度、固定单 CPU 的自然发生频率。",
+      "archive": "lifecycle/aistudio-cancel.json.gz",
+      "archive_sha256": "764dfc875c5e9e8465667a4f55d62325a5428227d0e0585f5d567d2198f6ccce"
+    },
+    "fixed_cpu_20_matched_pairs": {
+      "GOMAXPROCS": 1,
+      "test_args": [
+        "-test.run=^TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure$",
+        "-test.count=1",
+        "-test.timeout=45s",
+        "-test.parallel=1",
+        "-test.v"
+      ],
+      "order": "Adjacent AB/BA, new test process for every sample, same cwd and executable path",
+      "executables_sha256": {
+        "before": "68bfe907e47e2cfda1eb79fee9414d38f39e8ee9b64224a7db2498a38da5f84d",
+        "after": "3910f7cc35200aeb4696dab9f5a462bb7134e7f8d923574c52c8869d06956d81"
+      },
+      "observations": {
+        "before": {
+          "pass": 20
+        },
+        "after": {
+          "pass": 20
+        }
+      },
+      "runs_jsonl_sha256": "a91b9c770a5e763409a7067d61c44080ee1633ca07642f73eaa7586c7e868755"
+    },
+    "identical_sources_sha256": {
+      "internal/runtime/executor/aistudio_executor.go": "5c16a01b5b5a5ab304c24bbba2ef2d7969337e4238dd3d97c4b9365733588229",
+      "internal/runtime/executor/aistudio_executor_test.go": "3cfcaeda86b1c2d41516ab44b7ed65913f53fdaf18e8e26a72365c7cba39612c",
+      "internal/runtime/executor/gemini_executor_test.go": "d1b591fc554e1c4c699466bf607844329491b6276dbcb3e58fe1ea97f01b97d9",
+      "internal/runtime/executor/helps/apply_patch.go": "257b306e2bd32ee9790ebca8e14009511c89e9c76c42ff18b2b5c91c855722a4",
+      "sdk/cliproxy/auth/conductor_stream.go": "e2e067b21ca57a585306d43c246f8f1996ba678d64b8bd861b1ae4e75054e0fe",
+      "sdk/cliproxy/auth/conductor_cooldown.go": "021b2100eb5f85baf8690d3bd49f190dcd3bf66310d1faa4329fb321dc7ac8f6",
+      "sdk/cliproxy/auth/conductor_execution.go": "83ae01038e58d88a0b965ce19a19be65b4ac900c3a53889e5d74b4a0445430ea"
+    }
+  },
+  "fuzz": {
+    "replay": "go test -mod=readonly ./internal/runtime/executor/helps -run '^$' -fuzz '^FuzzCodexDeviceFingerprintPayload$' -fuzztime=30s -parallel=3",
+    "log": "fuzz.log",
+    "sha256": "396dae38196aeb083ca98095192a72ea2b38ef77f60ff019103c66f08b20bc61",
+    "initial_seeds": 335,
+    "workers": 3,
+    "fuzz_seconds": 30,
+    "package_elapsed_seconds": 31.696,
+    "executions": 263406,
+    "new_interesting": 4,
+    "failures": 0,
+    "status": "pass"
+  },
+  "vet": {
+    "command": "go vet -mod=readonly ./internal/config ./internal/watcher ./internal/watcher/diff ./internal/watcher/synthesizer ./internal/auth/codex ./internal/runtime/executor/helps ./internal/runtime/executor ./sdk/auth ./sdk/cliproxy ./sdk/cliproxy/auth ./internal/store",
+    "exit_code": 0,
+    "diagnostics": []
+  },
+  "server_build": {
+    "command": "go build -mod=readonly -o \"$tmp/test-output\" ./cmd/server",
+    "sha256": "7f6e098e1a517f4b35179aa41a13d7f5f91458f94760df7e818600c95ba400a9",
+    "exit_code": 0,
+    "temporary_binary_removed": true
+  },
+  "whitespace_check": {
+    "command": "git diff --check",
+    "exit_code": 0
+  },
+  "expected_baseline_failures": {
+    "identity_wire_and_headers": [
+      "core/baseline-bearer.txt",
+      "core/baseline-wire.txt",
+      "core/baseline-order.txt",
+      "core/baseline-header.txt"
+    ],
+    "websocket_registration_and_mode_loss": "transport/regressions.json",
+    "persisted_credentials": "lifecycle/evidence.json"
+  },
+  "reference": {
+    "go_json_filename": "ref-tests.jsonl",
+    "sha256": "f29da4aef5834451a679da6632f9c14028d523040f2541acb698306e5a7f3ab4",
+    "started": "2026-11-30T02:46:19.833251+08:00",
+    "finished": "2026-11-30T02:46:21.371973+08:00",
+    "packages": {
+      "pass": 1
+    },
+    "top_level": {
+      "pass": 5
+    },
+    "subtests": {
+      "pass": 11
+    },
+    "tests_skipped": 0,
+    "packages_with_no_matching_tests": [],
+    "selected_names": [
+      "TestAccountServiceCreateAndUpdateCodexSeedLifecycle",
+      "TestGetCodexFingerprintMode",
+      "TestApplyCodexFingerprintHeaders_DeviceMode",
+      "TestApplyCodexFingerprintClientMetadata_DeviceMode",
+      "TestOpenAIGatewayService_Forward_WSv2_CodexFingerprintHandshakeBodyParityAndDefaultCacheKey"
+    ],
+    "forwarding_evidence": "reference/README.md"
+  },
+  "not_executed": [
+    "真实上游 OAuth、SIWC 与模型服务的请求，用户已确认没有有效凭证。",
+    "参考项目完整数据库及 Redis 服务部署。本次参考 HTTP 比较覆盖实际 gateway 转发代码、测试 seed 和真实回环出站，WS 使用原项目专项测试。"
+  ]
+}

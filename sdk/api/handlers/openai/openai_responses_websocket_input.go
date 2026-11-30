@@ -16,7 +16,6 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -246,12 +245,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocketInterrupt(ctx conte
 		return fmt.Errorf("upstream executor does not support response.interrupt")
 	}
 	ctx = cliproxyexecutor.WithWebsocketAuthCheck(ctx, func(authID string) bool {
-		// Home runtime credentials live on the execution session, not in the global map.
-		auth, found := h.AuthManager.GetByID(authID)
-		if !found || auth == nil {
-			auth, found = h.AuthManager.GetExecutionSessionAuthByID(sessionID, authID)
-		}
-		return found && auth != nil && !auth.Disabled && auth.Status != coreauth.StatusDisabled
+		return h.AuthManager.WebsocketAuthEnabled(sessionID, authID)
 	})
 	return sender.InterruptExecutionSession(ctx, sessionID, payload)
 }

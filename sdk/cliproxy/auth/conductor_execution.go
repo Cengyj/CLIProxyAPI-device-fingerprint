@@ -1387,6 +1387,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				}
 				return cliproxyexecutor.Response{}, errIntercept
 			}
+			if provider == "codex" {
+				execOpts.WebsocketRegistration = m
+			}
 			execReq = attachResolvedExecutionModelInfo(routing, execReq, auth, routeModel, upstreamModel, restoreExecutionModel)
 			var activeAuth atomic.Pointer[Auth]
 			activeAuth.Store(auth)
@@ -4072,6 +4075,10 @@ func (m *Manager) VerifyInference(ctx context.Context, id, model string) (*Auth,
 		OriginalRequest: payload,
 		Headers:         http.Header{"X-Session-Id": {sessionID}},
 		Metadata:        map[string]any{cliproxyexecutor.CanonicalSessionIDMetadataKey: sessionID},
+	}
+
+	if provider == "codex" {
+		opts.WebsocketRegistration = m
 	}
 
 	baseCtx := ctx
