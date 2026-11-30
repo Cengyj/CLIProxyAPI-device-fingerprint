@@ -26,18 +26,24 @@ func FuzzCodexDeviceFingerprintPayload(f *testing.F) {
 		f.Add(metadata, true, false, true)
 		f.Add(metadata, false, false, false)
 	}
-	f.Fuzz(func(t *testing.T, metadata string, inject, siwc, control bool) {
+	f.Fuzz(func(t *testing.T, metadata string, enabled, siwc, control bool) {
 		if len(metadata) > 32768 || !ojson.Valid(metadata) {
 			return
 		}
 		raw := []byte(`{"client_metadata":` + metadata + `,"keep":900719925474099312345,"input":[{"text":"unchanged"}]}`)
 		const id = "11111111-2222-4333-8444-555555555555"
-		policy := CodexDevicePolicy{Enabled: true, ID: id, InjectMissing: inject, SIWC: siwc}
+		policy := CodexDevicePolicy{Enabled: enabled, ID: id, SIWC: siwc}
 		doc := ojson.NewDoc(raw)
 		if err := policy.ApplyDoc(doc, control, raw); err != nil {
 			t.Fatal(err)
 		}
 		wire := append([]byte(nil), doc.Bytes()...)
+		if !enabled {
+			if !bytes.Equal(raw, wire) {
+				t.Fatal("off changed the request")
+			}
+			return
+		}
 		if !ojson.ValidBytes(wire) {
 			t.Fatal("convergence produced invalid JSON")
 		}
@@ -48,23 +54,12 @@ func FuzzCodexDeviceFingerprintPayload(f *testing.F) {
 		}
 		before, after := ojson.GetBytes(raw, "client_metadata"), ojson.GetBytes(wire, "client_metadata")
 		if !before.IsObject() {
-			// Non-object client_metadata normalization behavior:
-			// inject=true (and not SIWC/control): normalize to {} and inject installation ID
-			// inject=false or SIWC or control: leave unchanged (passthrough)
-			shouldNormalize := inject && !siwc && !control
-			if shouldNormalize {
-				// Should be normalized to object with installation ID
-				if !after.IsObject() {
-					t.Fatal("non-object metadata not normalized to object when inject=true")
+			if !siwc && !control {
+				if !after.IsObject() || after.Get("x-codex-installation-id").String() != id {
+					t.Fatal("ordinary OAuth request is missing the selected installation ID")
 				}
-				if after.Get("x-codex-installation-id").String() != id {
-					t.Fatal("normalized metadata missing or incorrect installation ID when inject=true")
-				}
-			} else {
-				// Should remain unchanged when inject=false or SIWC or control
-				if before.Raw != after.Raw {
-					t.Fatal("non-object metadata changed when inject=false or SIWC or control")
-				}
+			} else if before.Raw != after.Raw {
+				t.Fatal("SIWC or control changed non-object metadata")
 			}
 		} else {
 			unknown := func(value ojson.Result) []string {
@@ -103,7 +98,7 @@ func FuzzCodexDeviceFingerprintPayload(f *testing.F) {
 				return true
 			})
 			want := 0
-			if countBefore > 0 || (inject && !siwc && !control) {
+			if countBefore > 0 || (!siwc && !control) {
 				want = 1
 			}
 			if countAfter != want {

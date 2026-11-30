@@ -17,15 +17,14 @@ func TestCodexDeviceFingerprintWebsocketHeadersUseSelectedAttempt(t *testing.T) 
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", mode, stream), func(t *testing.T) {
 				peer, frames, _ := newCodexDeviceWSServer(t)
-				inject := true
 				e := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{
-					DeviceFingerprintMode: mode, DeviceFingerprintInjectMissing: &inject,
+					DeviceFingerprintMode: mode,
 				}})
 				e.store = &codexWebsocketSessionStore{}
 				defer e.CloseExecutionSession(t.Name())
 				opts := managedInstructionsOptions(t)
 				opts.Headers.Set("X-Codex-Turn-Metadata", `{"installation_id":"client","turn_id":"keep"}`)
-				stale := helps.CodexDevicePolicy{Enabled: true, ID: codexDeviceTestB, SIWC: true, InjectMissing: true}
+				stale := helps.CodexDevicePolicy{Enabled: true, ID: codexDeviceTestB, SIWC: true}
 				ctx := helps.WithCodexDevicePolicy(t.Context(), stale)
 				if err := runCodexDeviceWSTurn(t, e, ctx, codexDeviceWSAuth(peer.URL), opts,
 					`{"input":[],"client_metadata":{"x-codex-installation-id":"client"}}`, stream); err != nil {
@@ -48,15 +47,10 @@ func TestCodexDeviceFingerprintWebsocketHeadersUseSelectedAttempt(t *testing.T) 
 }
 
 func BenchmarkCodexDeviceFingerprintWebsocketPreparation(b *testing.B) {
-	for _, mode := range []string{"off", "device", "inject"} {
+	for _, mode := range []string{"off", "device"} {
 		b.Run(mode, func(b *testing.B) {
-			inject := mode == "inject"
-			policy := mode
-			if inject {
-				policy = "device"
-			}
 			e := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{
-				DeviceFingerprintMode: policy, DeviceFingerprintInjectMissing: &inject,
+				DeviceFingerprintMode: mode,
 			}})
 			auth := codexDeviceWSAuth("http://127.0.0.1")
 			opts := core.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, Headers: http.Header{

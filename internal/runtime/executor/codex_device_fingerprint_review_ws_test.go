@@ -110,6 +110,7 @@ func TestCodexDeviceFingerprintWebsocketDuplexUsesPhysicalPolicy(t *testing.T) {
 	exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	defer exec.CloseExecutionSession(t.Name())
 	auth := codexDeviceWSAuth(server.URL)
+	auth.Attributes["header:X-Codex-Installation-Id"] = codexDeviceTestA
 	opts := managedInstructionsOptions(t)
 	body := `{"input":[],"client_metadata":{"x-codex-installation-id":"client"}}`
 	if errExecute := runCodexDeviceWSTurn(t, exec, t.Context(), auth, opts, body, true); errExecute != nil {
@@ -180,8 +181,12 @@ func TestCodexDeviceFingerprintWebsocketNewHandshakeIdentity(t *testing.T) {
 					t.Fatal(errExecute)
 				}
 				first := <-frames
-				if first.headers.Get(header) != "" {
-					t.Fatal("initial header unexpectedly present")
+				initial := ""
+				if header == "X-Codex-Installation-Id" {
+					initial = codexDeviceTestA
+				}
+				if first.headers.Get(header) != initial {
+					t.Fatalf("initial %s = %q, want %q", header, first.headers.Get(header), initial)
 				}
 				changed := auth.Clone()
 				value := codexDeviceTestB
@@ -212,14 +217,18 @@ func TestCodexDeviceFingerprintWebsocketNewHandshakeIdentity(t *testing.T) {
 				if connections.Load() != 2 || second.headers.Get(header) != value {
 					t.Fatal("new explicit handshake identity was not sent but connection recorded it")
 				}
-				// Omission has no new identity requirement. The established handshake
-				// remains observable on the same socket rather than being erased.
+				// Removing the override restores the built-in standalone ID. Only
+				// an omitted turn header can reuse the prior physical handshake.
 				if errExecute := runCodexDeviceWSTurn(t, exec, t.Context(), auth, opts, body, stream); errExecute != nil {
 					t.Fatal(errExecute)
 				}
 				third := <-frames
-				if connections.Load() != 2 || third.headers.Get(header) != value {
-					t.Fatal("omitted candidate header changed the established handshake")
+				wantConnections, wantValue := int32(2), value
+				if header == "X-Codex-Installation-Id" {
+					wantConnections, wantValue = 3, codexDeviceTestA
+				}
+				if connections.Load() != wantConnections || third.headers.Get(header) != wantValue {
+					t.Fatalf("after removing override: handshakes=%d %s=%q", connections.Load(), header, third.headers.Get(header))
 				}
 			})
 		}

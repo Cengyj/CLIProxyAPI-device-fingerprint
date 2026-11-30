@@ -177,7 +177,7 @@ func TestCodexDeviceFingerprintWebsocketFinalIdentityShapes(t *testing.T) {
 	}
 }
 
-func TestCodexDeviceFingerprintWebsocketLearnsBodyWithoutHandshake(t *testing.T) {
+func TestCodexDeviceFingerprintWebsocketAddsTurnMetadataOnExistingSocket(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprint(stream), func(t *testing.T) {
 			server, frames, connections := newCodexDeviceWSServer(t)
@@ -196,12 +196,13 @@ func TestCodexDeviceFingerprintWebsocketLearnsBodyWithoutHandshake(t *testing.T)
 					t.Fatal(errExecute)
 				}
 				frame := <-frames
-				if frame.connection != 1 || connections.Load() != 1 || frame.headers.Get("X-Codex-Installation-Id") != "" || frame.headers.Get("X-Codex-Turn-Metadata") != "" {
+				if frame.connection != 1 || connections.Load() != 1 || frame.headers.Get("X-Codex-Installation-Id") != codexDeviceTestA || frame.headers.Get("X-Codex-Turn-Metadata") != "" {
 					t.Fatal("a newly transmitted body field required or fabricated a new handshake")
 				}
 				if step == 0 {
-					if ojson.GetBytes(frame.body, "client_metadata").Exists() {
-						t.Fatal("missing device fields were injected")
+					metadata := ojson.GetBytes(frame.body, "client_metadata")
+					if metadata.Get("x-codex-installation-id").String() != codexDeviceTestA || metadata.Get("x-codex-turn-metadata").Exists() {
+						t.Fatal("first frame must include the installation and omit the absent turn")
 					}
 					continue
 				}
@@ -213,8 +214,8 @@ func TestCodexDeviceFingerprintWebsocketLearnsBodyWithoutHandshake(t *testing.T)
 					t.Fatal("same device in a new body location was not transmitted")
 				}
 			}
-			// The absence of fields in the handshake cannot erase the identity
-			// learned from successful business frames on that physical socket.
+			// Later business frames cannot switch this authenticated connection
+			// to a different device.
 			changed := auth.Clone()
 			changed.Metadata["codex_installation_id"] = codexDeviceTestB
 			if errExecute := runCodexDeviceWSTurn(t, exec, core.WithRequiredUpstreamWebsocket(t.Context()), changed, opts, bodies[2], stream); !core.IsUpstreamWebsocketReplayRequired(errExecute) {

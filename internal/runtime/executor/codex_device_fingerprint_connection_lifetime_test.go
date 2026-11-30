@@ -79,8 +79,7 @@ func TestCodexDeviceFingerprintContinuationNeedsUsedSocket(t *testing.T) {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", binding, stream), func(t *testing.T) {
 				peer := newCodexSocketHistoryPeer(t, "", "")
-				inject := true
-				exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject}})
+				exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}})
 				exec.store = &codexWebsocketSessionStore{}
 				defer exec.CloseExecutionSession(t.Name())
 				opts, auth := managedInstructionsOptions(t), codexDeviceWSAuth(peer.URL)
@@ -221,22 +220,14 @@ func TestCodexDeviceFingerprintRetainedWebsocketResources(t *testing.T) {
 	level := log.GetLevel()
 	log.SetLevel(log.WarnLevel)
 	t.Cleanup(func() { log.SetLevel(level) })
-	for _, mode := range []string{"off", "device", "inject"} {
+	for _, mode := range []string{"off", "device"} {
 		t.Run(mode, func(t *testing.T) {
 			wantBodyID, wantHeaderID := "client", ""
-			if mode != "off" {
-				wantBodyID = codexDeviceTestA
-			}
-			inject := mode == "inject"
-			if inject {
-				wantHeaderID = codexDeviceTestA
+			if mode == "device" {
+				wantBodyID, wantHeaderID = codexDeviceTestA, codexDeviceTestA
 			}
 			peer := newCodexSocketHistoryPeer(t, wantBodyID, wantHeaderID)
-			configMode := mode
-			if inject {
-				configMode = "device"
-			}
-			exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: configMode, DeviceFingerprintInjectMissing: &inject}})
+			exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: mode}})
 			exec.store = &codexWebsocketSessionStore{}
 			opts, auth := managedInstructionsOptions(t), codexDeviceWSAuth(peer.URL)
 			defer exec.CloseExecutionSession(t.Name())
@@ -370,8 +361,7 @@ func TestCodexDeviceFingerprintEphemeralDuplexReload(t *testing.T) {
 	for _, action := range []string{"same", "remove", "shutdown", "old-epoch"} {
 		t.Run(action, func(t *testing.T) {
 			server, frames, connections := newCodexDeviceWSServer(t)
-			inject := true
-			exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject, ResponseSteering: true}})
+			exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", ResponseSteering: true}})
 			exec.store = &codexWebsocketSessionStore{}
 			manager := cliproxyauth.NewManager(nil, nil, nil)
 			manager.RegisterExecutor(exec)

@@ -12,9 +12,9 @@ import (
 func TestCodexDeviceFingerprintConfigFaultRecovery(t *testing.T) {
 	for _, websocket := range []bool{false, true} {
 		t.Run(fmt.Sprint(websocket), func(t *testing.T) {
-			h := newServiceDeviceHarness(t, false, "device")
+			h := newServiceDeviceHarness(t, false, "off")
 			h.loadAuth(serviceDeviceAuth())
-			h.reload("device", true)
+			h.reload("device")
 			ctx := t.Context()
 			if websocket {
 				ctx = coreexecutor.WithDownstreamWebsocket(ctx)
@@ -34,7 +34,6 @@ func TestCodexDeviceFingerprintConfigFaultRecovery(t *testing.T) {
 			}{
 				{name: "empty"},
 				{name: "truncated", raw: "oauth: {providers: {codex: {device-fingerprint-mode:"},
-				{name: "wrong injection type", raw: "oauth: {providers: {codex: {device-fingerprint-mode: off, device-fingerprint-inject-missing: []}}}\n"},
 				{name: "wrong mode type", raw: "oauth: {providers: {codex: {device-fingerprint-mode: []}}}\n"},
 				{name: "missing"},
 			} {
@@ -64,13 +63,13 @@ func TestCodexDeviceFingerprintConfigFaultRecovery(t *testing.T) {
 					t.Fatal("restoring identical accepted bytes caused a spurious config commit")
 				}
 			}
-			h.reload("off", false)
+			h.reload("off")
 			recovered := h.run(ctx, body)
 			assertServiceDevice(t, recovered, "client-device", "client-device")
 			if websocket && recovered.connection == last.connection {
 				t.Fatal("valid recovery did not apply the disabled policy on a new handshake")
 			}
-			h.reload("device", true)
+			h.reload("device")
 			assertServiceDevice(t, h.run(ctx, `{"input":[]}`), serviceDeviceID, serviceDeviceID)
 		})
 	}

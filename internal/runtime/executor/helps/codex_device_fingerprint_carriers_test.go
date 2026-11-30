@@ -32,8 +32,8 @@ func TestCodexDeviceFingerprintCarrierEquivalence(t *testing.T) {
 	source := http.Header{"X-CODEX-TURN-METADATA": {escaped, "[1]", duplicate}, "x-codex-turn-metadata": {full, "{bad", "{}"}}
 	wireHash := sha256.New()
 	for _, id := range []string{codexDeviceTestID, "test\"\\雪<>&\n"} {
-		for _, mode := range []string{"off", "device", "inject", "siwc", "control"} {
-			p := CodexDevicePolicy{Enabled: mode != "off", ID: id, InjectMissing: mode != "device", SIWC: mode == "siwc"}
+		for _, mode := range []string{"off", "device", "siwc", "control"} {
+			p := CodexDevicePolicy{Enabled: mode != "off", ID: id, SIWC: mode == "siwc"}
 			for _, raw := range inputs {
 				doc := ojson.NewDocString(raw)
 				original := []byte(raw)
@@ -41,17 +41,21 @@ func TestCodexDeviceFingerprintCarrierEquivalence(t *testing.T) {
 				err := p.ApplyDoc(doc, mode == "control", original)
 				out := doc.String()
 				finalErr := p.ValidateInput([]byte(out))
-				h := http.Header{"X-CODEX-INSTALLATION-ID": {"old", "other"}, "X-Codex-Turn-Metadata": {"before"}, "User-Agent": {"client"}}
-				p.ApplyHeadersFromSource(h, source)
 				fmt.Fprintf(wireHash, "%q %v %v %v %q\n", mode, inputErr, err, finalErr, out)
-				// Header.Write sorts keys, and retains the order of field values.
-				if err := h.Write(wireHash); err != nil {
-					t.Fatal(err)
+				// Controls transmit no handshake headers.
+				if mode != "control" {
+					h := http.Header{"X-CODEX-INSTALLATION-ID": {"old", "other"}, "X-Codex-Turn-Metadata": {"before"}, "User-Agent": {"client"}}
+					p.ApplyHeadersFromSource(h, source)
+					if err := h.Write(wireHash); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 		}
 	}
-	if got := fmt.Sprintf("%x", wireHash.Sum(nil)); got != "75f66c96d4fcbb67e3a2f7a163d0eb3e77e8a3f2550c620fe0234c5092b9c5d3" {
+	// Captured with ordinary OAuth filling enabled and the real SIWC/control
+	// restrictions. The same bytes cover escaped keys, large integers and errors.
+	if got := fmt.Sprintf("%x", wireHash.Sum(nil)); got != "a6a20c52b1fd71a01117e36d2522a7b79bdc20cbef06b720db1efe12ff085855" {
 		t.Errorf("serialized bodies, headers and rejection outcomes: %s", got)
 	}
 
@@ -130,7 +134,7 @@ func TestCodexDeviceFingerprintSourceTurnSliceOwnership(t *testing.T) {
 			}
 			before := src.Clone()
 			dst := make(http.Header)
-			(CodexDevicePolicy{Enabled: true, ID: id, InjectMissing: true}).ApplyHeadersFromSource(dst, src)
+			(CodexDevicePolicy{Enabled: true, ID: id}).ApplyHeadersFromSource(dst, src)
 			dst["X-Codex-Turn-Metadata"][0] = "modified after return"
 			for k, v := range before {
 				if !slices.Equal(v, src[k]) {
@@ -179,14 +183,14 @@ func BenchmarkCodexDeviceFingerprintCarriers(b *testing.B) {
 		b.Run("Turn/"+tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, keep := codexDeviceRewriteTurnWith(tc.turn, codexDeviceTestID, true); !keep {
+				if _, keep := codexDeviceRewriteTurn(tc.turn, codexDeviceTestID, true); !keep {
 					b.Fatal("missing body turn")
 				}
 			}
 		})
 	}
 	b.Run("SourceHeaders", func(b *testing.B) {
-		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
+		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
 		src := http.Header{"X-Codex-Turn-Metadata": {rawTurn, "malformed", current}}
 		b.ReportAllocs()
 		for b.Loop() {

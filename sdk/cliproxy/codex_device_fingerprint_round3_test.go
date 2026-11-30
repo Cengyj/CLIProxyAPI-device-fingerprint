@@ -33,14 +33,14 @@ func TestCodexDeviceFingerprintServiceClearModeOnSave(t *testing.T) {
 				if websocket && before.connection == after.connection {
 					t.Fatal("disabled mode retained an enabled physical handshake")
 				}
-				h.reload("device", false)
+				h.reload("device")
 			}
 			if errSet := auth.Set("codex_device_fingerprint", "off"); errSet != nil {
 				t.Fatal(errSet)
 			}
 			h.loadAuth(auth)
 			assertServiceDevice(t, h.run(ctx, body), "client-device", "client-device")
-			h.reload("", false)
+			h.reload("")
 			if errSet := auth.Set("codex_device_fingerprint", "device"); errSet != nil {
 				t.Fatal(errSet)
 			}

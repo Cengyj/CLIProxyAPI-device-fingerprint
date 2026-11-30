@@ -231,7 +231,6 @@ func (d codexWebsocketDeviceSnapshot) controlPolicy() helps.CodexDevicePolicy {
 	if id, ok := d.identity.EffectiveID(); ok {
 		policy.ID = id
 	}
-	policy.InjectMissing = false
 	return policy
 }
 

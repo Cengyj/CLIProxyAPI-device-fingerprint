@@ -391,11 +391,9 @@ func matrixExpectedObjects(inputType matrixInputType, chat, turn int, device boo
 // do not validate gateway conversation continuity; that needs a separate replay.
 func TestCodexDeviceFingerprintOffVsDeviceMatrix(t *testing.T) {
 	server, next := matrixServer(t)
-	inject := true
 	execOff := NewCodexExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "off"}})
 	execDevice := NewCodexExecutor(&config.Config{Codex: config.CodexConfig{
-		DeviceFingerprintMode:          "device",
-		DeviceFingerprintInjectMissing: &inject,
+		DeviceFingerprintMode: "device",
 	}})
 	auth := matrixAuth(server.URL)
 	wantUUID := testMatrixDeviceUUID("account-user\x00acc-synth-ws-1\x00user-synth-m1")
@@ -445,10 +443,8 @@ func TestCodexDeviceFingerprintOffVsDeviceMatrix(t *testing.T) {
 
 	// Cross-turn stability: same UUID in all 5 turns of each chat
 	t.Run("cross_turn_uuid_stability", func(t *testing.T) {
-		inject2 := true
 		cfgDev2 := &config.Config{Codex: config.CodexConfig{
-			DeviceFingerprintMode:          "device",
-			DeviceFingerprintInjectMissing: &inject2,
+			DeviceFingerprintMode: "device",
 		}}
 		exec2 := NewCodexExecutor(cfgDev2)
 		auth2 := matrixAuth(server.URL)
@@ -485,56 +481,49 @@ func TestCodexDeviceFingerprintTurnShapeMatrix(t *testing.T) {
 	minimalTurn := fmt.Sprintf(`{"installation_id":%q}`, wantUUID)
 	const preserved = `"ordinary":"keep","big":900719925474099312345,"escaped":"snow \\ tail \"quoted\""`
 	tests := []struct {
-		name          string
-		bodyTurn      string
-		headerValues  []string
-		wantNoInject  string
-		wantInject    string
-		wantHeaderOff []string
-		wantHeaderNo  []string
-		wantHeaderYes []string
+		name             string
+		bodyTurn         string
+		headerValues     []string
+		wantTurnDevice   string
+		wantHeaderOff    []string
+		wantHeaderDevice []string
 	}{
 		{name: "absent"},
-		{name: "empty-string", bodyTurn: `""`, headerValues: []string{""}, wantInject: minimalTurn},
-		{name: "invalid-json-string", bodyTurn: `"broken"`, headerValues: []string{"broken"}, wantInject: minimalTurn, wantHeaderOff: []string{"broken"}},
-		{name: "encoded-array", bodyTurn: `"[1]"`, headerValues: []string{`[1]`}, wantInject: minimalTurn, wantHeaderOff: []string{`[1]`}},
-		{name: "encoded-null", bodyTurn: `"null"`, headerValues: []string{`null`}, wantInject: minimalTurn, wantHeaderOff: []string{`null`}},
+		{name: "empty-string", bodyTurn: `""`, headerValues: []string{""}, wantTurnDevice: minimalTurn},
+		{name: "invalid-json-string", bodyTurn: `"broken"`, headerValues: []string{"broken"}, wantTurnDevice: minimalTurn, wantHeaderOff: []string{"broken"}},
+		{name: "encoded-array", bodyTurn: `"[1]"`, headerValues: []string{`[1]`}, wantTurnDevice: minimalTurn, wantHeaderOff: []string{`[1]`}},
+		{name: "encoded-null", bodyTurn: `"null"`, headerValues: []string{`null`}, wantTurnDevice: minimalTurn, wantHeaderOff: []string{`null`}},
 		{name: "literal-null", bodyTurn: `null`},
 		{name: "literal-array", bodyTurn: `[1]`},
 		{name: "literal-number", bodyTurn: `900719925474099312345`},
 		{name: "literal-boolean", bodyTurn: `false`},
 		{
 			name: "empty-object", bodyTurn: `"{}"`, headerValues: []string{`{}`},
-			wantNoInject: `{}`, wantInject: minimalTurn, wantHeaderOff: []string{`{}`},
-			wantHeaderNo: []string{`{}`}, wantHeaderYes: []string{minimalTurn},
+			wantTurnDevice: minimalTurn, wantHeaderOff: []string{`{}`},
+			wantHeaderDevice: []string{minimalTurn},
 		},
 		{
 			name: "null-installation-member", bodyTurn: `"{\"installation_id\":null}"`,
-			headerValues: []string{`{"installation_id":null}`}, wantNoInject: minimalTurn, wantInject: minimalTurn,
-			wantHeaderOff: []string{`{"installation_id":null}`}, wantHeaderNo: []string{minimalTurn}, wantHeaderYes: []string{minimalTurn},
+			headerValues: []string{`{"installation_id":null}`}, wantTurnDevice: minimalTurn,
+			wantHeaderOff: []string{`{"installation_id":null}`}, wantHeaderDevice: []string{minimalTurn},
 		},
 		{
 			name: "empty-installation-member", bodyTurn: `"{\"installation_id\":\"\"}"`,
-			headerValues: []string{`{"installation_id":""}`}, wantNoInject: minimalTurn, wantInject: minimalTurn,
-			wantHeaderOff: []string{`{"installation_id":""}`}, wantHeaderNo: []string{minimalTurn}, wantHeaderYes: []string{minimalTurn},
+			headerValues: []string{`{"installation_id":""}`}, wantTurnDevice: minimalTurn,
+			wantHeaderOff: []string{`{"installation_id":""}`}, wantHeaderDevice: []string{minimalTurn},
 		},
 		{
 			name: "numeric-installation-member", bodyTurn: `"{\"installation_id\":123}"`,
-			headerValues: []string{`{"installation_id":123}`}, wantNoInject: minimalTurn, wantInject: minimalTurn,
-			wantHeaderOff: []string{`{"installation_id":123}`}, wantHeaderNo: []string{minimalTurn}, wantHeaderYes: []string{minimalTurn},
+			headerValues: []string{`{"installation_id":123}`}, wantTurnDevice: minimalTurn,
+			wantHeaderOff: []string{`{"installation_id":123}`}, wantHeaderDevice: []string{minimalTurn},
 		},
 		{
 			name: "mixed-header-values", bodyTurn: `"{}"`,
-			headerValues: []string{`{"installation_id":"old","ordinal":1,"big":900719925474099312345,"escaped":"snow \\ tail"}`, "broken", "", `null`, `[1]`, `{"ordinal":2}`, `{"installation_id":null,"ordinal":3}`},
-			wantNoInject: `{}`, wantInject: minimalTurn,
+			headerValues:   []string{`{"installation_id":"old","ordinal":1,"big":900719925474099312345,"escaped":"snow \\ tail"}`, "broken", "", `null`, `[1]`, `{"ordinal":2}`, `{"installation_id":null,"ordinal":3}`},
+			wantTurnDevice: minimalTurn,
 			// Off retains the existing EnsureHeader first-value behavior.
 			wantHeaderOff: []string{`{"installation_id":"old","ordinal":1,"big":900719925474099312345,"escaped":"snow \\ tail"}`},
-			wantHeaderNo: []string{
-				fmt.Sprintf(`{"installation_id":%q,"ordinal":1,"big":900719925474099312345,"escaped":"snow \\ tail"}`, wantUUID),
-				`{"ordinal":2}`,
-				fmt.Sprintf(`{"installation_id":%q,"ordinal":3}`, wantUUID),
-			},
-			wantHeaderYes: []string{
+			wantHeaderDevice: []string{
 				fmt.Sprintf(`{"installation_id":%q,"ordinal":1,"big":900719925474099312345,"escaped":"snow \\ tail"}`, wantUUID),
 				fmt.Sprintf(`{"installation_id":%q,"ordinal":2}`, wantUUID),
 				fmt.Sprintf(`{"installation_id":%q,"ordinal":3}`, wantUUID),
@@ -542,13 +531,9 @@ func TestCodexDeviceFingerprintTurnShapeMatrix(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		for _, mode := range []string{"off", "no-inject", "inject"} {
+		for _, mode := range []string{"off", "device"} {
 			t.Run(tt.name+"/"+mode, func(t *testing.T) {
-				inject := mode == "inject"
-				cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject}}
-				if mode == "off" {
-					cfg.Codex.DeviceFingerprintMode = "off"
-				}
+				cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: mode}}
 				metadata := `{` + preserved
 				if tt.bodyTurn != "" {
 					metadata += `,"x-codex-turn-metadata":` + tt.bodyTurn
@@ -565,16 +550,12 @@ func TestCodexDeviceFingerprintTurnShapeMatrix(t *testing.T) {
 					matrixAssertJSON(t, "off metadata", body.Get("client_metadata"), metadata)
 					matrixAssertHeader(t, got.headers, "X-Codex-Turn-Metadata", tt.wantHeaderOff)
 				} else {
-					wantMetadata, wantTurn, wantHeaders := `{`+preserved+`}`, tt.wantNoInject, tt.wantHeaderNo
-					if inject {
-						wantMetadata = fmt.Sprintf(`{%s,"x-codex-installation-id":%q}`, preserved, wantUUID)
-						wantTurn, wantHeaders = tt.wantInject, tt.wantHeaderYes
-					}
-					matrixAssertMetadata(t, body, wantMetadata, wantTurn)
-					matrixAssertTurnHeaders(t, got.headers, wantHeaders)
+					wantMetadata := fmt.Sprintf(`{%s,"x-codex-installation-id":%q}`, preserved, wantUUID)
+					matrixAssertMetadata(t, body, wantMetadata, tt.wantTurnDevice)
+					matrixAssertTurnHeaders(t, got.headers, tt.wantHeaderDevice)
 				}
 				var wantStandalone []string
-				if inject {
+				if mode == "device" {
 					wantStandalone = []string{wantUUID}
 				}
 				matrixAssertHeader(t, got.headers, "X-Codex-Installation-Id", wantStandalone)

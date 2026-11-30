@@ -37,8 +37,15 @@ func TestCodexDeviceFingerprintRootMetadataOccurrences(t *testing.T) {
 			if err := p.ApplyDoc(doc, false, raw); (err != nil) != wantErr {
 				t.Fatalf("built-in ambiguity = %v, want %t", err, wantErr)
 			}
-			if got := doc.String(); got != `{"instructions":"prepared"}` {
-				t.Fatalf("prepared body changed: %s", got)
+			if doc.Get("instructions").String() != "prepared" {
+				t.Fatalf("earlier edit lost: %s", doc.String())
+			}
+			wantID := ""
+			if ojson.Valid(tc.body) && !tc.ambiguous {
+				wantID = p.ID
+			}
+			if got := doc.Get("client_metadata." + codexDeviceInstallation).String(); got != wantID {
+				t.Fatalf("unexpected installation ID %q, want %q", got, wantID)
 			}
 		})
 	}

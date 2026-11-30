@@ -19,15 +19,8 @@ func BenchmarkCodexDeviceFingerprintWebsocketReuse(b *testing.B) {
 	level := log.GetLevel()
 	log.SetLevel(log.WarnLevel)
 	b.Cleanup(func() { log.SetLevel(level) })
-	for _, tc := range []struct {
-		name, mode string
-		inject     bool
-	}{
-		{"off", "off", false},
-		{"device", "device", false},
-		{"inject", "device", true},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
+	for _, mode := range []string{"off", "device"} {
+		b.Run(mode, func(b *testing.B) {
 			var handshakes, frames atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
@@ -49,7 +42,7 @@ func BenchmarkCodexDeviceFingerprintWebsocketReuse(b *testing.B) {
 				}
 			}))
 			defer server.Close()
-			exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: tc.mode, DeviceFingerprintInjectMissing: &tc.inject}})
+			exec := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: mode}})
 			exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 			defer exec.CloseExecutionSession(b.Name())
 			auth := codexOAuthTestAuth(server.URL)

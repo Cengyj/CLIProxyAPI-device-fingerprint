@@ -10,7 +10,7 @@ import (
 // Quiescence and forced GC are deliberately separate from the timed comparison.
 func TestCommercialHeapAfterIdle(t *testing.T) {
 	a := newCommercialAudit(t)
-	a.config("device", false)
+	a.config("device")
 	a.start()
 	defer a.stop()
 	a.ready()

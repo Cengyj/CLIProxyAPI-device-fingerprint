@@ -98,7 +98,7 @@ func TestCodexDeviceFingerprintModesAndScope(t *testing.T) {
 	}
 }
 
-func TestCodexDeviceFingerprintPrecedenceAndInjection(t *testing.T) {
+func TestCodexDeviceFingerprintModeAndIDPrecedence(t *testing.T) {
 	cfg := codexDeviceTestConfig()
 	auth := codexDeviceTestAuth("a", "account")
 	var resolver CodexDeviceResolver
@@ -132,17 +132,16 @@ func TestCodexDeviceFingerprintPrecedenceAndInjection(t *testing.T) {
 	if resolver.Resolve(cfg, auth, false, codexDeviceTestURL).Enabled {
 		t.Fatal("explicit ID implicitly enabled")
 	}
-	cfg.Codex.DeviceFingerprintMode = "device"
-	no, yes := false, true
-	for _, value := range []*bool{nil, &no, &yes} {
-		cfg.Codex.DeviceFingerprintInjectMissing = value
-		p := resolver.Resolve(cfg, auth, false, codexDeviceTestURL)
-		if p.InjectMissing != (value != nil && *value) {
-			t.Fatal("wrong injection")
-		}
-		if resolver.Resolve(cfg, auth, true, codexDeviceTestURL).InjectMissing {
-			t.Fatal("SIWC injection")
-		}
+	// A credential may enable device on its own. No global options are needed.
+	auth.Metadata["codex_device_fingerprint"] = "device"
+	p := resolver.Resolve(nil, auth, false, codexDeviceTestURL)
+	doc, header := ojson.NewDocString("{}"), make(http.Header)
+	if err := p.ApplyDoc(doc, false); err != nil {
+		t.Fatal(err)
+	}
+	p.ApplyHeaders(header)
+	if doc.Get("client_metadata."+codexDeviceInstallation).String() != codexDeviceTestID || header.Get("X-Codex-Installation-Id") != codexDeviceTestID {
+		t.Fatal("credential-enabled device did not fill missing body and header installation IDs")
 	}
 }
 
@@ -193,7 +192,7 @@ func TestCodexDeviceFingerprintAccountStability(t *testing.T) {
 	// for a known member cannot treat an unknown member as the same subject.
 	for _, current := range []*CodexDeviceResolver{&resolver, &restarted} {
 		got := current.Resolve(cfg, rebuilt, false, codexDeviceTestURL)
-		if got.ID != first.ID || got.Enabled != first.Enabled || got.InjectMissing != first.InjectMissing || got.SIWC != first.SIWC {
+		if got.ID != first.ID || got.Enabled != first.Enabled || got.SIWC != first.SIWC {
 			t.Fatal("renamed or restarted credential changed public account device policy")
 		}
 		if first.Identity(nil, nil).CompatibleHandshake(got.Identity(nil, nil)) {
@@ -314,25 +313,23 @@ func TestCodexDeviceFingerprintCacheBoundAndConcurrency(t *testing.T) {
 
 func TestCodexDeviceFingerprintSIWCRequestSelection(t *testing.T) {
 	cfg := codexDeviceTestConfig()
-	yes := true
-	cfg.Codex.DeviceFingerprintInjectMissing = &yes
 	auth := codexDeviceTestAuth("a", "acc-test-1")
 	auth.Metadata["siwc"] = map[string]any{"device_id": strings.ToUpper(codexDeviceOtherID)}
 	auth.Metadata["codex_installation_id"] = codexDeviceTestID
 	var resolver CodexDeviceResolver
-	if got := resolver.Resolve(cfg, auth, false, codexDeviceTestURL); got.ID != codexDeviceTestID || !got.InjectMissing || got.SIWC {
+	if got := resolver.Resolve(cfg, auth, false, codexDeviceTestURL); got.ID != codexDeviceTestID || got.SIWC {
 		t.Fatal("unused SIWC affected route")
 	}
-	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != codexDeviceOtherID || got.InjectMissing || !got.SIWC {
+	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != codexDeviceOtherID || !got.SIWC {
 		t.Fatal("active SIWC did not dominate")
 	}
 	auth.Metadata["siwc"] = map[string]any{"device_id": "invalid"}
-	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != codexDeviceTestID || got.InjectMissing {
+	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != codexDeviceTestID || !got.SIWC {
 		t.Fatal("SIWC fallback wrong")
 	}
 	delete(auth.Metadata, "siwc")
 	delete(auth.Metadata, "codex_installation_id")
-	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != "e1e46a26-def3-4e3e-9ee2-185e59ed0444" || got.InjectMissing {
+	if got := resolver.Resolve(cfg, auth, true, codexDeviceTestURL); got.ID != "e1e46a26-def3-4e3e-9ee2-185e59ed0444" || !got.SIWC {
 		t.Fatal("SIWC missing device fallback wrong")
 	}
 }
@@ -382,90 +379,33 @@ func TestCodexDeviceFingerprintDocPrecisionDuplicatesAndIdempotence(t *testing.T
 }
 
 func TestCodexDeviceFingerprintDocShapesAndControl(t *testing.T) {
-	// Non-object roots are left to the executor's existing request validation.
-	for _, raw := range []string{`[]`, `null`, `42`, `"text"`} {
-		doc := ojson.NewDocString(raw)
-		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
-		if err := p.ApplyDoc(doc, false); err != nil {
-			t.Fatal(err)
-		}
-		if doc.String() != raw {
-			t.Errorf("root-level malformed shape changed: %s", raw)
-		}
-	}
-	// Non-object client_metadata with inject=true should be normalized to objects
-	for _, raw := range []string{`{"client_metadata":null}`, `{"client_metadata":[]}`, `{"client_metadata":"text"}`, `{"client_metadata":false}`} {
-		doc := ojson.NewDocString(raw)
-		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
-		if err := p.ApplyDoc(doc, false); err != nil {
-			t.Fatal(err)
-		}
-		meta := doc.Get("client_metadata")
-		if !meta.IsObject() || meta.Get(codexDeviceInstallation).String() != codexDeviceTestID {
-			t.Errorf("inject=true did not normalize non-object client_metadata: %s", doc.String())
-		}
-	}
-	// Non-object client_metadata with inject=false should remain unchanged
-	for _, raw := range []string{`{"client_metadata":null}`, `{"client_metadata":[]}`, `{"client_metadata":"text"}`, `{"client_metadata":false}`} {
-		doc := ojson.NewDocString(raw)
-		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: false}
-		if err := p.ApplyDoc(doc, false); err != nil {
-			t.Fatal(err)
-		}
-		if doc.String() != raw {
-			t.Errorf("inject=false changed non-object client_metadata: %s", raw)
-		}
-	}
-	// Broken JSON should still be unchanged
-	for _, raw := range []string{`{"client_metadata":{broken}`} {
-		doc := ojson.NewDocString(raw)
-		p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
-		if err := p.ApplyDoc(doc, false); err != nil {
-			t.Fatal(err)
-		}
-		if doc.String() != raw {
-			t.Errorf("broken JSON changed: %s", raw)
-		}
-	}
-	for _, control := range []bool{false, true} {
-		for _, siwc := range []bool{false, true} {
-			for _, inject := range []bool{false, true} {
-				p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: inject, SIWC: siwc}
-				for _, raw := range []string{`{}`, `{"client_metadata":{}}`} {
-					doc := ojson.NewDocString(raw)
-					if err := p.ApplyDoc(doc, control); err != nil {
-						t.Fatal(err)
-					}
-					if doc.Get("client_metadata."+codexDeviceInstallation).Exists() != (inject && !siwc && !control) {
-						t.Fatal("wrong injection scope")
-					}
-				}
-			}
-		}
-	}
 	p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
-	for _, value := range []string{`null`, `{}`, `"not json"`, `"[]"`, `"null"`, `"42"`} {
-		doc := ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":` + value + `,"keep":true}}`)
+	for _, raw := range []string{`[]`, `null`, `42`, `"text"`, `{"client_metadata":{broken}`} {
+		doc := ojson.NewDocString(raw)
 		if err := p.ApplyDoc(doc, false); err != nil {
 			t.Fatal(err)
 		}
-		if doc.Get("client_metadata."+codexDeviceTurnMetadata).Exists() || !doc.Get("client_metadata.keep").Bool() {
-			t.Fatalf("invalid turn not removed: %s", doc.String())
+		if doc.String() != raw {
+			t.Errorf("changed invalid request: %s", doc.String())
 		}
 	}
-	doc := ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":"{\"turn_id\":\"t\"}"}}`)
-	if err := p.ApplyDoc(doc, false); err != nil {
-		t.Fatal(err)
+	// Controls may replace existing IDs but cannot acquire new carriers.
+	for _, raw := range []string{`{}`, `{"client_metadata":{}}`, `{"client_metadata":{"x-codex-turn-metadata":"{\"turn_id\":\"t\"}"}}`} {
+		doc := ojson.NewDocString(raw)
+		if err := p.ApplyDoc(doc, true); err != nil {
+			t.Fatal(err)
+		}
+		if doc.String() != raw {
+			t.Errorf("control acquired a missing device field: %s", doc.String())
+		}
 	}
-	if ojson.Parse(doc.Get("client_metadata." + codexDeviceTurnMetadata).String()).Get("installation_id").Exists() {
-		t.Fatal("injected missing inner ID")
-	}
-	// Duplicate target fields normalize to the last value, preserving every unrelated member.
-	doc = ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":"invalid","x-codex-turn-metadata":"{\"installation_id\":\"old\",\"keep\":true}"}}`)
+	// The final duplicate turn wins. Keep its unrelated fields intact.
+	doc := ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":"invalid","x-codex-turn-metadata":"{\"installation_id\":\"old\",\"keep\":true}"}}`)
 	if err := p.ApplyDoc(doc, true); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(doc.String(), `x-codex-turn-metadata`) != 1 || !ojson.Parse(doc.Get("client_metadata."+codexDeviceTurnMetadata).String()).Get("keep").Bool() {
+	turn := ojson.Parse(doc.Get("client_metadata." + codexDeviceTurnMetadata).String())
+	if strings.Count(doc.String(), codexDeviceTurnMetadata) != 1 || !turn.Get("keep").Bool() || turn.Get("installation_id").String() != p.ID {
 		t.Fatal("duplicate turn normalization")
 	}
 }
@@ -478,19 +418,24 @@ func TestCodexDeviceFingerprintHeadersAndOffNoop(t *testing.T) {
 	if len(headers["x-codex-turn-metadata"]) != 2 {
 		t.Fatal("header values not filtered individually")
 	}
+	installationKeys := 0
 	for key, values := range headers {
-		if strings.EqualFold(key, "X-Codex-Installation-Id") {
-			// inject=false: independent installation header must be absent.
-			t.Fatal("independent header survived without inject")
-		}
-		if strings.EqualFold(key, "X-Codex-Turn-Metadata") {
+		switch {
+		case strings.EqualFold(key, "X-Codex-Installation-Id"):
+			installationKeys++
+			if key != "X-Codex-Installation-Id" || !reflect.DeepEqual(values, []string{p.ID}) {
+				t.Fatalf("unexpected installation header %q: %v", key, values)
+			}
+		case strings.EqualFold(key, "X-Codex-Turn-Metadata"):
 			for _, value := range values {
-				parsed := ojson.Parse(value)
-				if id := parsed.Get("installation_id"); id.Exists() && id.String() != p.ID {
-					t.Fatal("header not converged")
+				if ojson.Get(value, "installation_id").String() != p.ID {
+					t.Fatal("header turn is missing the selected installation ID")
 				}
 			}
 		}
+	}
+	if installationKeys != 1 {
+		t.Fatal("missing canonical installation header")
 	}
 	if shared[0] != `{"installation_id":"old","turn_id":"t","n":900719925474099312345}` || len(shared) != 4 {
 		t.Fatal("shared header slice mutated")
@@ -498,20 +443,9 @@ func TestCodexDeviceFingerprintHeadersAndOffNoop(t *testing.T) {
 	if headers.Get("X-Client-Request-Id") != "client" || headers.Get("X-Codex-Turn-State") != "state" {
 		t.Fatal("non-device header changed")
 	}
-	// inject=true: independent installation header must be written once.
-	pInject := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
-	headersInject := http.Header{"X-Codex-Installation-Id": {"old"}, "x-codex-installation-id": {"older"}, "X-Client-Request-Id": {"client"}}
-	pInject.ApplyHeaders(headersInject)
-	if headersInject.Get("X-Codex-Installation-Id") != codexDeviceTestID {
-		t.Fatal("inject=true did not write independent installation header")
-	}
-	if headersInject.Get("X-Client-Request-Id") != "client" {
-		t.Fatal("inject=true changed non-device header")
-	}
-	// inject=true must be idempotent.
-	first := headersInject.Clone()
-	pInject.ApplyHeaders(headersInject)
-	if !reflect.DeepEqual(first, headersInject) {
+	first := headers.Clone()
+	p.ApplyHeaders(headers)
+	if !reflect.DeepEqual(first, headers) {
 		t.Fatal("header processing not idempotent")
 	}
 	var off CodexDevicePolicy
@@ -536,14 +470,21 @@ func TestCodexDeviceFingerprintTurnHeaderRawPreservation(t *testing.T) {
 	correct := ` { "installation_id" : "` + codexDeviceTestID + `",` + ordinary + ` } `
 	missing := ` { ` + ordinary + ` } `
 	duplicate := `{"installation_id":"old","installation_\u0069d":"older",` + ordinary + `}`
-	for _, inject := range []bool{false, true} {
-		t.Run(fmt.Sprintf("inject=%v", inject), func(t *testing.T) {
+	for _, route := range []string{"oauth", "siwc"} {
+		t.Run(route, func(t *testing.T) {
 			shared := []string{correct, "broken", missing, duplicate}
-			headers := http.Header{"X-Codex-Turn-Metadata": shared}
-			p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: inject}
+			headers := http.Header{"X-Codex-Turn-Metadata": shared, "x-codex-installation-id": {"client"}}
+			p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, SIWC: route == "siwc"}
 			p.ApplyHeaders(headers)
+			wantHeader := codexDeviceTestID
+			if p.SIWC {
+				wantHeader = ""
+			}
+			if headers.Get("X-Codex-Installation-Id") != wantHeader || headers["x-codex-installation-id"] != nil {
+				t.Fatalf("unexpected standalone installation header for %s: %v", route, headers)
+			}
 			values := headers.Values("X-Codex-Turn-Metadata")
-			if len(values) != 3 || values[0] != correct || !inject && values[1] != missing {
+			if len(values) != 3 || values[0] != correct || p.SIWC && values[1] != missing {
 				t.Fatalf("valid siblings lost their order or no-op representation: %q", values)
 			}
 			if !reflect.DeepEqual(shared, []string{correct, "broken", missing, duplicate}) {
@@ -564,7 +505,7 @@ func TestCodexDeviceFingerprintTurnHeaderRawPreservation(t *testing.T) {
 					return true
 				})
 				wantCount := 1
-				if i == 1 && !inject {
+				if i == 1 && p.SIWC {
 					wantCount = 0
 				}
 				if count != wantCount {
@@ -647,8 +588,8 @@ func TestCodexDeviceFingerprintAttemptContextAndFinalIdentity(t *testing.T) {
 	}
 }
 
-func TestCodexDeviceFingerprintInjectMissingTurnAndHeader(t *testing.T) {
-	p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID, InjectMissing: true}
+func TestCodexDeviceFingerprintFillsTurnAndHeader(t *testing.T) {
+	p := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
 	// Body turn metadata without installation_id gets injected, other fields preserved.
 	doc := ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":"{\"session_id\":\"s\",\"thread_id\":\"t\",\"big\":900719925474099312345,\"extra\":\"你好\\\\tail\"}"}}`)
 	if err := p.ApplyDoc(doc, false); err != nil {
@@ -672,27 +613,16 @@ func TestCodexDeviceFingerprintInjectMissingTurnAndHeader(t *testing.T) {
 	if rewritten.Get("installation_id").String() != codexDeviceTestID || rewritten.Get("window_id").String() != "w" || rewritten.Get("n").Raw != "1" {
 		t.Fatalf("header turn not injected correctly: %s", values[0])
 	}
-	// inject=false keeps the no-key passthrough.
-	off := CodexDevicePolicy{Enabled: true, ID: codexDeviceTestID}
-	doc2 := ojson.NewDocString(`{"client_metadata":{"x-codex-turn-metadata":"{\"session_id\":\"s\"}"}}`)
-	if err := off.ApplyDoc(doc2, false); err != nil {
-		t.Fatal(err)
-	}
-	turn2 := ojson.Parse(doc2.Get("client_metadata." + codexDeviceTurnMetadata).String())
-	if turn2.Get("installation_id").Exists() || turn2.Get("session_id").String() != "s" {
-		t.Fatalf("inject=false changed no-key turn: %s", doc2.String())
-	}
+
 }
 
 func TestCodexDeviceFingerprintNonObjectNormalization(t *testing.T) {
-	deviceID := codexDeviceTestID
-
-	// Test that non-object client_metadata containers are normalized to objects
-	// with the installation ID when inject-missing=true.
 	testCases := []struct {
 		name  string
 		input string
 	}{
+		{"absent", `{}`},
+		{"empty-object", `{"client_metadata":{}}`},
 		{"null", `{"client_metadata":null}`},
 		{"array", `{"client_metadata":[]}`},
 		{"nonempty-array", `{"client_metadata":[{"keep":900719925474099312345}]}`},
@@ -702,54 +632,24 @@ func TestCodexDeviceFingerprintNonObjectNormalization(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.name+"_inject=true", func(t *testing.T) {
-			doc := ojson.NewDocString(tc.input)
-			policy := CodexDevicePolicy{Enabled: true, ID: deviceID, InjectMissing: true}
-
-			if err := policy.ApplyDoc(doc, false); err != nil {
-				t.Fatal(err)
-			}
-
-			meta := doc.Get("client_metadata")
-			// When inject=true, non-object containers should be normalized to
-			// objects containing the installation ID
-			if !meta.IsObject() {
-				t.Errorf("client_metadata not normalized to object, got: %s", doc.String())
-			}
-			gotID := meta.Get(codexDeviceInstallation).String()
-			if gotID != deviceID {
-				t.Errorf("installation ID not injected, got %q, want %q", gotID, deviceID)
-			}
-		})
-	}
-
-	// When inject=false, non-object containers should remain unchanged
-	for _, tc := range testCases {
-		t.Run(tc.name+"_inject=false", func(t *testing.T) {
-			doc := ojson.NewDocString(tc.input)
-			policy := CodexDevicePolicy{Enabled: true, ID: deviceID, InjectMissing: false}
-
-			if err := policy.ApplyDoc(doc, false); err != nil {
-				t.Fatal(err)
-			}
-
-			if doc.String() != tc.input {
-				t.Errorf("inject=false changed non-object container: got %s, want %s", doc.String(), tc.input)
-			}
-		})
-	}
-	for _, tc := range testCases {
-		for _, boundary := range []string{"off", "missing-id", "siwc", "control"} {
-			t.Run(tc.name+"_"+boundary, func(t *testing.T) {
+		for _, route := range []string{"oauth", "off", "missing-id", "siwc", "control"} {
+			t.Run(tc.name+"/"+route, func(t *testing.T) {
 				doc := ojson.NewDocString(tc.input)
-				policy := CodexDevicePolicy{Enabled: boundary != "off", ID: deviceID, InjectMissing: true, SIWC: boundary == "siwc"}
-				if boundary == "missing-id" {
-					policy.ID = ""
+				p := CodexDevicePolicy{Enabled: route != "off", ID: codexDeviceTestID, SIWC: route == "siwc"}
+				if route == "missing-id" {
+					p.ID = ""
 				}
-				if err := policy.ApplyDoc(doc, boundary == "control"); err != nil {
+				if err := p.ApplyDoc(doc, route == "control"); err != nil {
 					t.Fatal(err)
 				}
-				if doc.String() != tc.input {
+				if route == "oauth" {
+					if !doc.Get("client_metadata").IsObject() || doc.Get("client_metadata."+codexDeviceInstallation).String() != p.ID {
+						t.Fatalf("OAuth request omitted the installation ID: %s", doc.String())
+					}
+					if doc.Get("client_metadata." + codexDeviceTurnMetadata).Exists() {
+						t.Fatal("missing turn envelope was synthesized")
+					}
+				} else if doc.String() != tc.input {
 					t.Fatalf("excluded request changed: %s", doc.String())
 				}
 			})

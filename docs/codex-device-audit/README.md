@@ -1,5 +1,7 @@
 # Codex off/device 本地验收，2026-11-30
 
+当前版本的普通 Codex OAuth 请求只使用 `device-fingerprint-mode`。设为 `device` 即补齐安装 ID。下面五轮报告记录的是提交 `82a8e612` 及以前的实现，复算当时的数据请使用该提交中的探针和比较器。[当前配置与协议范围](../codex-device-fingerprint.md#configuration) · [当前服务验收](service/README.md)
+
 本页保留第一轮的源码地图、协议字段表和短测数据。第二轮补充三版本长负载对照。第三轮以第二轮交付为基线，修复凭证保存和 WebSocket 写入问题，并复核多账号并发及性能。[第二轮报告](commercial/README.md) · [第三轮报告](round3/README.md)
 
 第四轮修复配置与凭证更新交错时设备 ID 漂移、旧注册收尾干扰新成员，以及撤回后的 WS 续接与写帧；补充最终产物的服务对照和资源测量。[第四轮报告与复现入口](round4/README.md)

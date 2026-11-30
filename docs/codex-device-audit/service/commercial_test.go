@@ -167,7 +167,7 @@ func (a *audit) checkSteadyInput(shape string, input []byte) {
 		a.checkMode(tr)
 		return
 	}
-	if a.inject {
+	if a.mode == "device" {
 		if len(got.Metadata) != 1 || got.Metadata[installation] != "58983c6b-edd0-42c5-905c-5a3b3beb2175" || tr.Header.Get(installation) != got.Metadata[installation] {
 			t.Fatal("large injection")
 		}
@@ -338,13 +338,10 @@ func newCommercialAudit(t *testing.T) *audit {
 func TestCommercialDeviceService(t *testing.T) {
 	a := newCommercialAudit(t)
 	for _, label := range strings.Split(os.Getenv("CPA_AUDIT_MODES"), ",") {
-		mode := "device"
-		if label == "off" {
-			mode = "off"
-		} else if label != "device" && label != "inject" {
-			t.Fatal("invalid mode")
+		if label != "off" && label != "device" {
+			t.Fatalf("invalid mode %q", label)
 		}
-		a.config(mode, label == "inject")
+		a.config(label)
 		a.start()
 		func() {
 			defer a.stop()
@@ -381,7 +378,7 @@ func TestCommercialDeviceService(t *testing.T) {
 // upstream has observed the target configuration from each client.
 func TestCommercialDeviceHotReloadTraffic(t *testing.T) {
 	a := newCommercialAudit(t)
-	a.config("off", false)
+	a.config("off")
 	a.start()
 	defer a.stop()
 	stop := make(chan struct{})
@@ -431,10 +428,8 @@ func TestCommercialDeviceHotReloadTraffic(t *testing.T) {
 		switch {
 		case id == "client-device" && bodyTurn.ID == "client-turn" && headerTurn.ID == "client-header-turn" && len(h) == 0:
 			return b.Session, "off"
-		case id == stable && bodyTurn.ID == id && headerTurn.ID == id && len(h) == 0:
-			return b.Session, "device"
 		case id == stable && bodyTurn.ID == id && headerTurn.ID == id && len(h) == 1 && h[0] == id:
-			return b.Session, "inject"
+			return b.Session, "device"
 		default:
 			t.Fatalf("mixed attempt %s %q %q %q %v", b.Session, id, bodyTurn.ID, headerTurn.ID, h)
 		}
@@ -449,12 +444,8 @@ func TestCommercialDeviceHotReloadTraffic(t *testing.T) {
 	}
 	var sequence []object
 	previous := "off"
-	for _, want := range []string{"off", "device", "inject", "off", "inject", "device", "off"} {
-		mode := "device"
-		if want == "off" {
-			mode = "off"
-		}
-		a.config(mode, want == "inject")
+	for _, want := range []string{"off", "device", "off", "device", "off"} {
+		a.config(want)
 		deadline := time.Now().Add(8 * time.Second)
 		seen := map[string]bool{}
 		counts := map[string]int{}

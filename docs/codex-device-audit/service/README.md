@@ -1,5 +1,29 @@
 # 运行中的 CPA 服务回放
 
+## 当前版本
+
+运行中的服务只接收 off 和 device 两种模式。矩阵在同一凭证下依次切换 off → device → off，并核对重启、账号隔离和最终管理员规则。单凭证共 38 个场景，多账号共 1,360 笔请求。夹具生成的配置只写 `device-fingerprint-mode`。
+
+在仓库根目录运行，使用本机已有的 Alpine 镜像和合成凭证。
+
+```sh
+out=$(mktemp -d)
+svc=docs/codex-device-audit/service
+sh "$svc/run.sh" "$PWD" "$out/matrix" matrix
+python3 -B "$svc/test_compare.py" "$out/matrix/wire.jsonl" -v
+sh "$svc/run.sh" "$PWD" "$out/accounts" isolation
+```
+
+## 历史实验
+
+下面的捕获、三种模式和命令对应双开关版本。重放历史记录前，请在独立目录还原当时的代码、探针和比较器，再从该目录执行本节命令。
+
+```sh
+historical=$(mktemp -d)
+git archive 82a8e612 | tar -xf - -C "$historical"
+cd "$historical"
+```
+
 三对本地运行各比较 52 个场景，共 156 对。每对均通过完整字段及协议引用检查，未解释差异为 0。基线提交为 `b1d1f46e04c7afce1951712fe5af9b6cb4f40d71`。每轮包含三种模式下 14 个场景、全局关闭后的 4 个多轮场景，以及重启、成员/账号切换和管理员过滤共 6 个场景。独立的定向失败样本与修复回归见 [核心实验](../core/README.md) 和 [WS 实验](../transport/README.md)。
 
 | 重复编号 | 实际运行顺序 | 基线原始记录 | 候选原始记录 |

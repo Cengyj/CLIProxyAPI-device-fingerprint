@@ -102,16 +102,12 @@ func (p *deviceConversationPeer) ServeHTTP(w http.ResponseWriter, r *http.Reques
 }
 
 func TestCodexDeviceFingerprintWebsocketConversation(t *testing.T) {
-	for _, mode := range []string{"off", "device", "inject"} {
+	for _, mode := range []string{"off", "device"} {
 		t.Run(mode, func(t *testing.T) {
 			peer := &deviceConversationPeer{history: make(map[string]*deviceConversation)}
 			server := httptest.NewServer(peer)
 			defer server.Close()
-			inject := mode == "inject"
-			cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject}}
-			if mode == "off" {
-				cfg.Codex.DeviceFingerprintMode = "off"
-			}
+			cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: mode}}
 			exec := NewCodexWebsocketsExecutor(cfg)
 			exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 			send := func(account, session, parent, call string, stream bool) (ojson.Result, error) {

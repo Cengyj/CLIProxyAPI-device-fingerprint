@@ -34,10 +34,9 @@ const (
 // CodexDevicePolicy is an immutable snapshot for one attempt or physical socket.
 // Its zero value disables all device processing, including parsing and logging.
 type CodexDevicePolicy struct {
-	Enabled       bool
-	ID            string
-	InjectMissing bool
-	SIWC          bool
+	Enabled bool
+	ID      string
+	SIWC    bool
 	// credentialSubject binds active sockets independently of administrator-chosen IDs.
 	credentialSubject [32]byte
 }
@@ -125,13 +124,12 @@ func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Aut
 		r.warn(codexDeviceWarnMode, "unknown-mode")
 		return CodexDevicePolicy{}
 	}
-	inject := cfg != nil && cfg.Codex.DeviceFingerprintInjectMissing != nil && *cfg.Codex.DeviceFingerprintInjectMissing
-	return r.resolveEnabled(auth, useSIWC, targetURL, inject)
+	return r.resolveEnabled(auth, useSIWC, targetURL)
 }
 
 // A live duplex keeps its handshake policy, but must still resolve the current
 // credential's identity and check its route before sending on that connection.
-func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bool, targetURL string, inject bool) CodexDevicePolicy {
+func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bool, targetURL string) CodexDevicePolicy {
 	if !codexDeviceResponsesURL(targetURL) {
 		return CodexDevicePolicy{}
 	}
@@ -160,7 +158,7 @@ func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bo
 	// would let distinct records borrow each other's cached member hints.
 	key := codexDeviceCacheKey{id: auth.ID, registrationEpoch: auth.RegistrationEpoch}
 	identity = r.remember(key, auth.CredentialVersion, auth.Generation, identity, subjects[0], accountPresent && tokenPresent && identity.account == "", memberCleared)
-	policy := CodexDevicePolicy{Enabled: true, SIWC: useSIWC, InjectMissing: inject && !useSIWC}
+	policy := CodexDevicePolicy{Enabled: true, SIWC: useSIWC}
 	if siwcBearer != "" {
 		siwcIDToken, _ := siwc["id_token"].(string)
 		policy.credentialSubject = codexSIWCSocketSubject(siwcBearer, siwcIDToken)
@@ -600,7 +598,8 @@ func codexDeviceCheckRoot(root ojson.Result) error {
 }
 
 // ApplyDoc is a built-in mutation stage and MUST precede FinalizePayloadDoc.
-// Control frames only rewrite existing device fields, never inject them.
+// OAuth business requests fill missing installation fields. SIWC and control
+// frames only rewrite existing device fields.
 func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]byte) error {
 	if !p.Enabled || p.ID == "" || doc == nil {
 		return nil
@@ -618,7 +617,7 @@ func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]
 		return nil
 	}
 	metadata := doc.Get("client_metadata")
-	inject := p.InjectMissing && !p.SIWC && !control
+	inject := !p.SIWC && !control
 	if !inject && !metadata.IsObject() {
 		// A no-op still rejects an ambiguous valid original if an earlier
 		// mutation removed the metadata. Other malformed inputs pass through.
@@ -676,7 +675,7 @@ func (p CodexDevicePolicy) ApplyDoc(doc *ojson.Doc, control bool, original ...[]
 	if turnCount > 0 {
 		inner, keep := "", false
 		if turn.Type == ojson.String {
-			inner, keep = codexDeviceRewriteTurnWith(turn.Str, p.ID, inject)
+			inner, keep = codexDeviceRewriteTurn(turn.Str, p.ID, inject)
 		}
 		if !keep || turnCount > 1 {
 			if errDelete := codexDeviceDeleteAll(local, codexDeviceTurnMetadata); errDelete != nil {
@@ -710,29 +709,23 @@ func codexDeviceDeleteAll(doc *ojson.Doc, path string) error {
 	return nil
 }
 
-// codexDeviceRewriteTurn rewrites the installation_id inside a turn JSON string.
-// When injectMissing is true and the key is absent, it is inserted.
-// Values that are not valid JSON objects are dropped when injectMissing is false;
-// when injectMissing is true, they are rebuilt as minimal metadata containing only
-// the installation_id, matching sub2api's reconstruction semantics.
-func codexDeviceRewriteTurn(raw, id string) (string, bool) {
-	return codexDeviceRewriteTurnWith(raw, id, false)
-}
-
-func codexDeviceRewriteTurnWith(raw, id string, injectMissing bool) (string, bool) {
+// OAuth business requests rebuild malformed body turn strings with only the
+// installation ID. SIWC and control frames discard malformed turns.
+func codexDeviceRewriteTurn(raw, id string, fillMissing bool) (string, bool) {
 	root := ojson.Parse(raw)
 	if !root.IsObject() || !ojson.Valid(raw) {
-		if !injectMissing {
+		if !fillMissing {
 			return "", false
 		}
-		return codexDeviceBuildMinimalTurnMetadata(id), true
+		result, err := ojson.Set("{}", "installation_id", id)
+		return result, err == nil
 	}
-	return codexDeviceRewriteTurnObject(raw, root, id, injectMissing)
+	return codexDeviceRewriteTurnObject(raw, root, id, fillMissing)
 }
 
 // codexDeviceRewriteTurnObject rewrites a validated object, retaining its exact
 // original representation when no installation key needs to change.
-func codexDeviceRewriteTurnObject(raw string, root ojson.Result, id string, injectMissing bool) (string, bool) {
+func codexDeviceRewriteTurnObject(raw string, root ojson.Result, id string, fillMissing bool) (string, bool) {
 	count := 0
 	already := true
 	root.ForEach(func(key, value ojson.Result) bool {
@@ -742,12 +735,7 @@ func codexDeviceRewriteTurnObject(raw string, root ojson.Result, id string, inje
 		}
 		return true
 	})
-	if count == 0 {
-		if !injectMissing {
-			return raw, true
-		}
-		// Key is absent and injection is requested: insert it.
-	} else if count == 1 && already {
+	if (count == 0 && !fillMissing) || (count == 1 && already) {
 		return raw, true
 	}
 	if count <= 1 {
@@ -764,28 +752,17 @@ func codexDeviceRewriteTurnObject(raw string, root ojson.Result, id string, inje
 	return doc.String(), true
 }
 
-// codexDeviceBuildMinimalTurnMetadata constructs a minimal turn_metadata object
-// containing only the installation_id field. Used when rebuilding malformed metadata.
-func codexDeviceBuildMinimalTurnMetadata(id string) string {
-	raw, _ := ojson.Set("{}", "installation_id", id)
-	return raw
-}
-
-// ApplyHeaders runs before administrator header overrides. It does not mutate
-// input slices shared with client headers; malformed values are dropped singly.
-// When InjectMissing is true the independent installation header is written with
-// the device ID, and turn-metadata values that have no installation_id receive
-// one. The header key written for X-Codex-Installation-Id uses the canonical
-// HTTP casing so downstream case-insensitive dedup finds exactly one value.
+// ApplyHeaders runs before administrator header overrides. OAuth requests send
+// one canonical installation header and fill each existing valid turn object.
+// SIWC only rewrites existing installation fields inside valid turn headers.
+// Malformed values are dropped individually without modifying caller slices.
 func (p CodexDevicePolicy) ApplyHeaders(headers http.Header) {
-	if !p.Enabled || p.ID == "" {
+	if !p.Enabled || p.ID == "" || headers == nil {
 		return
 	}
 	for key, values := range headers {
 		switch {
 		case strings.EqualFold(key, "X-Codex-Installation-Id"):
-			// Always remove the client-supplied value; it will be replaced
-			// below when InjectMissing is true, or omitted when false.
 			delete(headers, key)
 		case strings.EqualFold(key, "X-Codex-Turn-Metadata"):
 			updated := make([]string, 0, len(values))
@@ -799,7 +776,7 @@ func (p CodexDevicePolicy) ApplyHeaders(headers http.Header) {
 				if !root.IsObject() {
 					continue
 				}
-				if rewritten, keep := codexDeviceRewriteTurnObject(value, root, p.ID, p.InjectMissing); keep {
+				if rewritten, keep := codexDeviceRewriteTurnObject(value, root, p.ID, !p.SIWC); keep {
 					updated = append(updated, rewritten)
 				}
 			}
@@ -812,7 +789,7 @@ func (p CodexDevicePolicy) ApplyHeaders(headers http.Header) {
 	}
 	// Write the independent installation header after removing all prior values
 	// so there is exactly one outgoing entry in the canonical spelling.
-	if p.InjectMissing {
+	if !p.SIWC {
 		headers["X-Codex-Installation-Id"] = []string{p.ID}
 	}
 }

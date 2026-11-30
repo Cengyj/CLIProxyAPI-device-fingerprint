@@ -26,25 +26,23 @@ func BenchmarkCodexDeviceFingerprintBody(b *testing.B) {
 	largeMetadata := strings.Replace(fields, `{"x-codex-installation-id"`, `{"note":"`+strings.Repeat("a", 8192)+`","x-codex-installation-id"`, 1)
 	for _, tc := range []struct {
 		name, input, metadata string
-		enabled, inject       bool
+		enabled               bool
 	}{
-		{"Off", short, fields, false, false},
-		{"NoMetadata", short, "", true, false},
-		{"AlreadyCorrect", short, unchanged, true, false},
-		{"Rewrite", short, fields, true, false},
-		{"Inject", short, "", true, true},
-		{"LargeMetadata", short, largeMetadata, true, false},
-		{"MediumHistoryNoMetadata", medium, "", true, false},
-		{"MediumHistoryRewrite", medium, fields, true, false},
-		{"MediumHistoryEscapedKey", medium, escapedKey, true, false},
-		{"LargeHistoryOff", history, fields, false, false},
-		{"LargeHistoryNoMetadata", history, "", true, false},
-		{"LargeHistoryRewrite", history, fields, true, false},
-		{"LargeHistoryInject", history, "", true, true},
+		{"Off", short, fields, false},
+		{"NoMetadata", short, "", true},
+		{"AlreadyCorrect", short, unchanged, true},
+		{"Rewrite", short, fields, true},
+		{"LargeMetadata", short, largeMetadata, true},
+		{"MediumHistoryNoMetadata", medium, "", true},
+		{"MediumHistoryRewrite", medium, fields, true},
+		{"MediumHistoryEscapedKey", medium, escapedKey, true},
+		{"LargeHistoryOff", history, fields, false},
+		{"LargeHistoryNoMetadata", history, "", true},
+		{"LargeHistoryRewrite", history, fields, true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			raw := []byte(`{"model":"gpt-test","input":` + tc.input + tc.metadata + "}")
-			p := CodexDevicePolicy{Enabled: tc.enabled, ID: codexDeviceTestID, InjectMissing: tc.inject}
+			p := CodexDevicePolicy{Enabled: tc.enabled, ID: codexDeviceTestID}
 			b.ReportAllocs()
 			for b.Loop() {
 				doc := ojson.NewDoc(raw)

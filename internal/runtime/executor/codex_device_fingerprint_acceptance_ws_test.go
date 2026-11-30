@@ -61,12 +61,12 @@ func TestCodexDeviceFingerprintAcceptanceWebsocketHeaderTransitions(t *testing.T
 				return frame
 			}
 			first := run()
-			if first.headers.Get("X-Codex-Installation-Id") != "" || len(first.headers.Values("X-Codex-Turn-Metadata")) != 3 || !reflect.DeepEqual(opts.Headers, originalHeaders) {
+			if !reflect.DeepEqual(first.headers.Values("X-Codex-Installation-Id"), []string{codexDeviceTestA}) || len(first.headers.Values("X-Codex-Turn-Metadata")) != 3 || !reflect.DeepEqual(opts.Headers, originalHeaders) {
 				t.Fatal("mixed-case multivalue client headers were changed or incorrectly forwarded")
 			}
 			for _, value := range first.headers.Values("X-Codex-Turn-Metadata") {
 				id := ojson.Get(value, "installation_id")
-				if id.Exists() && id.String() != codexDeviceTestA {
+				if id.String() != codexDeviceTestA {
 					t.Fatal("client turn header did not converge")
 				}
 			}
@@ -87,14 +87,13 @@ func TestCodexDeviceFingerprintAcceptanceWebsocketHeaderTransitions(t *testing.T
 			registry.GetGlobalRegistry().RegisterClient(t.Name(), "codex", []*registry.ModelInfo{{ID: model, Type: "codex"}})
 			opts.Headers = http.Header{"Session-Id": {t.Name()}}
 			fourth := run()
-			if connections.Load() != 3 || fourth.headers.Get("X-Codex-Installation-Id") != modelID {
-				t.Fatal("omitted candidate header must preserve the existing physical handshake")
+			if connections.Load() != 4 || fourth.headers.Get("X-Codex-Installation-Id") != codexDeviceTestA || fourth.headers.Get("X-Codex-Turn-Metadata") != "" {
+				t.Fatal("removing administrator overrides did not negotiate the built-in installation")
 			}
-			// Removing a header cannot unsend it on an existing socket. A new
-			// execution session demonstrates its absence on the next handshake.
+			// A new session uses the same installation and omits the absent turn header.
 			opts.Metadata = map[string]any{core.ExecutionSessionMetadataKey: t.Name() + "-fresh"}
 			fresh := run()
-			if connections.Load() != 4 || fresh.headers.Get("X-Codex-Installation-Id") != "" || len(fresh.headers.Values("X-Codex-Turn-Metadata")) != 0 {
+			if connections.Load() != 5 || fresh.headers.Get("X-Codex-Installation-Id") != codexDeviceTestA || len(fresh.headers.Values("X-Codex-Turn-Metadata")) != 0 {
 				t.Fatal("removed administrator headers persisted into a fresh handshake")
 			}
 		})
@@ -257,7 +256,7 @@ func TestCodexDeviceFingerprintAcceptanceWebsocketOldLifecycleCallback(t *testin
 }
 
 func TestCodexDeviceFingerprintAcceptanceDuplexLocalSummary(t *testing.T) {
-	for _, scenario := range []string{"mode-off", "inject", "explicit-changed", "siwc", "siwc-missing"} {
+	for _, scenario := range []string{"mode-off", "missing", "explicit-changed", "siwc", "siwc-missing"} {
 		t.Run(scenario, func(t *testing.T) {
 			type wireRequest struct {
 				websocket bool
@@ -304,8 +303,7 @@ func TestCodexDeviceFingerprintAcceptanceDuplexLocalSummary(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			inject := false
-			cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject, ResponseSteering: true}, SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}}
+			cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", ResponseSteering: true}, SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}}
 			cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"audit.-1": "once"}}}
 			exec := NewCodexWebsocketsExecutor(cfg)
 			exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
@@ -323,12 +321,9 @@ func TestCodexDeviceFingerprintAcceptanceDuplexLocalSummary(t *testing.T) {
 				switch scenario {
 				case "mode-off":
 					cfg.Codex.DeviceFingerprintMode = "off"
-				case "inject":
-					inject = true
 				case "explicit-changed":
 					auth.Metadata["codex_installation_id"] = codexDeviceTestB
 				case "siwc", "siwc-missing":
-					inject = true
 					return core.RequestAfterAuthInterceptResponse{Headers: http.Header{"User-Agent": {"custom-client"}}}
 				}
 				return core.RequestAfterAuthInterceptResponse{}
@@ -373,7 +368,7 @@ func TestCodexDeviceFingerprintAcceptanceDuplexLocalSummary(t *testing.T) {
 				t.Fatal("initial physical socket did not use ordinary OAuth device")
 			}
 			compact := ojson.NewDocString(`{"type":"response.create","event_id":"compact","input":[{"role":"user","content":"history"},{"type":"compaction_trigger"}]}`)
-			if scenario != "inject" && scenario != "siwc-missing" {
+			if scenario != "missing" && scenario != "siwc-missing" {
 				_ = compact.Set("client_metadata.x-codex-installation-id", "client-summary")
 			}
 			input <- core.WebsocketInput{Payload: compact.Bytes()}
@@ -398,7 +393,7 @@ func TestCodexDeviceFingerprintAcceptanceDuplexLocalSummary(t *testing.T) {
 			}
 			appendDoc := ojson.NewDocString(`{"type":"response.append","input":"continue"}`)
 			_ = appendDoc.Set("previous_response_id", parent)
-			if scenario != "inject" {
+			if scenario != "missing" {
 				_ = appendDoc.Set("client_metadata.x-codex-installation-id", "append-client")
 			}
 			input <- core.WebsocketInput{Payload: appendDoc.Bytes()}
@@ -414,11 +409,7 @@ func TestCodexDeviceFingerprintAcceptanceDuplexLocalSummary(t *testing.T) {
 			}
 			readCompleted()
 			appendFrame := <-captured
-			wantAppend := codexDeviceTestA
-			if scenario == "inject" {
-				wantAppend = ""
-			}
-			if !appendFrame.websocket || ojson.GetBytes(appendFrame.body, "client_metadata.x-codex-installation-id").String() != wantAppend || ojson.GetBytes(appendFrame.body, "previous_response_id").Exists() || !bytes.Contains(appendFrame.body, []byte("DEVICE_SUMMARY")) || bytes.Contains(appendFrame.body, []byte("cpa-ag-compact-v1:")) || ojson.GetBytes(appendFrame.body, "audit").Raw != `["once"]` || helps.PayloadConfigEvaluationCount()-before != 3 {
+			if !appendFrame.websocket || ojson.GetBytes(appendFrame.body, "client_metadata.x-codex-installation-id").String() != codexDeviceTestA || ojson.GetBytes(appendFrame.body, "previous_response_id").Exists() || !bytes.Contains(appendFrame.body, []byte("DEVICE_SUMMARY")) || bytes.Contains(appendFrame.body, []byte("cpa-ag-compact-v1:")) || ojson.GetBytes(appendFrame.body, "audit").Raw != `["once"]` || helps.PayloadConfigEvaluationCount()-before != 3 {
 				t.Fatalf("synthetic parent append did not retain physical device/finalizer semantics: %s", appendFrame.body)
 			}
 		})
@@ -473,8 +464,7 @@ func TestCodexDeviceFingerprintAcceptanceDuplexControlSequence(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			inject := true
-			cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject, ResponseSteering: true}}
+			cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", ResponseSteering: true}}
 			cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"audit.-1": "once"}}}
 			exec := NewCodexWebsocketsExecutor(cfg)
 			exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
@@ -483,7 +473,6 @@ func TestCodexDeviceFingerprintAcceptanceDuplexControlSequence(t *testing.T) {
 			opts.RequestAfterAuthInterceptor = func(_ context.Context, request core.RequestAfterAuthInterceptRequest) core.RequestAfterAuthInterceptResponse {
 				if ojson.GetBytes(request.Body, "type").String() == "response.steer" {
 					cfg.Codex.DeviceFingerprintMode = "off"
-					inject = false
 				}
 				return core.RequestAfterAuthInterceptResponse{}
 			}
@@ -522,7 +511,7 @@ func TestCodexDeviceFingerprintAcceptanceDuplexControlSequence(t *testing.T) {
 			readEvent("response.completed", "r1")
 			appendFrame := <-captured
 			if ojson.GetBytes(appendFrame, "client_metadata.x-codex-installation-id").String() != codexDeviceTestA {
-				t.Fatal("append lost frozen injection policy")
+				t.Fatal("append lost frozen device policy")
 			}
 			steer := ojson.NewDocString(`{"type":"response.steer","previous_response_id":"r1","event_id":"steer-event","input":[],"extension":9007199254740993}`)
 			interrupt := ojson.NewDocString(`{"type":"response.interrupt","response_id":"r2","mode":"discard_partial_items","event_id":"interrupt-event","extension":9007199254740993}`)
@@ -559,7 +548,7 @@ func TestCodexDeviceFingerprintAcceptanceDuplexControlSequence(t *testing.T) {
 			readEvent("response.completed", "r3")
 			final := <-captured
 			if ojson.GetBytes(final, "client_metadata.x-codex-installation-id").String() != codexDeviceTestA || ojson.GetBytes(final, "audit").Raw != `["once"]` || helps.PayloadConfigEvaluationCount()-before != 4 {
-				t.Fatal("later create did not preserve physical mode/injection snapshot")
+				t.Fatal("later create did not preserve physical device policy")
 			}
 		})
 	}

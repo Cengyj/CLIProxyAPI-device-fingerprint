@@ -159,7 +159,7 @@ func runIsolationRound(t *testing.T, a *audit, conversations []*isolationConvers
 	}
 }
 
-func isolationReady(t *testing.T, a *audit, mode string, inject bool) {
+func isolationReady(t *testing.T, a *audit, mode string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -174,12 +174,9 @@ func isolationReady(t *testing.T, a *audit, mode string, inject bool) {
 		ready := false
 		if err == nil && len(a.peer.records) == before+1 {
 			tr := a.peer.records[before]
-			want := "client-device"
+			want, header := "client-device", ""
 			if mode == "device" {
 				want = isolationAccounts[0].expectedID
-			}
-			header := ""
-			if inject {
 				header = want
 			}
 			ready = tr.Header.Get("Authorization") == "alias:one" && bodyID(tr) == want && tr.Header.Get(installation) == header
@@ -190,10 +187,10 @@ func isolationReady(t *testing.T, a *audit, mode string, inject bool) {
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
-	t.Fatalf("mode not effective on pinned model: %s inject=%v", mode, inject)
+	t.Fatalf("mode not effective on pinned model: %s", mode)
 }
 
-func isolationFields(t *testing.T, tr trace, c *isolationConversation, mode string, inject bool) object {
+func isolationFields(t *testing.T, tr trace, c *isolationConversation, mode string) object {
 	t.Helper()
 	cred := c.credential
 	var b object
@@ -206,9 +203,7 @@ func isolationFields(t *testing.T, tr trace, c *isolationConversation, mode stri
 	var h []string
 	if on {
 		install, bodyTurn, headerTurn = cred.expectedID, cred.expectedID, cred.expectedID
-		if inject {
-			h = []string{cred.expectedID}
-		}
+		h = []string{cred.expectedID}
 	}
 	var bt, ht struct {
 		ID   string `json:"installation_id"`
@@ -224,7 +219,7 @@ func isolationFields(t *testing.T, tr trace, c *isolationConversation, mode stri
 	check(t, json.Unmarshal([]byte(headersTurn[0]), &ht))
 	installHeaders := tr.Header.Values(installation)
 	if tr.Rejection != "" || tr.WS != c.ws || tr.Header.Get("Authorization") != "alias:"+cred.alias || tr.Header.Get("Chatgpt-Account-Id") != cred.account || meta[installation] != install || bt.ID != bodyTurn || ht.ID != headerTurn || bt.Turn != "turn-1" || ht.Turn != "turn-1" || !slices.Equal(installHeaders, h) {
-		t.Fatalf("%s unexpected wire identity, mode=%s inject=%v: %+v", c.session, mode, inject, tr)
+		t.Fatalf("%s unexpected wire identity, mode=%s: %+v", c.session, mode, tr)
 	}
 	return b
 }
@@ -244,16 +239,13 @@ func TestRunningServiceConcurrentAccounts(t *testing.T) {
 		}
 		check(t, os.WriteFile(filepath.Join(dir, cred.alias+".json"), jsonBytes(b), 0600))
 	}
-	a.config("off", false)
+	a.config("off")
 	a.start()
 	defer a.stop()
-	for _, phase := range []struct {
-		name, mode string
-		inject     bool
-	}{{"off", "off", false}, {"device", "device", false}, {"inject", "device", true}, {"rollback", "off", false}} {
+	for _, phase := range []struct{ name, mode string }{{"off", "off"}, {"device", "device"}, {"rollback", "off"}} {
 		t.Run(phase.name, func(t *testing.T) {
-			a.config(phase.mode, phase.inject)
-			isolationReady(t, a, phase.mode, phase.inject)
+			a.config(phase.mode)
+			isolationReady(t, a, phase.mode)
 			var conversations []*isolationConversation
 			bySession := map[string]*isolationConversation{}
 			for _, cred := range isolationAccounts {
@@ -272,7 +264,7 @@ func TestRunningServiceConcurrentAccounts(t *testing.T) {
 			ids, calls := map[string]bool{}, map[string]bool{}
 			sockets := map[int64]string{}
 			cycles := 1
-			if phase.inject {
+			if phase.mode == "device" {
 				cycles = 32
 			}
 			for cycle := 1; cycle <= cycles; cycle++ {
@@ -306,7 +298,7 @@ func TestRunningServiceConcurrentAccounts(t *testing.T) {
 					if c == nil {
 						t.Fatalf("unknown session %q", route.Session)
 					}
-					b := isolationFields(t, tr, c, phase.mode, phase.inject)
+					b := isolationFields(t, tr, c, phase.mode)
 					if c.ws {
 						if owner, ok := sockets[tr.Connection]; ok && owner != c.session {
 							t.Fatalf("WS connection %d used by %s and %s", tr.Connection, owner, c.session)

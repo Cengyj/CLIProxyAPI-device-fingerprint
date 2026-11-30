@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -15,7 +14,6 @@ func TestCodexDeviceFingerprintConfig(t *testing.T) {
 		name   string
 		fields string
 		mode   string
-		inject *bool
 	}{
 		{name: "omitted"},
 		{name: "off", fields: "device-fingerprint-mode: off", mode: "off"},
@@ -24,9 +22,6 @@ func TestCodexDeviceFingerprintConfig(t *testing.T) {
 		{name: "empty", fields: "device-fingerprint-mode: ''"},
 		{name: "null", fields: "device-fingerprint-mode: null"},
 		{name: "unknown remains disabled by resolver", fields: "device-fingerprint-mode: full", mode: "full"},
-		{name: "explicit false", fields: "device-fingerprint-inject-missing: false", inject: new(false)},
-		{name: "null injection", fields: "device-fingerprint-inject-missing: null"},
-		{name: "explicit true", fields: "device-fingerprint-inject-missing: true", inject: new(true)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, prefix := range []string{"codex: {", "oauth: {providers: {codex: {"} {
@@ -35,8 +30,8 @@ func TestCodexDeviceFingerprintConfig(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if cfg.Codex.DeviceFingerprintMode != tc.mode || !reflect.DeepEqual(cfg.Codex.DeviceFingerprintInjectMissing, tc.inject) {
-					t.Fatalf("configuration lost mode or optional injection: %+v", cfg.Codex)
+				if cfg.Codex.DeviceFingerprintMode != tc.mode {
+					t.Fatalf("configuration changed mode: got %q, want %q", cfg.Codex.DeviceFingerprintMode, tc.mode)
 				}
 				snapshot, errMarshal := yaml.Marshal(cfg)
 				if errMarshal != nil {
@@ -46,7 +41,7 @@ func TestCodexDeviceFingerprintConfig(t *testing.T) {
 				if errParse != nil {
 					t.Fatal(errParse)
 				}
-				if decoded.Codex.DeviceFingerprintMode != tc.mode || !reflect.DeepEqual(decoded.Codex.DeviceFingerprintInjectMissing, tc.inject) {
+				if decoded.Codex.DeviceFingerprintMode != tc.mode {
 					t.Fatal("YAML snapshot changed configuration intent")
 				}
 			}
@@ -57,9 +52,9 @@ func TestCodexDeviceFingerprintConfig(t *testing.T) {
 func TestCodexDeviceFingerprintConfigScopeSaveAndMigration(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "v8", true: "legacy migration"}[legacy], func(t *testing.T) {
-			raw := []byte("oauth: {providers: {codex: {device-fingerprint-mode: device, device-fingerprint-inject-missing: false}}}\n")
+			raw := []byte("oauth: {providers: {codex: {device-fingerprint-mode: device}}}\n")
 			if legacy {
-				raw = []byte("codex: {device-fingerprint-mode: device, device-fingerprint-inject-missing: false}\n")
+				raw = []byte("codex: {device-fingerprint-mode: device}\n")
 			}
 			cfg, err := ParseConfigBytes(raw)
 			if err != nil {
@@ -67,16 +62,14 @@ func TestCodexDeviceFingerprintConfigScopeSaveAndMigration(t *testing.T) {
 			}
 			assertScope := func(value *Config) {
 				t.Helper()
-				for _, key := range []string{"codex.device-fingerprint-mode", "codex.device-fingerprint-inject-missing"} {
-					if !value.OAuthOnlyFields[key] {
-						t.Fatalf("missing OAuth scope for %s", key)
-					}
+				if !value.OAuthOnlyFields["codex.device-fingerprint-mode"] {
+					t.Fatal("device mode lost OAuth scope")
 				}
 				api := value.ForAPIKey()
-				if api.Codex.DeviceFingerprintMode != "" || api.Codex.DeviceFingerprintInjectMissing != nil {
-					t.Fatal("API-key view inherited OAuth-only device settings")
+				if api.Codex.DeviceFingerprintMode != "" {
+					t.Fatal("API-key view inherited OAuth-only device mode")
 				}
-				if value.Codex.DeviceFingerprintMode != "device" || value.Codex.DeviceFingerprintInjectMissing == nil || *value.Codex.DeviceFingerprintInjectMissing {
+				if value.Codex.DeviceFingerprintMode != "device" {
 					t.Fatal("API-key view mutated shared OAuth configuration")
 				}
 			}
@@ -126,13 +119,13 @@ func TestCodexDeviceFingerprintConfigScopeSaveAndMigration(t *testing.T) {
 }
 
 func TestCodexDeviceFingerprintConfigV8PrecedenceAndExample(t *testing.T) {
-	raw := []byte("codex: {device-fingerprint-mode: device, device-fingerprint-inject-missing: true}\noauth: {providers: {codex: {device-fingerprint-mode: off, device-fingerprint-inject-missing: false}}}\n")
+	raw := []byte("codex: {device-fingerprint-mode: device}\noauth: {providers: {codex: {device-fingerprint-mode: off}}}\n")
 	cfg, err := ParseConfigBytes(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Codex.DeviceFingerprintMode != "off" || cfg.Codex.DeviceFingerprintInjectMissing == nil || *cfg.Codex.DeviceFingerprintInjectMissing {
-		t.Fatal("explicit v8 off/false must override legacy device/true")
+	if cfg.Codex.DeviceFingerprintMode != "off" {
+		t.Fatal("explicit v8 off must override legacy device mode")
 	}
 	example, errRead := os.ReadFile(filepath.Join("..", "..", "config.example.yaml"))
 	if errRead != nil {
@@ -145,49 +138,10 @@ func TestCodexDeviceFingerprintConfigV8PrecedenceAndExample(t *testing.T) {
 	if errParse != nil {
 		t.Fatal(errParse)
 	}
-	if defaults.Codex.DeviceFingerprintMode != "off" || defaults.Codex.DeviceFingerprintInjectMissing == nil || *defaults.Codex.DeviceFingerprintInjectMissing {
-		t.Fatal("example must explicitly disable convergence and injection")
+	if defaults.Codex.DeviceFingerprintMode != "off" {
+		t.Fatal("example must explicitly disable device convergence")
 	}
 	if errValidate := ValidateV8Config([]byte("upstream: {codex: {device-fingerprint-mode: device}}")); errValidate == nil {
 		t.Fatal("device configuration must not be accepted under upstream.codex")
-	}
-}
-
-func TestCodexDeviceFingerprintConfigSaveNewOptionalInjection(t *testing.T) {
-	for _, layout := range []struct {
-		name string
-		raw  string
-	}{
-		{name: "absent provider", raw: "port: 8317\n"},
-		{name: "legacy", raw: "port: 8317\ncodex: {device-fingerprint-mode: off}\n"},
-		{name: "v8", raw: "server: {port: 8317}\noauth: {providers: {codex: {device-fingerprint-mode: off}}}\n"},
-	} {
-		t.Run(layout.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			if errWrite := os.WriteFile(path, []byte(layout.raw), 0o600); errWrite != nil {
-				t.Fatal(errWrite)
-			}
-			cfg, errLoad := LoadConfig(path)
-			if errLoad != nil {
-				t.Fatal(errLoad)
-			}
-			for _, inject := range []*bool{new(false), new(true), nil, new(false)} {
-				cfg.Codex.DeviceFingerprintInjectMissing = inject
-				if errSave := SaveConfigPreserveComments(path, cfg, true); errSave != nil {
-					t.Fatal(errSave)
-				}
-				loaded, errReload := LoadConfig(path)
-				if errReload != nil {
-					t.Fatal(errReload)
-				}
-				if !reflect.DeepEqual(loaded.Codex.DeviceFingerprintInjectMissing, inject) {
-					t.Fatalf("save/reload changed optional injection: got %v want %v", loaded.Codex.DeviceFingerprintInjectMissing, inject)
-				}
-				if loaded.ForAPIKey().Codex.DeviceFingerprintInjectMissing != nil {
-					t.Fatal("saved optional injection leaked into API-key scope")
-				}
-				cfg = loaded
-			}
-		})
 	}
 }

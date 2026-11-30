@@ -39,13 +39,12 @@ type audit struct {
 	client       *http.Client
 	proc         *exec.Cmd
 	mode         string
-	inject       bool
 	rules        bool
 	clientEvents []json.RawMessage
 }
 
-func (a *audit) config(mode string, inject bool) {
-	a.mode, a.inject = mode, inject
+func (a *audit) config(mode string) {
+	a.mode = mode
 	cfg := fmt.Sprintf(`config-version: 8
 server:
   server-id: "11111111-2222-4333-8444-555555555555"
@@ -58,9 +57,9 @@ routing: {retry: {request-retry: 0}}
 oauth:
   auth-dir: %q
   providers:
-    codex: {device-fingerprint-mode: %q, device-fingerprint-inject-missing: %t}
+    codex: {device-fingerprint-mode: %q}
 observability: {pprof: {enable: true, addr: '127.0.0.1:8316'}}
-`, key, filepath.Join(a.dir, "auth"), mode, inject)
+`, key, filepath.Join(a.dir, "auth"), mode)
 	if a.rules {
 		cfg += `requests:
   payload:
@@ -173,7 +172,7 @@ func (a *audit) record(name string, body object, send func() ([]byte, error)) (t
 	credential, err := os.ReadFile(filepath.Join(a.dir, "auth", "selected.json"))
 	check(t, err)
 	writeJSON(t, "/evidence/wire.jsonl", object{
-		"mode": a.mode, "inject": a.inject, "case": name,
+		"mode": a.mode, "case": name,
 		"credential_file": "selected.json", "credential_sha256": fmt.Sprintf("%x", sha256.Sum256(credential)),
 		"input": body, "headers": h, "wire": tr, "client_response": string(b), "client_ws_events": a.clientEvents,
 	})
@@ -200,7 +199,7 @@ func (a *audit) checkMode(tr trace) string {
 			t.Fatalf("off body/header %q %q", id, h)
 		}
 	} else {
-		if len(id) != 36 || (a.inject && h != id) || (!a.inject && h != "") {
+		if len(id) != 36 || h != id {
 			t.Fatalf("device body/header %q %q", id, h)
 		}
 	}
@@ -218,7 +217,7 @@ func (a *audit) ready() {
 			tr := a.peer.records[len(a.peer.records)-1]
 			id := bodyID(tr)
 			h := tr.Header.Get(installation)
-			if (a.mode == "off" && id == "client-device" && h == "") || (a.mode == "device" && len(id) == 36 && (h == id) == a.inject) {
+			if (a.mode == "off" && id == "client-device" && h == "") || (a.mode == "device" && len(id) == 36 && h == id) {
 				a.peer.Unlock()
 				return
 			}
@@ -406,30 +405,24 @@ func TestRunningService(t *testing.T) {
 	check(t, os.Mkdir(filepath.Join(a.dir, "auth"), 0700))
 	auth := object{"type": "codex", "access_token": "synthetic-one", "account_id": "workspace-a", "chatgpt_user_id": "member-one", "plan_type": "self_serve_business_prolite", "plan_type_defaulted": false, "expired": "2099-01-01T00:00:00Z", "websockets": true}
 	check(t, os.WriteFile(filepath.Join(a.dir, "auth", "selected.json"), jsonBytes(auth), 0600))
-	a.config("off", false)
+	a.config("off")
 	a.start()
 	defer a.stop()
 	stable := ""
-	for i, m := range []string{"off", "device", "device", "off"} {
-		label := []string{"off", "device", "inject", "rollback"}[i]
-		if i > 0 {
-			a.config(m, i == 2)
-			a.ready()
-		}
-		id := a.protocol(label)
-		if m == "device" {
-			if stable != "" && id != stable {
-				t.Fatal("configuration changed ID")
-			}
+	for _, phase := range []struct{ label, mode string }{{"off", "off"}, {"device", "device"}, {"rollback", "off"}} {
+		a.config(phase.mode)
+		a.ready()
+		id := a.protocol(phase.label)
+		if phase.mode == "device" {
 			stable = id
 		}
-		if i < 3 {
-			a.shapes(label)
-			a.load(label)
+		if phase.label != "rollback" {
+			a.shapes(phase.label)
+			a.load(phase.label)
 		}
 	}
 	a.stop()
-	a.config("device", true)
+	a.config("device")
 	a.start()
 	tr, _ := a.httpCase("restart", "/v1/responses", payload("restart"))
 	if a.checkMode(tr) != stable {
@@ -454,7 +447,7 @@ func TestRunningService(t *testing.T) {
 	}
 	a.stop()
 	a.rules = true
-	a.config("device", true)
+	a.config("device")
 	auth["headers"] = object{"X-Codex-Installation-Id": "admin-header"}
 	check(t, os.WriteFile(filepath.Join(a.dir, "auth", "selected.json"), jsonBytes(auth), 0600))
 	a.start()

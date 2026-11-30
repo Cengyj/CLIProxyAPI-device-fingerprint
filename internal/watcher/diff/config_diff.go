@@ -164,7 +164,6 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.Codex.DeviceFingerprintMode != newCfg.Codex.DeviceFingerprintMode {
 		changes = append(changes, fmt.Sprintf("oauth.providers.codex.device-fingerprint-mode: %s -> %s", displayCodexDeviceFingerprintMode(oldCfg.Codex.DeviceFingerprintMode), displayCodexDeviceFingerprintMode(newCfg.Codex.DeviceFingerprintMode)))
 	}
-	changes = appendOptionalBoolChange(changes, "oauth.providers.codex.device-fingerprint-inject-missing", oldCfg.Codex.DeviceFingerprintInjectMissing, newCfg.Codex.DeviceFingerprintInjectMissing)
 	if oldCfg.Codex.DisableCodexCloaking != newCfg.Codex.DisableCodexCloaking {
 		changes = append(changes, fmt.Sprintf("codex.disable-codex-cloaking: %t -> %t", oldCfg.Codex.DisableCodexCloaking, newCfg.Codex.DisableCodexCloaking))
 	}

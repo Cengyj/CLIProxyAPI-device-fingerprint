@@ -218,21 +218,20 @@ func (h *serviceDeviceHarness) loadAuth(doc *ojson.Doc) {
 	}
 }
 
-func (h *serviceDeviceHarness) reload(mode string, inject bool) {
+func (h *serviceDeviceHarness) reload(mode string) {
 	h.t.Helper()
 	before := h.service.currentConfig()
 	previous, _ := h.service.coreManager.Executor("codex")
 	updated := before.CloneForRuntime()
 	updated.Codex.DeviceFingerprintMode = mode
-	updated.Codex.DeviceFingerprintInjectMissing = &inject
 	if errSave := internalconfig.SaveConfigPreserveComments(h.configPath, updated, true); errSave != nil {
 		h.t.Fatal(errSave)
 	}
 	h.watcher.ReloadConfigIfChanged()
 	current := h.service.currentConfig()
-	if current == before || current.Codex.DeviceFingerprintMode != mode || current.Codex.DeviceFingerprintInjectMissing == nil || *current.Codex.DeviceFingerprintInjectMissing != inject {
+	if current == before || current.Codex.DeviceFingerprintMode != mode {
 		saved, _ := os.ReadFile(h.configPath)
-		h.t.Fatalf("saved configuration did not reach the Service runtime snapshot: same=%t mode=%q inject=%v disk=%s", current == before, current.Codex.DeviceFingerprintMode, current.Codex.DeviceFingerprintInjectMissing, saved)
+		h.t.Fatalf("saved configuration did not reach the Service runtime snapshot: same=%t mode=%q disk=%s", current == before, current.Codex.DeviceFingerprintMode, saved)
 	}
 	next, ok := h.service.coreManager.Executor("codex")
 	if !ok || next == previous {
@@ -246,10 +245,10 @@ func (h *serviceDeviceHarness) reload(mode string, inject bool) {
 		h.t.Fatal(errSnapshot)
 	}
 	restored, errParse := internalconfig.ParseConfigBytes(snapshot)
-	if errParse != nil || restored.Codex.DeviceFingerprintMode != mode || restored.Codex.DeviceFingerprintInjectMissing == nil || *restored.Codex.DeviceFingerprintInjectMissing != inject {
+	if errParse != nil || restored.Codex.DeviceFingerprintMode != mode {
 		h.t.Fatal("runtime YAML snapshot lost device settings")
 	}
-	if current.ForAPIKey().Codex.DeviceFingerprintMode != "" || current.ForAPIKey().Codex.DeviceFingerprintInjectMissing != nil {
+	if current.ForAPIKey().Codex.DeviceFingerprintMode != "" {
 		h.t.Fatal("saved device settings escaped their OAuth scope")
 	}
 }
@@ -318,17 +317,25 @@ func TestCodexDeviceFingerprintServiceConfigLifecycle(t *testing.T) {
 			h.loadAuth(auth)
 			body := `{"input":[],"client_metadata":{"x-codex-installation-id":"client-device","thread_id":"keep-thread"},"prompt_cache_key":"keep-cache"}`
 			assertServiceDevice(t, h.run(t.Context(), body), "client-device", "client-device")
-			h.reload("device", false)
+			missing := `{"input":[]}`
+			off := h.run(t.Context(), missing)
+			assertServiceDevice(t, off, "", "client-device")
+			if off.headers.Get("X-Codex-Installation-Id") != "" {
+				t.Fatal("off added an installation header")
+			}
+			h.reload("device")
 			assertServiceDevice(t, h.run(t.Context(), body), serviceDeviceID, serviceDeviceID)
-			assertServiceDevice(t, h.run(t.Context(), `{"input":[]}`), "", serviceDeviceID)
-			h.reload("device", true)
-			assertServiceDevice(t, h.run(t.Context(), `{"input":[]}`), serviceDeviceID, serviceDeviceID)
+			filled := h.run(t.Context(), missing)
+			assertServiceDevice(t, filled, serviceDeviceID, serviceDeviceID)
+			if filled.headers.Get("X-Codex-Installation-Id") != serviceDeviceID {
+				t.Fatal("device mode omitted the installation header")
+			}
 			if errSet := auth.Set("codex_device_fingerprint", "off"); errSet != nil {
 				t.Fatal(errSet)
 			}
 			h.loadAuth(auth)
 			assertServiceDevice(t, h.run(t.Context(), body), "client-device", "client-device")
-			h.reload("off", false)
+			h.reload("off")
 			if errSet := auth.Set("codex_device_fingerprint", " DeViCe "); errSet != nil {
 				t.Fatal(errSet)
 			}
@@ -350,7 +357,7 @@ func TestCodexDeviceFingerprintServiceWebsocketConfigBoundary(t *testing.T) {
 	ctx := coreexecutor.WithDownstreamWebsocket(t.Context())
 	first := h.run(ctx, body)
 	assertServiceDevice(t, first, "client-device", "client-device")
-	h.reload("device", false)
+	h.reload("device")
 	for _, required := range []bool{false, true} {
 		continuationCtx := ctx
 		continuation := `{"input":[],"previous_response_id":"service-response-0"}`
@@ -384,7 +391,7 @@ func TestCodexDeviceFingerprintServiceWebsocketConfigBoundary(t *testing.T) {
 	if third.connection == second.connection || h.connections.Load() != 3 {
 		t.Fatal("auth file update reused an incompatible device handshake")
 	}
-	h.reload("off", false)
+	h.reload("off")
 	fourth := h.run(ctx, body)
 	assertServiceDevice(t, fourth, "client-device", "client-device")
 	if fourth.connection == third.connection || h.connections.Load() != 4 {
@@ -426,7 +433,7 @@ func TestCodexDeviceFingerprintServiceActiveDuplexConfigSnapshot(t *testing.T) {
 	}
 	first := readTurn()
 	assertServiceDevice(t, first, serviceDeviceID, serviceDeviceID)
-	h.reload("off", true)
+	h.reload("off")
 	assertServiceDevice(t, h.run(t.Context(), body), "client-device", "client-device")
 	for _, frame := range []string{
 		`{"type":"response.create","input":[],"client_metadata":{"x-codex-installation-id":"client-device"}}`,
@@ -434,11 +441,7 @@ func TestCodexDeviceFingerprintServiceActiveDuplexConfigSnapshot(t *testing.T) {
 	} {
 		input <- coreexecutor.WebsocketInput{Payload: []byte(frame)}
 		capture := readTurn()
-		want := serviceDeviceID
-		if ojson.Get(frame, "type").String() == "response.append" {
-			want = ""
-		}
-		assertServiceDevice(t, capture, want, serviceDeviceID)
+		assertServiceDevice(t, capture, serviceDeviceID, serviceDeviceID)
 		if capture.connection != first.connection {
 			t.Fatal("config replacement moved the active duplex to a new socket")
 		}

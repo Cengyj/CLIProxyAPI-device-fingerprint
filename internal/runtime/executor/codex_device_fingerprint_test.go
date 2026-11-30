@@ -104,8 +104,7 @@ func TestCodexDeviceFingerprintHTTPFinalBarrier(t *testing.T) {
 		for _, rule := range []string{"builtin", "override", "filter-installation", "filter-turn", "filter-metadata"} {
 			t.Run(route+"/"+rule, func(t *testing.T) {
 				server, captured := fingerprintHTTPServer(t, false)
-				inject := true
-				cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject}}
+				cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}}
 				cfg.Payload.Default = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"default_marker": "once"}}}
 				cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*", Match: []map[string]any{{"client_metadata.x-codex-installation-id": fingerprintHTTPID}}}}, Params: map[string]any{"audit.-1": "once"}}}
 				wantID := fingerprintHTTPID
@@ -270,6 +269,13 @@ func TestCodexDeviceFingerprintHTTPScopeAndCloaking(t *testing.T) {
 			if ojson.GetBytes(got.body, "client_metadata.x-codex-installation-id").String() != want {
 				t.Fatalf("wrong scope: %s", got.body)
 			}
+			wantStandalone := ""
+			if want == fingerprintHTTPID {
+				wantStandalone = fingerprintHTTPID
+			}
+			if got.headers.Get("X-Codex-Installation-Id") != wantStandalone {
+				t.Fatalf("standalone installation for %s = %q, want %q", mode, got.headers.Get("X-Codex-Installation-Id"), wantStandalone)
+			}
 			if value := got.headers.Get("X-Codex-Turn-Metadata"); value != "" && ojson.Get(value, "installation_id").String() != want {
 				t.Fatalf("body/header snapshot diverged: %s", value)
 			}
@@ -426,8 +432,8 @@ func TestCodexDeviceFingerprintHTTPManagerReselection(t *testing.T) {
 				registry.GetGlobalRegistry().RegisterClient(auth.ID, "codex", []*registry.ModelInfo{{ID: "gpt-5.4", Type: "codex", Object: "model", OwnedBy: "openai"}})
 				t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
 			}
-			req := core.Request{Model: "gpt-5.4", Payload: []byte(fingerprintHTTPBody)}
-			opts := core.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, Headers: http.Header{"X-Codex-Turn-Metadata": {`{"installation_id":"client"}`}}}
+			req := core.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"hello"}`)}
+			opts := core.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, Headers: http.Header{"X-Codex-Turn-Metadata": {`{"turn_id":"retry"}`}}}
 			if stream {
 				result, errStream := manager.ExecuteStream(t.Context(), []string{"codex"}, req, opts)
 				if errStream != nil {
@@ -450,7 +456,7 @@ func TestCodexDeviceFingerprintHTTPManagerReselection(t *testing.T) {
 				if got.headers.Get("Authorization") == "Bearer token-b" {
 					want = "3216ba40-955f-42a6-aabf-a9ac6ae94a30"
 				}
-				if ojson.GetBytes(got.body, "client_metadata.x-codex-installation-id").String() != want || ojson.Get(got.headers.Get("X-Codex-Turn-Metadata"), "installation_id").String() != want || ojson.GetBytes(got.body, "audit").Raw != `["once"]` {
+				if got.headers.Get("X-Codex-Installation-Id") != want || ojson.GetBytes(got.body, "client_metadata.x-codex-installation-id").String() != want || ojson.Get(got.headers.Get("X-Codex-Turn-Metadata"), "installation_id").String() != want || ojson.GetBytes(got.body, "audit").Raw != `["once"]` {
 					t.Fatal("attempt reused another auth identity or configured body")
 				}
 			}
@@ -527,8 +533,7 @@ func TestCodexDeviceFingerprintHTTPWebsocketFallback(t *testing.T) {
 
 func TestCodexDeviceFingerprintHTTPMultipartResponsesImage(t *testing.T) {
 	server, captured := fingerprintHTTPServer(t, false)
-	inject := true
-	cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject}}
+	cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}}
 	cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*", Match: []map[string]any{{"client_metadata.x-codex-installation-id": fingerprintHTTPID}}}}, Params: map[string]any{"audit.-1": "once"}}}
 	var raw bytes.Buffer
 	writer := multipart.NewWriter(&raw)

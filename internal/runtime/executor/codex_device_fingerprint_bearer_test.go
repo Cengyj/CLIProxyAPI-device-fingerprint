@@ -17,8 +17,7 @@ func TestCodexDeviceFingerprintSparseBearerWire(t *testing.T) {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", transport, stream), func(t *testing.T) {
 				const payload = `{"input":[],"client_metadata":{"x-codex-installation-id":"client"}}`
-				inject := true
-				cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject}}
+				cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}}
 				var auth *cliproxyauth.Auth
 				var send func(*cliproxyauth.Auth) (http.Header, []byte)
 				if transport == "ws" {

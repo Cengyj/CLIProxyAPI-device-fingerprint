@@ -612,41 +612,29 @@ func TestCodexLocalSIWCIdentityLifecycle(t *testing.T) {
 	}
 }
 
-func TestCodexHomeSparsePlanDoesNotInventHeader(t *testing.T) {
-	injectFalse := false
-	for _, explicitFalse := range []bool{false, true} {
-		name := "default"
-		if explicitFalse {
-			name = "explicit-false"
+func TestCodexHomeSparsePlanDoesNotInventTurnHeader(t *testing.T) {
+	cfg, manager, store, path, base := homeGrantFixture(t, true, "2099-01-01T00:00:00Z", false)
+	homeGrantResponse(t, &auth.Auth{Metadata: map[string]any{"access_token": "outer-old", "expired": "2099-01-01T00:00:00Z", "plan_type": "free"}})
+	updated, errRefresh := executor.NewCodexExecutor(cfg).Refresh(t.Context(), base)
+	if errRefresh != nil {
+		t.Fatal(errRefresh)
+	}
+	cold := homeGrantPersist(t, cfg, manager, store, path, base, updated, func(stage string, candidate *auth.Auth) {
+		t.Helper()
+		if candidate.Metadata["account_id"] != "acc-team-1" || candidate.Metadata["plan_type"] != "free" {
+			t.Errorf("%s lost sparse plan identity", stage)
 		}
-		t.Run(name, func(t *testing.T) {
-			cfg, manager, store, path, base := homeGrantFixture(t, true, "2099-01-01T00:00:00Z", false)
-			if explicitFalse {
-				cfg.Codex.DeviceFingerprintInjectMissing = &injectFalse
-			}
-			homeGrantResponse(t, &auth.Auth{Metadata: map[string]any{"access_token": "outer-old", "expired": "2099-01-01T00:00:00Z", "plan_type": "free"}})
-			updated, errRefresh := executor.NewCodexExecutor(cfg).Refresh(t.Context(), base)
-			if errRefresh != nil {
-				t.Fatal(errRefresh)
-			}
-			cold := homeGrantPersist(t, cfg, manager, store, path, base, updated, func(stage string, candidate *auth.Auth) {
-				t.Helper()
-				if candidate.Metadata["account_id"] != "acc-team-1" || candidate.Metadata["plan_type"] != "free" {
-					t.Errorf("%s lost sparse plan identity", stage)
-				}
-			})
-			upstream, frames, _ := homeWireServer(t)
-			cold.Attributes["base_url"] = upstream.URL
-			if _, errExecute := executor.NewCodexExecutor(cfg).Execute(t.Context(), cold, core.Request{Model: "gpt-5.4", Payload: []byte(homeBusinessBody)}, core.Options{SourceFormat: translator.FormatOpenAIResponse}); errExecute != nil {
-				t.Fatal(errExecute)
-			}
-			wire := <-frames
-			if wire.headers.Get("X-Codex-Turn-Metadata") != "" {
-				t.Error("fingerprint invented a missing turn metadata header")
-			}
-			if wire.headers.Get("Authorization") != "Bearer outer-old" || wire.headers.Get("ChatGPT-Account-ID") != "acc-team-1" || ojson.GetBytes(wire.body, "client_metadata.x-codex-installation-id").String() != homeAccount {
-				t.Error("missing optional header changed the selected identity or existing payload field")
-			}
-		})
+	})
+	upstream, frames, _ := homeWireServer(t)
+	cold.Attributes["base_url"] = upstream.URL
+	if _, errExecute := executor.NewCodexExecutor(cfg).Execute(t.Context(), cold, core.Request{Model: "gpt-5.4", Payload: []byte(homeBusinessBody)}, core.Options{SourceFormat: translator.FormatOpenAIResponse}); errExecute != nil {
+		t.Fatal(errExecute)
+	}
+	wire := <-frames
+	if wire.headers.Get("X-Codex-Turn-Metadata") != "" {
+		t.Error("fingerprint invented a missing turn metadata header")
+	}
+	if wire.headers.Get("Authorization") != "Bearer outer-old" || wire.headers.Get("ChatGPT-Account-ID") != "acc-team-1" || wire.headers.Get("X-Codex-Installation-Id") != homeAccount || ojson.GetBytes(wire.body, "client_metadata.x-codex-installation-id").String() != homeAccount {
+		t.Error("missing optional header changed the selected identity or existing payload field")
 	}
 }

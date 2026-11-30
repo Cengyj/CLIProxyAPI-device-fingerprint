@@ -215,8 +215,12 @@ func TestCodexDeviceFingerprintOuterMetadataValidation(t *testing.T) {
 			if err := policy.ApplyDoc(doc, false, raw); (err != nil) != tc.stageReject {
 				t.Fatalf("ApplyDoc returned %v, reject = %t", err, tc.stageReject)
 			}
-			if got := doc.String(); got != tc.raw {
-				t.Fatalf("body changed to %s", got)
+			if !ojson.Valid(tc.raw) || tc.stageReject {
+				if got := doc.String(); got != tc.raw {
+					t.Fatalf("invalid or rejected body changed to %s", got)
+				}
+			} else if doc.Get("client_metadata."+codexDeviceInstallation).String() != policy.ID {
+				t.Fatal("valid outer object did not receive its installation ID")
 			}
 		})
 	}

@@ -164,9 +164,8 @@ func (p CodexDevicePolicy) ApplyHeadersFromSource(target, source http.Header) {
 	p.ApplyHeaders(target)
 }
 
-// CompatibleFrozenAuth checks identity only. Global/per-auth mode and injection
-// updates cannot change an active duplex, but a different credential subject or
-// explicit installation ID cannot be sent on its already authenticated socket.
+// CompatibleFrozenAuth checks the current subject and route against the frozen
+// duplex handshake even after global or credential-level mode changes.
 func (r *CodexDeviceResolver) CompatibleFrozenAuth(policy CodexDevicePolicy, auth *cliproxyauth.Auth, useSIWC bool, targetURL string) bool {
 	if !policy.Enabled {
 		return true
@@ -174,6 +173,6 @@ func (r *CodexDeviceResolver) CompatibleFrozenAuth(policy CodexDevicePolicy, aut
 	if !codexDeviceOAuth(auth) || useSIWC != policy.SIWC {
 		return false
 	}
-	current := r.resolveEnabled(auth, useSIWC, targetURL, policy.InjectMissing)
+	current := r.resolveEnabled(auth, useSIWC, targetURL)
 	return current.Enabled && current.ID == policy.ID && current.credentialSubject == policy.credentialSubject
 }

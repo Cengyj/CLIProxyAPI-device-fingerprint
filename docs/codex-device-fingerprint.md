@@ -1,5 +1,7 @@
 # Codex device fingerprint patch
 
+The historical acceptance reports through commit `82a8e612` measured an earlier two-setting configuration. Use the configuration below for current installations.
+
 The first local acceptance report covers credential replacement, protocol replay,
 rollback and wire captures. The subsequent review covers concurrent cancellation,
 persistence compatibility and controlled service load. The third review covers legacy identity conflicts, WebSocket frame commitment, resolver performance and concurrent account isolation. [Initial acceptance](codex-device-audit/README.md) · [Second review](codex-device-audit/commercial/README.md) · [Third review](codex-device-audit/round3/README.md)
@@ -16,22 +18,13 @@ or `full`, change CPA's existing session/cache behavior, or emulate an entire
 physical device. It provides no guarantee about account enforcement or quota.
 UA/Originator cloaking remains an independent existing feature.
 
-The built-in stage rewrites an existing
-`client_metadata.x-codex-installation-id`, and an existing top-level
-`installation_id` in the JSON string
-`client_metadata.x-codex-turn-metadata`. It also processes every case variant and
-value of `X-Codex-Turn-Metadata`, dropping invalid JSON-object values individually.
-It removes every client-supplied standalone `X-Codex-Installation-Id` header before
-administrator header overrides. With `device-fingerprint-inject-missing: true` it
-then writes exactly one such header carrying the device ID, and adds
-`installation_id` to an existing valid turn object that lacks it. It never creates
-a turn metadata container or header when that field is absent. Existing body turn
-strings have separate recovery behavior, described below; malformed header values
-are always removed individually. Other members of valid metadata objects, large
-numbers, Unicode, and escaped strings retain their values.
-Duplicate device keys are normalized locally; duplicate outer `client_metadata`
-keys are rejected with a request-scoped 400 instead of forwarding an ambiguous
-identity. Invalid outer shapes remain subject to CPA's existing validation.
+In `device` mode, each ordinary Codex OAuth Responses request writes its resolved
+installation ID into `client_metadata.x-codex-installation-id` and the
+`X-Codex-Installation-Id` header. Existing turn metadata also receives that ID.
+Final administrator rules may override or remove these values. Unknown fields,
+large integers and the order of valid turn header values are preserved.
+Duplicate device keys are normalized locally. A duplicate outer `client_metadata`
+key is rejected with HTTP 400 because the target object is ambiguous.
 
 Session, thread, window, turn, request ID, turn state, prompt cache key, message,
 tool, response, and continuation IDs are outside this module's mutation scope.
@@ -47,7 +40,6 @@ oauth:
   providers:
     codex:
       device-fingerprint-mode: off
-      device-fingerprint-inject-missing: false
 ```
 
 For initial rollout, keep this global configuration and add top-level metadata to
@@ -84,7 +76,6 @@ oauth:
   providers:
     codex:
       device-fingerprint-mode: device
-      device-fingerprint-inject-missing: false
 ```
 
 Only `off` and `device` are recognized after trimming whitespace and normalizing
@@ -93,48 +84,28 @@ are bounded and never include the supplied string. A nonempty Attributes value
 wins over the corresponding top-level Metadata value, which wins over global
 mode. Invalid explicit IDs fall through to valid lower-priority identity sources.
 
-`device-fingerprint-inject-missing` is an optional boolean; omission and explicit
-false remain distinguishable in configuration snapshots. True permits adding the
-installation field to a valid metadata object, creating that object when absent,
-and replacing a null/array/scalar `client_metadata` with the standard object
-carrier. It also writes the standalone `X-Codex-Installation-Id` header and fills
-`installation_id` in existing valid turn objects that lack it. The following
-built-in behavior applies to ordinary OAuth requests with `device` enabled,
-before final administrator rules. Here `ID` means the resolved installation ID;
-body turn strings remain JSON strings on the outer wire.
+Ordinary OAuth requests need only the effective `device` mode to fill missing
+installation fields. The following rules apply before final administrator
+overrides. `ID` is the installation ID resolved for this request.
 
-| Input location and shape | Injection off | Injection on |
-|---|---|---|
-| Body turn string encoding an object with `installation_id` | Replace that member with `ID` | Replace that member with `ID` |
-| Body turn string encoding an object without `installation_id`, including `"{}"` | Preserve the object | Add `installation_id: ID`; preserve other members |
-| Existing body turn string containing invalid JSON, an encoded array/null/scalar, or the empty string | Delete the turn field | Rebuild the string as an object containing only `installation_id: ID` |
-| Body turn field itself is an array, object, number, boolean, or null (not a string) | Delete the turn field | Delete the turn field |
-| Body turn field absent | Leave absent | Leave absent |
-| Each turn header value encoding a valid object | Replace an existing `installation_id`; otherwise preserve | Replace or add `installation_id`; preserve other members |
-| Each invalid, non-object, or empty turn header value | Remove that value | Remove that value |
-| Turn header absent, or with no values | Leave absent/remove empty entry | Leave absent/remove empty entry |
-| `client_metadata` absent | Leave absent | Create an object with only `x-codex-installation-id: ID` |
-| `client_metadata` is null, an array, or another non-object | Preserve unchanged | Replace with an object with only `x-codex-installation-id: ID` |
-| `client_metadata` is an empty object | Preserve empty | Add `x-codex-installation-id: ID` |
+| Input | Built-in behavior in device mode |
+|---|---|
+| Body `client_metadata` is absent, null, an array or another scalar | Create an object containing `x-codex-installation-id: ID`. |
+| Body `client_metadata` is an object | Set its installation field to `ID` and preserve unrelated members. |
+| Existing body turn string encodes an object | Set its `installation_id` and keep the outer value a JSON string. |
+| Existing body turn string is empty, malformed or encodes a non-object | Rebuild it as a JSON string containing just `installation_id`. |
+| Body turn field is present with a non-string value | Remove the turn field. |
+| Standalone installation header | Send exactly one canonical header carrying `ID`. |
+| Each existing turn header value | Set `installation_id` in valid objects and discard malformed or non-object values individually. |
+| Turn body field or turn header is absent | Leave the turn container absent. |
 
-A turn header containing both valid and invalid values retains each valid object;
-it is removed entirely only when no valid values remain. An existing `{}` header
-value is valid and receives an installation key only with injection on. Missing
-turn containers are never created. An existing malformed body string is therefore
-different from an absent turn field or a non-string turn value.
-
-With injection off, no built-in standalone installation header is sent. The
-ordinary CPA off/default path also does not forward this client header, so this
-absence must not be attributed to device mode alone. SIWC and steer/interrupt
-control frames never inject missing fields; their body processing follows the
-injection-off column.
-
-These settings belong under `oauth.providers.codex`, not `upstream.codex`.
-Existing legacy `codex:` parsing, v8 migration, saving and YAML snapshots use the
-existing automatic mapping. API-key credentials always bypass the feature,
-including legacy global or per-credential enablement. Existing credential refresh
-and save merging preserves the custom fields; tests exercise synthetic refresh,
-file persistence and concurrent administrator edits.
+SIWC and WebSocket steer/interrupt frames use their existing protocol rules.
+They rewrite installation fields already present in the body and do not add
+missing body fields. SIWC also skips the ordinary standalone installation
+header and only updates existing installation IDs in valid turn header values.
+API-key credentials bypass device processing. The global mode belongs under
+`oauth.providers.codex`. Credential-level settings are preserved by normal
+refresh and save operations.
 
 ## Identity selection and stability
 
@@ -263,7 +234,7 @@ boundary when incompatible. Required-socket, previous-response and instruction-c
 continuations fail through the existing replay/session recovery mechanism instead
 of moving an incremental request to another connection.
 
-An active duplex freezes device mode, installation policy, injection and SIWC
+An active duplex freezes device mode, installation identity and SIWC
 semantics from the actual physical socket, including when the initial complete
 request reused that socket through an administrator override. A later policy
 masked by final rules cannot silently become the connection policy. Subsequent create/append pass through the normal final business barrier;
@@ -341,8 +312,8 @@ controls. Helper files live in `helps/`, not alongside executor implementations.
 |---|---|
 | `.gitignore` | Allow this maintenance document to be versioned under the existing ignored `docs/` directory. |
 | `config.example.yaml` / `oauth.providers.codex` | Describe defaults and opt-in behavior without changing real configuration. |
-| `internal/config/config_types.go` / `CodexConfig` | Add mode string and optional inject boolean. Keep automatic OAuth mapping; do not move them under shared upstream settings. |
-| `internal/config/config_yaml.go` / `renderConfigSave`, `isKnownDefaultValue` | Preserve newly added explicit inject false and its provider mapping; remove the saved field when the optional value returns to nil. Clearing mode must also remove the old saved mode instead of retaining device through the comment-preserving merge. |
+| `internal/config/config_types.go` / `CodexConfig` | Map the mode under the Codex OAuth provider. |
+| `internal/config/config_yaml.go` / `renderConfigSave`, `isKnownDefaultValue` | Clear a removed mode in the saved YAML so the comment-preserving merge cannot retain an old device mode. |
 | `internal/watcher/synthesizer/file.go` / `synthesizeFileAuths` | Label parser-defaulted free in synthesized attributes while preserving existing plan defaults and explicit values. A foreign-account JWT cannot supply the selected account's plan. |
 | `internal/auth/codex/openai.go`, `token.go` / token data, `SaveTokenToFile` and outer credential allowlist, `openai_auth.go` / exchange, refresh, storage creation/update, `refresh_journal.go` / `decodeRefreshReceipt` | Carry source provenance with refreshed credentials, including false to clear prior true. Persist member and claim-plan hints with the selected credential partition. Ordinary saves retain administrator edits/deletions, re-login clears absent old credential fields, and an empty disk object preserves incoming credentials. Preserve existing access-token-only replacement semantics. |
 | `internal/auth/codex/refresh_patch.go` / `CanApplyOuterTo`, `Apply`, `applyCredentialFields`, `sdk/cliproxy/auth/metadata_merge.go` / `mergeAuthContent`, `MergeExistingAuthMetadata` | Validate the outer credential version before adopting or clearing identity fields, independently of SIWC. Keep Metadata and auxiliary Attributes with accepted outer credentials. Codex re-login inherits administrator settings while excluding the previous credential's identity hints. Other providers retain their merge behavior. |
@@ -389,8 +360,7 @@ Independent implementation files:
   refresh/save preservation and administrator edits.
 - `internal/config/codex_device_fingerprint_test.go` and
   `internal/watcher/diff/codex_device_fingerprint_test.go`: mapping, migration,
-  snapshots, scope, defaults and change visibility, including optional injection
-  save transitions.
+  snapshots, scope, defaults and mode changes.
 - `internal/runtime/executor/codex_device_fingerprint_acceptance_http_test.go`: real
   translation paths, cross-transport hints, compression 400/415 multivalue retries,
   Manager request-error isolation, inherited scope and JSON wire edge cases.

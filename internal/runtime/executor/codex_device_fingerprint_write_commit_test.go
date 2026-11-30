@@ -28,11 +28,19 @@ func TestCodexDeviceFingerprintUnsentCreateDoesNotBind(t *testing.T) {
 				defer exec.CloseExecutionSession(t.Name())
 				opts, auth := managedInstructionsOptions(t), codexDeviceWSAuth(server.URL)
 				body := `{"input":[]}`
+				// The handshake already permits both administrator-selected values.
+				// Omit the first body's installation so the next write can bind it.
+				auth.Attributes["header:X-Codex-Turn-Metadata"] = `{"installation_id":"` + codexDeviceTestB + `"}`
 				if warm {
+					cfg.Payload.Filter = []config.PayloadFilterRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: []string{"client_metadata"}}}
 					if err := runCodexDeviceWSTurn(t, exec, t.Context(), auth, opts, body, stream); err != nil {
 						t.Fatal(err)
 					}
-					<-frames
+					frame := <-frames
+					if ojson.GetBytes(frame.body, "client_metadata").Exists() {
+						t.Fatal("warm frame already bound a body installation")
+					}
+					cfg.Payload.Filter = nil
 					body = `{"input":[],"previous_response_id":"r0"}`
 				}
 				// Keep the public/credential identity fixed. Only the final body

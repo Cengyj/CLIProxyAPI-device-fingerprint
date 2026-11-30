@@ -157,7 +157,7 @@ def projected(rows):
     seen = set()
     turns = ("http-first", "http-history", "ws-first", "ws-continuation")
     shapes = ("none", "partial", "invalid", "scalar", "null", "empty", "encoded-null", "array", "compact", "sse")
-    matrix = {f"{stage}/{scenario}" for stage in ("off", "device", "inject") for scenario in turns + shapes}
+    matrix = {f"{stage}/{scenario}" for stage in ("off", "device") for scenario in turns + shapes}
     matrix.update("rollback/" + scenario for scenario in turns)
     matrix.update(("restart", "admin-filter", "isolation-two", "isolation-three", "isolation-four", "isolation-outside"))
     assert rows.keys() == matrix, ("capture cases", rows.keys() ^ matrix)
@@ -166,7 +166,6 @@ def projected(rows):
         assert not w.get("Rejection") and w["Case"] == case
         stage = case.split("/")[0]
         assert row["mode"] == ("off" if stage in ("off", "rollback") else "device")
-        assert row["inject"] is (stage == "inject" or "/" not in case)
         assert row["credential_file"] == "selected.json" and re.fullmatch(r"[0-9a-f]{64}", row["credential_sha256"])
         b = parse(w["Raw"])
         h = field_headers(w["Header"])
@@ -218,35 +217,29 @@ def compare_device(projected_rows):
             control = projected_rows["off/" + case.split("/", 1)[1]]
             assert not differences(control, observed), ("rollback", case, differences(control, observed))
             continue
-        if not case.startswith(("device/", "inject/")):
+        if not case.startswith("device/"):
             continue
-        inject = case.startswith("inject/")
         control = projected_rows["off/" + case.split("/", 1)[1]]
         expected = copy.deepcopy(control)
         dev = projected_rows["device/http-first"]["body"]["client_metadata"][INSTALL]
         meta = expected["body"].get("client_metadata")
-        if not isinstance(meta, dict) and inject:
+        if not isinstance(meta, dict):
             meta = expected["body"]["client_metadata"] = {}
-        if isinstance(meta, dict):
-            if inject or INSTALL in meta:
-                meta[INSTALL] = dev
-            if TURN in meta:
-                turn = meta[TURN]
-                if turn["carrier"] == "json-string" and isinstance(turn["content"], dict):
-                    if inject or "installation_id" in turn["content"]:
-                        turn["content"]["installation_id"] = dev
-                elif turn["carrier"] != "direct" and inject:
-                    meta[TURN] = {"carrier": "json-string", "content": {"installation_id": dev}}
-                else:
-                    del meta[TURN]
+        meta[INSTALL] = dev
+        if TURN in meta:
+            turn = meta[TURN]
+            if turn["carrier"] == "json-string" and isinstance(turn["content"], dict):
+                turn["content"]["installation_id"] = dev
+            elif turn["carrier"] != "direct":
+                meta[TURN] = {"carrier": "json-string", "content": {"installation_id": dev}}
+            else:
+                del meta[TURN]
         h = expected["header"]
-        if inject:
-            h[INSTALL] = [dev]
+        h[INSTALL] = [dev]
         if TURN in h:
             h[TURN] = [v for v in h[TURN] if v["carrier"] == "json-string" and isinstance(v["content"], dict)]
             for value in h[TURN]:
-                if inject or "installation_id" in value["content"]:
-                    value["content"]["installation_id"] = dev
+                value["content"]["installation_id"] = dev
             if not h[TURN]:
                 del h[TURN]
         mismatch = differences(expected, observed)

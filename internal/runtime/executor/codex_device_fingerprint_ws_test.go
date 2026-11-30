@@ -139,7 +139,7 @@ func TestCodexDeviceFingerprintWebsocketReuseAndModes(t *testing.T) {
 				}
 				if step.mode == "device" {
 					turn := ojson.Parse(frame.headers.Get("X-Codex-Turn-Metadata"))
-					if turn.Get("installation_id").String() != step.expected || turn.Get("turn_id").String() != "keep" || turn.Get("large").Raw != "9007199254740993" || frame.headers.Get("X-Codex-Installation-Id") != "" {
+					if turn.Get("installation_id").String() != step.expected || turn.Get("turn_id").String() != "keep" || turn.Get("large").Raw != "9007199254740993" || frame.headers.Get("X-Codex-Installation-Id") != step.expected {
 						t.Fatalf("step %d header convergence failed", i)
 					}
 				}
@@ -400,7 +400,7 @@ func TestCodexDeviceFingerprintWebsocketInterruptSnapshot(t *testing.T) {
 			exec := NewCodexWebsocketsExecutor(cfg)
 			exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 			defer exec.CloseExecutionSession(t.Name())
-			policy := helps.CodexDevicePolicy{Enabled: true, ID: codexDeviceTestA, InjectMissing: true}
+			policy := helps.CodexDevicePolicy{Enabled: true, ID: codexDeviceTestA}
 			sess := exec.getOrCreateSession(t.Name())
 			sess.conn = conn
 			sess.connCloser = newWebsocketConnectionCloser(conn)
@@ -485,8 +485,7 @@ func TestCodexDeviceFingerprintWebsocketDetachState(t *testing.T) {
 
 func TestCodexDeviceFingerprintWebsocketSIWCAndAPIKey(t *testing.T) {
 	server, frames, connections := newCodexDeviceWSServer(t)
-	inject := true
-	cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject}}
+	cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}}
 	exec := NewCodexWebsocketsExecutor(cfg)
 	exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	defer exec.CloseExecutionSession(t.Name())
@@ -498,17 +497,17 @@ func TestCodexDeviceFingerprintWebsocketSIWCAndAPIKey(t *testing.T) {
 	opts.Headers["X-CODEX-TURN-METADATA"] = []string{`{"installation_id":"client","turn":"b"}`}
 	body := `{"input":[],"client_metadata":{"x-codex-installation-id":"client"}}`
 	for _, tc := range []struct {
-		name, userAgent, expected, token string
+		name, userAgent, expected, standalone, token string
 	}{
-		{"siwc", "custom-client", codexDeviceTestB, "siwc-test"},
-		{"native", "codex_cli_rs/0.154.0", codexDeviceTestA, "oauth-token"},
+		{"siwc", "custom-client", codexDeviceTestB, "", "siwc-test"},
+		{"native", "codex_cli_rs/0.154.0", codexDeviceTestA, codexDeviceTestA, "oauth-token"},
 	} {
 		opts.Headers.Set("User-Agent", tc.userAgent)
 		if errExecute := runCodexDeviceWSTurn(t, exec, t.Context(), auth, opts, body, true); errExecute != nil {
 			t.Fatal(errExecute)
 		}
 		frame := <-frames
-		if ojson.GetBytes(frame.body, "client_metadata.x-codex-installation-id").String() != tc.expected || frame.headers.Get("Authorization") != "Bearer "+tc.token {
+		if ojson.GetBytes(frame.body, "client_metadata.x-codex-installation-id").String() != tc.expected || frame.headers.Get("X-Codex-Installation-Id") != tc.standalone || frame.headers.Get("Authorization") != "Bearer "+tc.token {
 			t.Fatalf("%s did not follow actual SIWC routing", tc.name)
 		}
 		metadata := frame.headers.Values("X-Codex-Turn-Metadata")

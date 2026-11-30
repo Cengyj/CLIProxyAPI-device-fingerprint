@@ -104,12 +104,8 @@ func TestCodexDeviceFingerprintTranslatedHTTPFields(t *testing.T) {
 			for _, stream := range []bool{false, true} {
 				server, captured := fingerprintHTTPServer(t, false)
 				var baseline *ojson.Doc
-				for _, mode := range []string{"off", "device-no-inject", "device-inject"} {
-					inject := mode == "device-inject"
-					cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device", DeviceFingerprintInjectMissing: &inject}}
-					if mode == "off" {
-						cfg.Codex.DeviceFingerprintMode = "off"
-					}
+				for _, mode := range []string{"off", "device"} {
+					cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: mode}}
 					opts := core.Options{SourceFormat: tc.format, ResponseFormat: sdktranslator.FormatOpenAIResponse, Headers: http.Header{"X-Codex-Turn-Metadata": {`{"installation_id":"client","session_id":"same","big":900719925474099312345}`}, "Session-Id": {"same-session"}}}
 					fingerprintRunHTTP(t, t.Context(), NewCodexExecutor(cfg), fingerprintHTTPAuth(server.URL), core.Request{Model: "gpt-5.4", Payload: []byte(tc.body)}, opts, stream)
 					got := <-captured
@@ -119,11 +115,8 @@ func TestCodexDeviceFingerprintTranslatedHTTPFields(t *testing.T) {
 						continue
 					}
 					id := doc.Get("client_metadata.x-codex-installation-id")
-					if inject && id.String() != fingerprintHTTPID {
+					if id.String() != fingerprintHTTPID || got.headers.Get("X-Codex-Installation-Id") != fingerprintHTTPID {
 						t.Fatal("translated injection absent")
-					}
-					if !inject && id.Exists() {
-						t.Fatal("missing translated metadata was injected by default")
 					}
 					turn := ojson.Parse(got.headers.Get("X-Codex-Turn-Metadata"))
 					if turn.Get("installation_id").String() != fingerprintHTTPID || turn.Get("session_id").String() != "same" || turn.Get("big").Raw != "900719925474099312345" {
@@ -212,6 +205,11 @@ func TestCodexDeviceFingerprintCompressionMultivalueHeaders(t *testing.T) {
 				if first.headers.Get("Content-Encoding") != "zstd" || second.headers.Get("Content-Encoding") != "" || !bytes.Equal(first.body, second.body) || helps.PayloadConfigEvaluationCount()-beforeRules != 1 {
 					t.Fatal("fallback changed final body, compression or rule count")
 				}
+				for _, attempt := range []fingerprintHTTPCapture{first, second} {
+					if got := attempt.headers.Values("X-Codex-Installation-Id"); !reflect.DeepEqual(got, []string{fingerprintHTTPID}) {
+						t.Fatalf("compression attempt standalone installation = %v", got)
+					}
+				}
 				if !reflect.DeepEqual(first.headers.Values("X-Codex-Turn-Metadata"), second.headers.Values("X-Codex-Turn-Metadata")) {
 					t.Fatal("compression fallback reordered caller metadata values")
 				}
@@ -224,10 +222,10 @@ func TestCodexDeviceFingerprintCompressionMultivalueHeaders(t *testing.T) {
 					if turn.Get("order").Int() != int64(index+1) {
 						t.Fatal("case variants were not merged in stable key order")
 					}
-					if index < 3 && turn.Get("installation_id").String() != fingerprintHTTPID {
+					if turn.Get("installation_id").String() != fingerprintHTTPID {
 						t.Fatal("header ID did not converge")
 					}
-					if index == 3 && (turn.Get("installation_id").Exists() || turn.Get("big").Raw != "900719925474099312345") {
+					if index == 3 && turn.Get("big").Raw != "900719925474099312345" {
 						t.Fatal("non-device metadata changed")
 					}
 				}
@@ -371,26 +369,7 @@ func TestCodexDeviceFingerprintHTTPJSONWireEdges(t *testing.T) {
 			if counts["installation_id"] != 1 || counts["unknown"] != 2 || turn.Get("installation_id").String() != fingerprintHTTPID || turn.Get("big").Raw != "900719925474099312345" || turn.Get("text").String() != originalTurn.Get("text").String() || turn.Get("turn_id").String() != "keep-turn" || metadata.Get("thread_id").String() != "keep-thread" || ojson.GetBytes(got.body, "prompt_cache_key").String() != "keep-cache" {
 				t.Fatal("inner target convergence changed non-device values")
 			}
-			for _, raw := range []string{`{"input":[],"client_metadata":null}`, `{"input":[],"client_metadata":[]}`, `{"input":[],"client_metadata":17}`, `{"input":[],"client_metadata":{"x-codex-turn-metadata":null}}`, `{"input":[],"client_metadata":{"x-codex-turn-metadata":[]}}`, `{"input":[],"client_metadata":{"x-codex-turn-metadata":"[]"}}`, `{"input":[],"client_metadata":{"x-codex-turn-metadata":"bad"}}`, `{"input":[],"client_metadata":{"x-codex-turn-metadata":"{\"turn_id\":\"keep\"}"}}`} {
-				fingerprintRunHTTP(t, t.Context(), exec, fingerprintHTTPAuth(server.URL), core.Request{Model: "gpt-5.4", Payload: []byte(raw)}, core.Options{SourceFormat: sdktranslator.FormatOpenAIResponse}, stream)
-				wire := <-captured
-				before := ojson.Get(raw, "client_metadata")
-				after := ojson.GetBytes(wire.body, "client_metadata")
-				if !before.IsObject() {
-					if before.Raw != after.Raw {
-						t.Fatal("invalid metadata shape was remodeled")
-					}
-					continue
-				}
-				value := before.Get("x-codex-turn-metadata")
-				if value.Type == ojson.String && ojson.Parse(value.String()).IsObject() {
-					if after.Get("x-codex-turn-metadata").String() != value.String() {
-						t.Fatal("missing nested ID was injected")
-					}
-				} else if after.Get("x-codex-turn-metadata").Exists() {
-					t.Fatal("invalid turn-metadata reached upstream")
-				}
-			}
+
 		})
 	}
 }

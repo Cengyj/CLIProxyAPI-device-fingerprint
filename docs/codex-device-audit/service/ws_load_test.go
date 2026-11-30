@@ -78,19 +78,15 @@ func establishedUpstreamSockets(t *testing.T) int {
 func TestRunningServiceDuplexLoad(t *testing.T) {
 	modes := os.Getenv("CPA_AUDIT_WS_MODES")
 	if modes == "" {
-		modes = "off,device,inject"
+		modes = "off,device"
 	}
 	for _, label := range strings.Split(modes, ",") {
 		t.Run(label, func(t *testing.T) {
-			if label != "off" && label != "device" && label != "inject" {
+			if label != "off" && label != "device" {
 				t.Fatalf("unknown mode %q", label)
 			}
 			a := newCommercialAudit(t)
-			mode := "device"
-			if label == "off" {
-				mode = "off"
-			}
-			a.config(mode, label == "inject")
+			a.config(label)
 			path := filepath.Join(a.dir, "config.yaml")
 			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
 			check(t, err)
@@ -203,7 +199,7 @@ func TestRunningServiceDuplexLoad(t *testing.T) {
 					if c == nil {
 						t.Fatalf("unknown upstream session %q", body.Session)
 					}
-					isolationFields(t, tr, c, mode, label == "inject")
+					isolationFields(t, tr, c, label)
 					if owner := owners[tr.Connection]; owner != "" && owner != c.session {
 						t.Fatal("physical connection reused by", owner, c.session)
 					}
