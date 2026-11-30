@@ -243,7 +243,14 @@ func TestCodexDeviceFingerprintWatcherDeleteDuringRegistration(t *testing.T) {
 					t.Fatal(chunk.Err)
 				}
 			}
-			checkReloadWire(t, state, h.capture(), "B", reloadMemberBID)
+			// Register received an SDK runtime record. Its generic save
+			// cannot retroactively give that record file provenance.
+			checkReloadWire(t, state, h.capture(), "B", "client-device")
+			fileStore.SetBaseDir(filepath.Dir(newPath))
+			files, err := fileStore.List(t.Context())
+			if err != nil || len(files) != 1 || !files[0].IsActiveCodexFileCredential() {
+				t.Fatalf("reloading the surviving credential from disk: count=%d, err=%v", len(files), err)
+			}
 		})
 	}
 }

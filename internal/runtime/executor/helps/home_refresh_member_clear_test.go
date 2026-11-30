@@ -68,7 +68,7 @@ func TestCodexHomeExplicitMemberClear(t *testing.T) {
 						})
 						warm, _ := manager.GetByID(base.ID)
 						wantID := "97aeab4b-a871-417f-ab82-943a324cdafe"
-						if mode == "off" {
+						if mode == "off" || !file {
 							wantID = "client"
 						}
 						for i, candidate := range []*auth.Auth{warm, cold} {

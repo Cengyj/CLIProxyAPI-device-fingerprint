@@ -741,6 +741,7 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 			CreatedAt: time.Now(),
 			UpdatedAt: time.Now(),
 		}
+		auth.BindCodexFileSource(path, data)
 	}
 	auth.ID = authID
 	auth.FileName = filepath.Base(path)

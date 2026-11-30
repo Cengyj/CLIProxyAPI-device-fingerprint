@@ -93,6 +93,7 @@ func TestCodexDeviceFingerprintHomeSIWCWebsocketSubject(t *testing.T) {
 						"siwc": map[string]any{"access_token": oldNestedBearer, "refresh_token": "nested-refresh", "client_id": "client", "device_id": homeExplicit, "id_token": oldIDToken, "expired": "2099-01-01T00:00:00Z"}},
 				}
 				manager := cliproxyauth.NewManager(nil, nil, nil)
+				bindHomeFileFixture(t, cfg.AuthDir, initial)
 				base, errRegister := manager.Register(t.Context(), initial)
 				if errRegister != nil {
 					t.Fatal(errRegister)

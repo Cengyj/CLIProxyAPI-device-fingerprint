@@ -86,7 +86,11 @@ func TestCodexSIWCRefreshReceiptKeepsCurrentDevice(t *testing.T) {
 			if _, err = executor.NewCodexExecutor(cfg).Execute(t.Context(), cold, core.Request{Model: "gpt-5.4", Payload: []byte(homeBusinessBody)}, core.Options{SourceFormat: translator.FormatOpenAIResponse, Headers: http.Header{"X-Codex-Turn-Metadata": {`{"installation_id":"client"}`}}}); err != nil {
 				t.Fatal(err)
 			}
-			assertHomeWire(t, <-frames, nextDevice, "", "receipt-access")
+			device, headerDevice := "client", ""
+			if file {
+				device, headerDevice = nextDevice, nextDevice
+			}
+			assertHomeWireIDs(t, <-frames, device, headerDevice, "", "receipt-access")
 			if calls.Load() != 1 || first.DeviceID != homeExplicit {
 				t.Errorf("receipt recovery replayed or mutated original result: calls=%d", calls.Load())
 			}

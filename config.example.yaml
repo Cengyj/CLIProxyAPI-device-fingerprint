@@ -1261,10 +1261,10 @@ oauth:
 
     # Codex provider behavior.
     codex:
-      # Opt in to stable per-account installation IDs on Codex OAuth Responses requests.
-      # Modes: off (default), device. API-key credentials are always excluded.
-      # For gradual rollout, keep off and set codex_device_fingerprint: device in selected auth metadata.
-      # Session, thread, turn, window, and cache identifiers keep their existing behavior.
+      # Default for Codex OAuth credentials managed through auth files on Responses/compact.
+      # Runtime-injected records and upstream API keys are excluded. Client CPA keys are independent.
+      # off is the default. device handles installation IDs only. session and full are
+      # accepted settings with partial transport coverage (see docs/codex-device-fingerprint.md).
       # In device mode, ordinary OAuth requests fill missing installation IDs in the
       # body and headers. SIWC and WS control frames only rewrite existing body fields.
       # Administrator payload and header rules still run last.

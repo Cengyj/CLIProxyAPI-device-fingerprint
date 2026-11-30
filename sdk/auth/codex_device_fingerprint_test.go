@@ -109,7 +109,6 @@ func TestCodexDeviceFingerprintAccessOnlyReplacementOwnsIdentity(t *testing.T) {
 			for key, value := range tc.fields {
 				metadata[key] = value
 			}
-			record := &coreauth.Auth{ID: fileName, Provider: "codex", Metadata: metadata}
 			store := NewFileTokenStore()
 			store.SetBaseDir(dir)
 			var warm helps.CodexDeviceResolver
@@ -120,6 +119,8 @@ func TestCodexDeviceFingerprintAccessOnlyReplacementOwnsIdentity(t *testing.T) {
 			if got := warm.Resolve(cfg, before[0], false, target).ID; got != "2d1c341a-5607-4894-ae5e-6cf59c2e7dde" {
 				t.Fatalf("initial installation ID = %q", got)
 			}
+			record := before[0].Clone()
+			record.Metadata = metadata
 			if _, err := store.Save(t.Context(), record); err != nil {
 				t.Fatal(err)
 			}
@@ -162,8 +163,94 @@ func TestCodexDeviceFingerprintLoginIgnoresForeignAccountClaims(t *testing.T) {
 		t.Fatal("login retained a foreign account plan hint")
 	}
 	var resolver helps.CodexDeviceResolver
-	if resolver.Resolve(&config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}}, record, false, "http://localhost/responses").ID != "3216ba40-955f-42a6-aabf-a9ac6ae94a30" {
+	cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}}
+	if resolver.Resolve(cfg, record, false, "http://localhost/responses").Enabled {
+		t.Fatal("unpersisted login received file provenance")
+	}
+	store := NewFileTokenStore()
+	store.SetBaseDir(t.TempDir())
+	if _, err := store.Save(coreauth.WithAuthCreationIntent(t.Context()), record); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.Resolve(cfg, record, false, "http://localhost/responses").ID != "3216ba40-955f-42a6-aabf-a9ac6ae94a30" {
 		t.Fatal("login used a foreign account identity")
+	}
+}
+
+func TestCodexFileCredentialReloadFromStore(t *testing.T) {
+	store := NewFileTokenStore()
+	store.SetBaseDir(t.TempDir())
+	manager := coreauth.NewManager(store, nil, nil)
+	original := &coreauth.Auth{
+		ID: "runtime.json", Provider: "codex", FileName: "runtime.json",
+		Metadata: map[string]any{"type": "codex", "access_token": "synthetic", "codex_device_fingerprint": "device"},
+	}
+	ctx := t.Context()
+	runtimeAuth, err := manager.Register(ctx, original)
+	if err != nil || runtimeAuth.IsActiveCodexFileCredential() {
+		t.Fatalf("ordinary registration/save assigned file origin: %v", err)
+	}
+	load := func() *coreauth.Auth {
+		t.Helper()
+		if err := manager.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		current, ok := manager.GetByID(original.ID)
+		if !ok || !current.IsActiveCodexFileCredential() {
+			t.Fatal("the local store did not publish an eligible file credential")
+		}
+		return current
+	}
+	first := load()
+	second := load()
+	if !first.IsRetiredCodexFileCredential() || first.CodexFileCredentialDone() == second.CodexFileCredentialDone() ||
+		runtimeAuth.IsActiveCodexFileCredential() {
+		t.Fatal("cold loader transferred file eligibility to an earlier registration")
+	}
+	if err := store.Delete(ctx, original.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := manager.GetByID(original.ID); ok || !second.IsRetiredCodexFileCredential() {
+		t.Fatal("reload after deleting the file retained its registration")
+	}
+}
+
+func TestCodexFileCredentialEquivalentWatcherReadKeepsSocketLifetime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "one.json")
+	const data = `{"type":"codex","access_token":"synthetic-one","account_id":"workspace-a","chatgpt_user_id":"member-one","plan_type":"self_serve_business_prolite","websockets":true}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	store := NewFileTokenStore()
+	store.SetBaseDir(dir)
+	manager := coreauth.NewManager(store, nil, nil)
+	if err := manager.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cold, ok := manager.GetByID("one.json")
+	if !ok || !cold.IsActiveCodexFileCredential() {
+		t.Fatal("cold loader did not select the file credential")
+	}
+	saved, err := manager.Update(ctx, cold.Clone())
+	if err != nil || saved.Attributes["chatgpt_user_id"] != "member-one" || saved.CodexFileCredentialDone() != cold.CodexFileCredentialDone() {
+		t.Fatalf("ordinary post-save identity projection closed the socket lifetime: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := synthesizer.SynthesizeAuthFile(&synthesizer.SynthesisContext{AuthDir: dir}, path, raw)
+	if err != nil || len(files) != 1 || files[0].Attributes["chatgpt_user_id"] != "" {
+		t.Fatalf("unexpected watcher projection: %v", err)
+	}
+	watched, err := manager.Update(coreauth.WithSkipPersist(ctx), files[0])
+	if err != nil || !watched.IsActiveCodexFileCredential() || watched.CodexFileCredentialDone() != cold.CodexFileCredentialDone() || cold.IsRetiredCodexFileCredential() {
+		t.Fatalf("equivalent watcher observation closed the socket lifetime: %v", err)
 	}
 }
 

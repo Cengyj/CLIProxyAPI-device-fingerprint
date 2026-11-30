@@ -81,7 +81,7 @@ func TestCodexDeviceFingerprintManagementAnchors(t *testing.T) {
 	} {
 		const prefix = "config-version: 8\nserver: {port: 8317}\n"
 		original := prefix + source
-		for _, mode := range []string{"HISTORIC", "full", "device"} {
+		for _, mode := range []string{"HISTORIC", "full", "device", "new-unknown"} {
 			path := filepath.Join(t.TempDir(), "config.yaml")
 			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 				t.Fatal(err)
@@ -99,8 +99,7 @@ func TestCodexDeviceFingerprintManagementAnchors(t *testing.T) {
 			router.ServeHTTP(rec, req)
 			want := 200
 			wantMode := mode
-			if false {
-				// all four modes are now valid; no anchor-based rejection
+			if mode == "new-unknown" {
 				want = 422
 				wantMode = "HISTORIC"
 			}
@@ -116,5 +115,42 @@ func TestCodexDeviceFingerprintManagementAnchors(t *testing.T) {
 				t.Fatalf("mode %q, err %v", got.Codex.DeviceFingerprintMode, err)
 			}
 		}
+	}
+}
+
+func TestCodexDeviceFingerprintManagementPatchIndependentPlugin(t *testing.T) {
+	const source = "config-version: 8\nserver: {port: 8317}\nplugins: {configs: {example: &settings {device-fingerprint-mode: HISTORIC}}}\noauth: {providers: {codex: {<<: *settings}}}\n"
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ParseConfigBytes([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{cfg: cfg, configFilePath: path}
+	router := gin.New()
+	router.PATCH("/v8/management/config/*path", h.ConfigV8)
+	req := httptest.NewRequest(http.MethodPatch, "/v8/management/config/plugins/configs/example/device-fingerprint-mode", strings.NewReader(`"plugin-specific"`))
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("PATCH returned %d: %s", res.Code, res.Body.String())
+	}
+	stored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := config.DecodeFirstConfigDocument(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginMode := configV8Node(doc.Content[0], []string{"plugins", "configs", "example", "device-fingerprint-mode"})
+	if pluginMode == nil || pluginMode.Value != "plugin-specific" {
+		t.Fatal("management PATCH lost the plugin-specific edit")
+	}
+	saved, err := config.ParseConfigBytes(stored)
+	if err != nil || saved.Codex.DeviceFingerprintMode != "HISTORIC" {
+		t.Fatalf("plugin edit displaced the historical Codex mode: %v", err)
 	}
 }

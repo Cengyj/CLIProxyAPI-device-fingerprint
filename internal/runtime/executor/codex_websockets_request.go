@@ -12,7 +12,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
@@ -96,7 +95,7 @@ func applyCodexPromptCacheHeadersWithContextDoc(ctx context.Context, from sdktra
 	return headers, changed, nil
 }
 
-func applyCodexWebsocketAttemptHeaders(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, cfg *config.Config, nativeRequest, useSIWC bool, device helps.CodexDevicePolicy, clientHeaders http.Header) http.Header {
+func applyCodexWebsocketAttemptHeaders(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, cfg *config.Config, nativeRequest, useSIWC bool, device helps.CodexDevicePolicy, sessionIDs helps.CodexDeviceSessionIDs, clientHeaders http.Header) http.Header {
 	if headers == nil {
 		headers = http.Header{}
 	}
@@ -134,9 +133,8 @@ func applyCodexWebsocketAttemptHeaders(ctx context.Context, headers http.Header,
 		if auth != nil {
 			attrs = auth.Attributes
 		}
-		device.ApplyHeadersFromSource(headers, ginHeaders)
 		req := (&http.Request{Header: headers}).WithContext(ctx)
-		util.ApplyCustomHeadersFromAttrs(req, attrs, ginHeaders)
+		applyCodexCredentialHeaders(req, attrs, ginHeaders, device, sessionIDs)
 		return headers
 	}
 
@@ -200,9 +198,8 @@ func applyCodexWebsocketAttemptHeaders(ctx context.Context, headers http.Header,
 	if auth != nil {
 		attrs = auth.Attributes
 	}
-	device.ApplyHeadersFromSource(headers, ginHeaders)
 	req := (&http.Request{Header: headers}).WithContext(ctx)
-	util.ApplyCustomHeadersFromAttrs(req, attrs, ginHeaders)
+	applyCodexCredentialHeaders(req, attrs, ginHeaders, device, sessionIDs)
 	applyCodexCloakingHeaders(headers, cfg, auth)
 
 	return headers

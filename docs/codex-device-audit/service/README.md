@@ -2,7 +2,13 @@
 
 ## 当前版本
 
-运行中的服务只接收 off 和 device 两种模式。矩阵在同一凭证下依次切换 off → device → off，并核对重启、账号隔离和最终管理员规则。单凭证共 38 个场景，多账号共 1,360 笔请求。夹具生成的配置只写 `device-fingerprint-mode`。
+`matrix` 和 `isolation` 在同一凭证下依次切换 off → device → off，核对重启、账号隔离和最终管理员规则。单凭证共 38 个场景，多账号共 1,360 笔请求。夹具生成的配置只写 `device-fingerprint-mode`。
+
+`callers` 包含配置热更新的已有回归，以及分别使用 off、device、session、full 启动服务的 WebSocket 执行归属测试。后者用两把下游 API key 各开两个连接，所有连接提交相同 session 和 thread。本地上游给每个连接签发相同的 `call_id` 和不同的工具参数，再按物理连接验证父响应和工具输出。同 key 跨连接和跨 key 的 interrupt 都应在代理内被拒绝，合法 interrupt 应只终止本连接的目标响应。每种配置的实际收发记录保存在 `caller-ownership.jsonl`。[调用方探针](caller_isolation_test.go)
+
+`scope` 在同一 CPA 进程加载 Codex 文件、Claude OAuth 文件、两个厂商各自配置的上游 API key 和一条 OpenAI-compatible 路由，依次热更新为 off、device、session、full、off。客户端始终用同一 CPA key，从 Responses 入口发起请求。每个阶段分别检查实际选中的上游凭据、四个排除路径的整份请求和翻译后的响应、三个配置路由的连接复用，以及首次 off 请求之后两份认证文件的内容与修改时间。Claude OAuth 自有的每请求 UUID 和 Claude 响应的生成时间单独校验。OpenAI-compatible 接收端核对 Chat Completions 路径、上游模型和独立的自定义缓存键。该路径的五份完整报文存于 `compatible-scope.jsonl`，另外三条路径的十五份报文存于 `scope.jsonl`。[混合提供方探针](provider_scope_test.go)
+
+`scope` 也会另起一台服务，通过 v8 管理接口上传、替换成员、禁用、恢复和删除 Codex 文件。在每一步验证列表、下载内容、实际 Responses 路由及 Claude 文件字节与修改时间。禁用和删除时，已有工具续传必须在到达上游前终止。五步结果写入 `credential-lifecycle.jsonl`。[管理生命周期探针](credential_lifecycle_test.go)
 
 在仓库根目录运行，使用本机已有的 Alpine 镜像和合成凭证。
 
@@ -12,6 +18,8 @@ svc=docs/codex-device-audit/service
 sh "$svc/run.sh" "$PWD" "$out/matrix" matrix
 python3 -B "$svc/test_compare.py" "$out/matrix/wire.jsonl" -v
 sh "$svc/run.sh" "$PWD" "$out/accounts" isolation
+sh "$svc/run.sh" "$PWD" "$out/callers" callers
+sh "$svc/run.sh" "$PWD" "$out/providers" scope
 ```
 
 ## 历史实验

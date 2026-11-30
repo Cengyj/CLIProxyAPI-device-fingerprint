@@ -38,7 +38,7 @@ func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *
 	if len(sources) != 0 {
 		source = sources[0]
 	}
-	return applyCodexWebsocketAttemptHeaders(ctx, headers, auth, token, cfg, native, codexUseSIWCForRequest(ctx, auth, source), helps.CodexDevicePolicy{}, source)
+	return applyCodexWebsocketAttemptHeaders(ctx, headers, auth, token, cfg, native, codexUseSIWCForRequest(ctx, auth, source), helps.CodexDevicePolicy{}, helps.CodexDeviceSessionIDs{}, source)
 }
 
 func TestBuildCodexWebsocketRequestBodyPreservesPreviousResponseID(t *testing.T) {

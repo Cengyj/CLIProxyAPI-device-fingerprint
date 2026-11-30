@@ -79,6 +79,7 @@ func fingerprintHTTPAuth(base string) *cliproxyauth.Auth {
 	auth := codexOAuthTestAuth(base)
 	auth.ID = "device-http.json"
 	auth.Metadata["account_id"] = "acc-test-1"
+	auth.BindCodexFileSource(auth.ID, []byte(`{"type":"codex","access_token":"oauth-token"}`))
 	return auth
 }
 

@@ -10,13 +10,14 @@ status() {
   printf '%s\t%s\n' "$1" "$code" >> "$out/status.tsv"
   if [ "$code" -ne 0 ]; then failed=1; fi
 }
-feature_packages='./internal/config ./internal/watcher ./internal/watcher/diff ./internal/watcher/synthesizer ./internal/auth/codex ./internal/runtime/executor/helps ./internal/runtime/executor ./sdk/auth ./sdk/cliproxy ./sdk/cliproxy/auth'
+feature_packages='./internal/config ./internal/api/handlers/management ./internal/watcher ./internal/watcher/diff ./internal/watcher/synthesizer ./internal/auth/codex ./internal/runtime/executor/helps ./internal/runtime/executor ./sdk/api/handlers/openai ./sdk/auth ./sdk/cliproxy ./sdk/cliproxy/auth'
+feature='Codex(DeviceFingerprint|FileCredential|FingerprintIneligibleWire|FingerprintCredentialScope|FingerprintMalformedCredentialMode|FingerprintSourceIDBoundaries|RetiredFile|WebsocketModeSwitch|ReplayOwnerUses|OAuthReplayBelongs)'
 barriers='^(TestPayloadRulesMatchFinalBodyAndTrackPaths|TestFinalizePayloadDocCrossMethodPipeline|TestCodexSessionInstructionsHTTP|TestCodexSessionInstructionsWebsocket|TestCodexDuplexSteerPayloadBarrier)$'
 ws='ManagerRemove_ClosesOnlyRemovedAuthWebsocketSessions|WebsocketCompressionRoundTrip|CodexWebsocketUpgradeRequiredDoesNotFallbackToHTTPWithLifecycle|CodexWebsocketsExecutor_CloseAllReleasesSessions|InterruptExecutionSessionCompletesDuringAuthCheck|CodexWebsocketWriteLoss'
-race="CodexDeviceFingerprint|$ws|CodexRefresh|MergeRefreshed|FileTokenStoreCodex|CredentialRefreshPatch|RefreshReceiptFollows|MergeExistingAuthMetadata|ConfigReload|GitTokenStoreCorruptionRecovery"
+race="$feature|$ws|CodexRefresh|MergeRefreshed|FileTokenStoreCodex|CredentialRefreshPatch|RefreshReceiptFollows|MergeExistingAuthMetadata|ConfigReload|GitTokenStoreCorruptionRecovery"
 go test -mod=readonly -json -count=1 ./... > "$out/full.jsonl" 2>&1
 status full "$?"
-go test -mod=readonly -json -count=1 $feature_packages -run 'CodexDeviceFingerprint' > "$out/device.jsonl" 2>&1
+go test -mod=readonly -json -count=1 $feature_packages -run "$feature" > "$out/device.jsonl" 2>&1
 status device "$?"
 go test -mod=readonly -json -count=1 ./internal/runtime/executor/helps ./internal/runtime/executor -run "$barriers" > "$out/barriers.jsonl" 2>&1
 status barriers "$?"

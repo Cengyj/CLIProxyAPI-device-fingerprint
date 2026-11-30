@@ -148,28 +148,51 @@ func (r *CodexDeviceResolver) warn(kind uint32, reason string) {
 	}
 }
 
-func codexDeviceOAuth(auth *cliproxyauth.Auth) bool {
-	return auth != nil && (auth.Provider == "" || strings.EqualFold(strings.TrimSpace(auth.Provider), "codex")) &&
-		auth.AuthKind() != cliproxyauth.AuthKindAPIKey && strings.TrimSpace(auth.Attributes["api_key"]) == ""
-}
-
 // Resolve uses the selected credential and route to build the policy for a new attempt.
 func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Auth, useSIWC bool, targetURL string) CodexDevicePolicy {
-	if !codexDeviceOAuth(auth) {
+	if auth == nil {
 		return CodexDevicePolicy{}
 	}
-	mode := codexDeviceAuthString(auth, "codex_device_fingerprint")
-	if mode == "" && cfg != nil {
-		mode = cfg.Codex.DeviceFingerprintMode
+	mode, valid := codexDeviceEffectiveMode(cfg, auth)
+	if valid && mode == "off" {
+		return CodexDevicePolicy{}
 	}
-	mode, valid := config.ParseCodexDeviceFingerprintMode(mode)
+	if !auth.IsActiveCodexFileCredential() {
+		return CodexDevicePolicy{}
+	}
 	if !valid {
 		r.warn(codexDeviceWarnMode, "unknown-mode")
-	}
-	if mode == "off" {
 		return CodexDevicePolicy{}
 	}
 	return r.resolveEnabled(auth, useSIWC, targetURL, codexDeviceModeFromString(mode))
+}
+
+// RetiredAttempt lets Codex transports reject an obsolete file credential even
+// when retirement happens before Resolve can produce an enabled policy.
+func (r *CodexDeviceResolver) RetiredAttempt(cfg *config.Config, auth *cliproxyauth.Auth, targetURL string) bool {
+	if !auth.IsRetiredCodexFileCredential() || !codexDeviceResponsesURL(targetURL) {
+		return false
+	}
+	mode, _ := codexDeviceEffectiveMode(cfg, auth)
+	return mode != "off"
+}
+
+func codexDeviceEffectiveMode(cfg *config.Config, auth *cliproxyauth.Auth) (string, bool) {
+	const key = "codex_device_fingerprint"
+	raw := strings.TrimSpace(auth.Attributes[key])
+	if raw == "" {
+		if value, present := auth.Metadata[key]; present && value != nil {
+			mode, ok := value.(string)
+			if !ok {
+				return "off", false
+			}
+			raw = strings.TrimSpace(mode)
+		}
+	}
+	if raw == "" && cfg != nil {
+		raw = cfg.Codex.DeviceFingerprintMode
+	}
+	return config.ParseCodexDeviceFingerprintMode(raw)
 }
 
 // A live duplex keeps its handshake policy, but must still resolve the current
@@ -1072,17 +1095,16 @@ func (i CodexDeviceIdentity) Merge(other CodexDeviceIdentity) CodexDeviceIdentit
 
 // ── session / full mode: stable session, thread and window ID derivation ─────
 
-// codexDeviceSessionSeed derives a stable session-scoped installation namespace
-// from a credential subject and an inbound logical session identifier.
-// The result is deterministic across restarts and instances for the same subject+session.
-func codexDeviceSessionSeed(credentialSubject [32]byte, sessionSource string) [32]byte {
-	sessionSource = strings.TrimSpace(sessionSource)
-	var buf [sha256.Size + 1 + 256]byte
-	n := copy(buf[:], credentialSubject[:])
-	buf[n] = 0
-	n++
-	n += copy(buf[n:], sessionSource)
-	return sha256.Sum256(buf[:n])
+// The prefix and separator are part of the existing ID format. Hash the
+// complete caller identifier so distinct long sessions cannot share a key.
+func codexDeviceSourceDigest(prefix [sha256.Size]byte, source string) [sha256.Size]byte {
+	h := sha256.New()
+	h.Write(prefix[:])
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(source)))
+	var digest [sha256.Size]byte
+	h.Sum(digest[:0])
+	return digest
 }
 
 // codexDeviceStableSessionUUID maps a credential subject + logical session to a
@@ -1097,14 +1119,8 @@ func codexDeviceStableSessionUUID(seed [32]byte) string {
 // codexDeviceStableThreadUUID maps a credential subject + logical session + logical
 // thread to a deterministic UUID. It is stable across retries within one conversation.
 func codexDeviceStableThreadUUID(credentialSubject [32]byte, sessionSource, threadSource string) string {
-	threadSource = strings.TrimSpace(threadSource)
-	sessionSeed := codexDeviceSessionSeed(credentialSubject, sessionSource)
-	var buf [sha256.Size + 1 + 256]byte
-	n := copy(buf[:], sessionSeed[:])
-	buf[n] = 0
-	n++
-	n += copy(buf[n:], threadSource)
-	sum := sha256.Sum256(buf[:n])
+	sessionSeed := codexDeviceSourceDigest(credentialSubject, sessionSource)
+	sum := codexDeviceSourceDigest(sessionSeed, threadSource)
 	id := uuid.UUID([16]byte(sum[:16]))
 	id[6] = id[6]&0x0f | 0x40
 	id[8] = id[8]&0x3f | 0x80
@@ -1214,7 +1230,7 @@ func (p CodexDevicePolicy) ResolveSessionIDs(body []byte, headers http.Header) C
 	}
 	sessionSrc, threadSrc, windowSrc := codexDeviceExtractSourceIDs(body, headers)
 	// Stable session UUID: credential subject + caller session source.
-	sessionID := codexDeviceStableSessionUUID(codexDeviceSessionSeed(p.credentialSubject, sessionSrc))
+	sessionID := codexDeviceStableSessionUUID(codexDeviceSourceDigest(p.credentialSubject, sessionSrc))
 	// Thread: for full mode, same as session when no distinct thread source (unified external thread).
 	// For session mode, same as session (each conversation is isolated).
 	threadSeed := sessionSrc

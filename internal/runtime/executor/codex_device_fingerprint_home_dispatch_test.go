@@ -16,7 +16,7 @@ import (
 )
 
 func TestCodexDeviceFingerprintHomeFirstDispatch(t *testing.T) {
-	const memberB = "fd5de10e-f853-4dd0-92f4-ece041b115a9"
+	const wantID = "client-device" // Home dispatch supplies a runtime credential.
 	for _, source := range []string{"conflicting-attributes", "attributes-only", "admin-overrides", "admin-off", "api-key"} {
 		for _, transport := range []string{"http", "http-stream", "ws", "ws-stream"} {
 			t.Run(source+"/"+transport, func(t *testing.T) {
@@ -47,7 +47,7 @@ func TestCodexDeviceFingerprintHomeFirstDispatch(t *testing.T) {
 					Attributes: map[string]string{"base_url": upstreamURL, "websockets": "true", "account_id": "acc-team-2", "chatgpt_user_id": "user-aaa", "plan_type": "team"},
 					Metadata:   map[string]any{"access_token": "first-home-access", "refresh_token": "first-home-refresh", "expired": "2099-01-01T00:00:00Z", "account_id": "acc-team-1", "id_token": deviceRound3Token(ojson.NewDocString(`{"https://api.openai.com/auth":{"chatgpt_account_id":"acc-team-1","chatgpt_user_id":"user-bbb","chatgpt_plan_type":"team"}}`))},
 				}
-				wantID, wantHeader, wantBearer, wantAccount := memberB, memberB, "first-home-access", "acc-team-1"
+				wantHeader, wantBearer, wantAccount := "client-header", "first-home-access", "acc-team-1"
 				switch source {
 				case "attributes-only":
 					auth.Attributes["account_id"] = "acc-team-1"
@@ -63,14 +63,13 @@ func TestCodexDeviceFingerprintHomeFirstDispatch(t *testing.T) {
 					auth.Metadata["codex_installation_id"] = codexDeviceTestB
 					auth.Attributes["header:X-Codex-Turn-Metadata"] = `{"installation_id":"admin-header","turn_id":"header-turn"}`
 					auth.Attributes["header:X-Codex-Installation-Id"] = "admin-standalone"
-					wantID, wantHeader = codexDeviceTestA, "admin-header"
+					wantHeader = "admin-header"
 				case "admin-off":
 					auth.Attributes["codex_device_fingerprint"] = "off"
 					auth.Metadata["codex_device_fingerprint"] = "device"
-					wantID, wantHeader = "client-device", "client-header"
 				case "api-key":
 					auth.Attributes["api_key"] = "first-home-key"
-					wantID, wantHeader, wantBearer, wantAccount = "client-device", "client-header", "first-home-key", ""
+					wantBearer, wantAccount = "first-home-key", ""
 				}
 				dispatcher := &terminalCodexHomeDispatcher{auth: auth}
 				before := auth.Clone()
@@ -117,11 +116,7 @@ func TestCodexDeviceFingerprintHomeFirstDispatch(t *testing.T) {
 					t.Errorf("wire device = %s, want %s", id, wantID)
 				}
 				inner := ojson.NewDocString(doc.Get("client_metadata.x-codex-turn-metadata").String())
-				wantInner := wantID
-				if wantID == "client-device" {
-					wantInner = "client-turn-device"
-				}
-				if inner.Get("installation_id").String() != wantInner || inner.Get("turn_id").String() != "turn-original" || inner.Get("session_id").String() != "session-original" || doc.Get("prompt_cache_key").String() != "cache-original" {
+				if inner.Get("installation_id").String() != "client-turn-device" || inner.Get("turn_id").String() != "turn-original" || inner.Get("session_id").String() != "session-original" || doc.Get("prompt_cache_key").String() != "cache-original" {
 					t.Error("wire nested device or non-device metadata changed incorrectly")
 				}
 				if header := ojson.NewDocString(got.headers.Get("X-Codex-Turn-Metadata")); header.Get("installation_id").String() != wantHeader || header.Get("turn_id").String() != "header-turn" {

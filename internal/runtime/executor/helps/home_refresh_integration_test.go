@@ -111,6 +111,11 @@ func homeWireServer(t *testing.T) (*httptest.Server, <-chan homeWireCapture, *at
 
 func assertHomeWire(t *testing.T, wire homeWireCapture, wantID, account, bearer string) {
 	t.Helper()
+	assertHomeWireIDs(t, wire, wantID, wantID, account, bearer)
+}
+
+func assertHomeWireIDs(t *testing.T, wire homeWireCapture, wantID, headerID, account, bearer string) {
+	t.Helper()
 	if got := ojson.GetBytes(wire.body, "client_metadata.x-codex-installation-id").String(); got != wantID {
 		t.Errorf("wire installation mismatch: got %s want %s", got, wantID)
 	}
@@ -118,7 +123,7 @@ func assertHomeWire(t *testing.T, wire homeWireCapture, wantID, account, bearer 
 	if ojson.Get(inner, "installation_id").String() != wantID || ojson.Get(inner, "turn_id").String() != "keep-turn" {
 		t.Error("wire nested installation or turn changed")
 	}
-	if ojson.Get(wire.headers.Get("X-Codex-Turn-Metadata"), "installation_id").String() != wantID {
+	if ojson.Get(wire.headers.Get("X-Codex-Turn-Metadata"), "installation_id").String() != headerID {
 		t.Error("actual HTTP/handshake device header disagrees")
 	}
 	if wire.headers.Get("Authorization") != "Bearer "+bearer || wire.headers.Get("ChatGPT-Account-ID") != account {
@@ -127,6 +132,20 @@ func assertHomeWire(t *testing.T, wire homeWireCapture, wantID, account, bearer 
 	if ojson.GetBytes(wire.body, "prompt_cache_key").String() != "keep-cache" {
 		t.Error("cache identifier changed")
 	}
+}
+
+// Local selection in these Home refresh tests starts with a managed file.
+func bindHomeFileFixture(t *testing.T, dir string, auth *cliproxyauth.Auth) {
+	t.Helper()
+	path := filepath.Join(dir, auth.FileName)
+	if err := codexauth.WriteJSONFileAtomic(path, auth.Metadata); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth.BindFileSnapshot(path, raw)
 }
 
 func TestCodexDeviceFingerprintHomeRefreshToWire(t *testing.T) {
@@ -160,6 +179,7 @@ func TestCodexDeviceFingerprintHomeRefreshToWire(t *testing.T) {
 			localCfg.Home.Enabled = false
 			manager.SetConfig(&localCfg)
 			manager.RegisterExecutor(auto)
+			bindHomeFileFixture(t, cfg.AuthDir, auth)
 			registered, errRegister := manager.Register(t.Context(), auth)
 			if errRegister != nil {
 				t.Fatal(errRegister)
@@ -339,6 +359,9 @@ func TestCodexDeviceFingerprintHomeConcurrentAdoption(t *testing.T) {
 					"siwc": map[string]any{"access_token": "old-siwc", "refresh_token": "old-siwc-refresh", "client_id": "local-client", "device_id": homeExplicit, "expired": "2099-01-01T00:00:00Z"}},
 			}
 			manager := cliproxyauth.NewManager(nil, nil, nil)
+			// Import from a separate directory. This race exercises creation
+			// of the local store file while the first Home refresh is paused.
+			bindHomeFileFixture(t, t.TempDir(), base)
 			registered, errRegister := manager.Register(t.Context(), base)
 			if errRegister != nil {
 				t.Fatal(errRegister)
@@ -496,6 +519,7 @@ func TestCodexDeviceFingerprintHomeIdentityPersistence(t *testing.T) {
 			manager.SetConfig(&localCfg)
 			manager.RegisterExecutor(auto)
 			initial := &cliproxyauth.Auth{ID: "home-persist.json", FileName: "home-persist.json", Index: "home-persist", Provider: "codex", Attributes: map[string]string{"base_url": server.URL}, Metadata: map[string]any{"type": "codex", "account_id": "acc-team-1", "id_token": homeToken(t, "acc-team-1", "user-bbb", "team"), "access_token": "old-access", "refresh_token": "old-refresh", "chatgpt_user_id": "user-bbb", "plan_type": "team", "chatgpt_plan_type": "team", "expired": "2099-01-01T00:00:00Z"}}
+			bindHomeFileFixture(t, cfg.AuthDir, initial)
 			baseline, errRegister := manager.Register(t.Context(), initial)
 			if errRegister != nil {
 				t.Fatal(errRegister)

@@ -18,7 +18,7 @@ import (
 // ConfigV8ContextKey marks operations registered by the v8 API that save configuration.
 const ConfigV8ContextKey = "management.config-v8"
 
-// CodexFingerprintModesHeader advertises executor support on authenticated config reads.
+// CodexFingerprintModesHeader lists modes the authenticated configuration editor can save.
 const CodexFingerprintModesHeader = "X-CPA-Codex-Fingerprint-Modes"
 
 // ConfigV8 serves the persisted configuration using v8 names. GET is a view;

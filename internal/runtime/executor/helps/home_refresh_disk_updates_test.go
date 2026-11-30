@@ -166,7 +166,11 @@ func TestCodexHomeSameBearerMemberRejectsLatePatch(t *testing.T) {
 			if _, err = executor.NewCodexExecutor(cfg).Execute(t.Context(), cold, core.Request{Model: "gpt-5.4", Payload: []byte(homeBusinessBody)}, options); err != nil {
 				t.Fatal(err)
 			}
-			assertHomeWire(t, <-frames, homeMemberB, "acc-team-1", "outer-old")
+			device := "client"
+			if file {
+				device = homeMemberB
+			}
+			assertHomeWire(t, <-frames, device, "acc-team-1", "outer-old")
 		})
 	}
 }

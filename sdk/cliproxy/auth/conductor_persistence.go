@@ -230,6 +230,10 @@ func (m *Manager) persistLocked(ctx context.Context, auth *Auth) error {
 	err := m.persist(ctx, saved)
 	m.mu.Lock()
 	mergeAuthSaveDelta(auth, before, saved, true)
+	// Successful explicit OAuth login persistence can establish file origin.
+	if err == nil && !before.codexFileSource && saved.codexFileSource {
+		auth.codexFileSource = true
+	}
 	return err
 }
 

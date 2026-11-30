@@ -159,11 +159,27 @@ func (e *CodexExecutor) cacheHelper(ctx context.Context, from sdktranslator.Form
 	return e.cacheHelperDoc(ctx, from, url, req, doc, auth, headers, rawJSON)
 }
 
+// resolveDeviceAttempt also recognizes a file selection retired before preparation.
+func (e *CodexExecutor) resolveDeviceAttempt(auth *cliproxyauth.Auth, useSIWC bool, url string) (helps.CodexDevicePolicy, bool) {
+	policy := e.deviceResolver.Resolve(e.cfg, auth, useSIWC, url)
+	return policy, !policy.Enabled && e.deviceResolver.RetiredAttempt(e.cfg, auth, url)
+}
+
+var errCodexFileRetired = statusErr{code: http.StatusConflict, msg: "selected Codex credential file is no longer active", requestScoped: true}
+
 func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, headers http.Header, originalBody ...[]byte) (*http.Request, []byte, error) {
 	sourceBody := req.Payload
 	if len(originalBody) > 0 {
 		sourceBody = originalBody[0]
 	}
+	devicePolicy, retired := e.resolveDeviceAttempt(auth, codexUseSIWCForRequest(ctx, auth, headers), url)
+	if retired {
+		return nil, nil, errCodexFileRetired
+	}
+	return e.cacheHelperDocWithPolicy(ctx, from, url, req, doc, auth, headers, sourceBody, devicePolicy)
+}
+
+func (e *CodexExecutor) cacheHelperDocWithPolicy(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, headers http.Header, sourceBody []byte, devicePolicy helps.CodexDevicePolicy) (*http.Request, []byte, error) {
 	var cache helps.CodexCache
 	if sourceFormatEqual(from, sdktranslator.FormatClaude) {
 		modelName := ""
@@ -206,8 +222,6 @@ func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.F
 		helps.SetStringIfDifferentDoc(doc, "prompt_cache_key", cache.ID)
 	}
 	helps.SanitizeCodexInputItemIDsDoc(doc)
-	// Resolve once per attempt; compression fallback carries this same snapshot.
-	devicePolicy := e.deviceResolver.Resolve(e.cfg, auth, codexUseSIWCForRequest(ctx, auth, headers), url)
 	ctx = helps.WithCodexDevicePolicy(ctx, devicePolicy)
 	if errDevice := devicePolicy.ValidateInput(req.Payload); errDevice != nil {
 		return nil, nil, errDevice
@@ -352,10 +366,22 @@ func decodeCodexUpstreamResponse(resp *http.Response) error {
 }
 
 // doCodexRequest retries a rejected zstd body once without rerunning payload rules.
-func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte, prepareHeaders func(*http.Request), responseReady func(*http.Response)) (*http.Response, error) {
+func doCodexRequest(client *http.Client, req *http.Request, auth *cliproxyauth.Auth, upstreamBody []byte, prepareHeaders func(*http.Request), responseReady func(*http.Response)) (*http.Response, error) {
 	alignCodexContentEncoding(req)
 	compressed := req.Header.Get("Content-Encoding") == "zstd"
-	resp, errDo := client.Do(req)
+	var fileDone <-chan struct{}
+	if device, _ := helps.CodexDevicePolicyFromContext(req.Context()); device.Enabled {
+		fileDone = auth.CodexFileCredentialDone()
+	}
+	send := func(r *http.Request) (*http.Response, error) {
+		select {
+		case <-fileDone:
+			return nil, errCodexFileRetired
+		default:
+			return client.Do(r)
+		}
+	}
+	resp, errDo := send(req)
 	if errDo != nil {
 		return nil, errDo
 	}
@@ -379,7 +405,7 @@ func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte,
 	plainReq.Header.Del("Content-Encoding")
 	prepareHeaders(plainReq)
 	alignCodexContentEncoding(plainReq)
-	resp, errDo = client.Do(plainReq)
+	resp, errDo = send(plainReq)
 	if errDo != nil {
 		return nil, errDo
 	}
@@ -407,9 +433,29 @@ func applyModelHeaderOverrides(headers http.Header, modelName string) {
 	if headers == nil {
 		return
 	}
+	applyCodexModelHeaderRules(headers, modelName, false)
+}
+
+func applyCodexResponseModelHeaderRules(req *http.Request, modelName string) {
+	policy, _ := helps.CodexDevicePolicyFromContext(req.Context())
+	applyCodexModelHeaderRules(req.Header, modelName, policy.SessionMode())
+}
+
+func applyCodexModelHeaderRules(headers http.Header, modelName string, sessionAliases bool) {
 	overrides := registry.ModelOverrideHeaders(modelName)
 	if len(overrides) == 0 {
 		return
+	}
+	// A model rule replaces lower-priority credential and built-in values
+	// even when it uses the other spelling of the session header.
+	if sessionAliases {
+		for key := range overrides {
+			if codexSessionHeaderKey(key) {
+				deleteHeaderCaseInsensitive(headers, "Session-Id")
+				deleteHeaderCaseInsensitive(headers, "Session_id")
+				break
+			}
+		}
 	}
 	for key, value := range overrides {
 		headers.Set(key, value)
@@ -548,7 +594,8 @@ func applyCodexHeadersFromSources(r *http.Request, auth *cliproxyauth.Auth, toke
 }
 
 func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC bool, token string, stream bool, cfg *config.Config, ginHeaders http.Header) {
-	if policy, ok := helps.CodexDevicePolicyFromContext(r.Context()); ok && policy.Enabled {
+	policy, _ := helps.CodexDevicePolicyFromContext(r.Context())
+	if policy.Enabled {
 		useSIWC = policy.SIWC
 	}
 	r.Header.Set("Content-Type", "application/json")
@@ -575,13 +622,7 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 		if auth != nil {
 			attrs = auth.Attributes
 		}
-		if devicePolicy, ok := helps.CodexDevicePolicyFromContext(r.Context()); ok {
-			devicePolicy.ApplyHeadersFromSource(r.Header, ginHeaders)
-			if devicePolicy.SessionMode() {
-				devicePolicy.ApplySessionHeaders(r.Header, devicePolicy.ResolveSessionIDs(nil, ginHeaders))
-			}
-		}
-		util.ApplyCustomHeadersFromAttrs(r, attrs, ginHeaders)
+		applyCodexCredentialHeaders(r, attrs, ginHeaders, policy, policy.ResolveSessionIDs(nil, ginHeaders))
 		return
 	}
 
@@ -624,14 +665,25 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 	if auth != nil {
 		attrs = auth.Attributes
 	}
-	if devicePolicy, ok := helps.CodexDevicePolicyFromContext(r.Context()); ok {
-		devicePolicy.ApplyHeadersFromSource(r.Header, ginHeaders)
-		if devicePolicy.SessionMode() {
-			devicePolicy.ApplySessionHeaders(r.Header, devicePolicy.ResolveSessionIDs(nil, ginHeaders))
+	applyCodexCredentialHeaders(r, attrs, ginHeaders, policy, policy.ResolveSessionIDs(nil, ginHeaders))
+	applyCodexCloakingHeaders(r.Header, cfg, auth)
+}
+
+// Credential rules resolve against the original client headers. Header.Set
+// canonicalizes an explicit Session_id or Session-Id, while the built-in
+// value is stored as literal lowercase session_id. Keep the administrator's
+// value and spelling when the credential rule actually resolves.
+func applyCodexCredentialHeaders(req *http.Request, attrs map[string]string, source http.Header, policy helps.CodexDevicePolicy, ids helps.CodexDeviceSessionIDs) {
+	policy.ApplyHeadersFromSource(req.Header, source)
+	policy.ApplySessionHeaders(req.Header, ids)
+	util.ApplyCustomHeadersFromAttrs(req, attrs, source)
+	if !ids.IsZero() {
+		_, hyphen := req.Header["Session-Id"]
+		_, underscore := req.Header["Session_id"]
+		if hyphen || underscore {
+			delete(req.Header, "session_id")
 		}
 	}
-	util.ApplyCustomHeadersFromAttrs(r, attrs, ginHeaders)
-	applyCodexCloakingHeaders(r.Header, cfg, auth)
 }
 
 const codexRoutingHintHeader = "X-Codex-Routing-Hint"

@@ -488,11 +488,6 @@ func TestCodexDeviceFingerprintOldRemovalKeepsNewDial(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			manager.Remove(t.Context(), old.ID)
-			next, err := manager.Register(t.Context(), codexDeviceWSAuth(peer.URL))
-			if err != nil || next.RegistrationEpoch <= old.RegistrationEpoch {
-				t.Fatal("missing registration transition", err)
-			}
 			sess := exec.getOrCreateSession(t.Name())
 			target := strings.Replace(peer.URL, "http://", "ws://", 1) + "/responses"
 			type dialResult struct {
@@ -508,15 +503,20 @@ func TestCodexDeviceFingerprintOldRemovalKeepsNewDial(t *testing.T) {
 			}
 			oldDone, newDone := make(chan dialResult, 1), make(chan dialResult, 1)
 			go dial(old, "old", oldDone)
-			go dial(next, "new", newDone)
 			<-oldReady
-			<-newReady
 			if releaseOld {
 				close(oldGo)
 				if ret := <-oldDone; ret.err != nil || ret.conn == nil {
 					t.Fatal("old 101", ret.err)
 				}
 			}
+			manager.Remove(t.Context(), old.ID)
+			next, err := manager.Register(t.Context(), codexDeviceWSAuth(peer.URL))
+			if err != nil || next.RegistrationEpoch <= old.RegistrationEpoch {
+				t.Fatal("missing registration transition", err)
+			}
+			go dial(next, "new", newDone)
+			<-newReady
 			closeCodexTestRegistration(exec, old.ID, old.RegistrationEpoch)
 			if !releaseOld {
 				close(oldGo)

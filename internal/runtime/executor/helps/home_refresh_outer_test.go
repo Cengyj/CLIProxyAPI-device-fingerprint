@@ -63,6 +63,7 @@ func TestCodexDeviceFingerprintHomeSparseOuter(t *testing.T) {
 					Metadata: map[string]any{"type": "codex", "access_token": "outer-A", "refresh_token": "refresh-A", "account_id": "acc-team-1",
 						"id_token": tokenA, "chatgpt_user_id": "user-aaa", "chatgpt_plan_type": "team", "plan_type": "team", "plan_type_defaulted": false, tc.oldExpiryKey: oldExpiry}}
 				manager := cliproxyauth.NewManager(nil, nil, nil)
+				bindHomeFileFixture(t, cfg.AuthDir, initial)
 				base, err := manager.Register(t.Context(), initial)
 				if err != nil {
 					t.Fatal(err)

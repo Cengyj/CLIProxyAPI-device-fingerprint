@@ -41,9 +41,10 @@ func TestCodexDeviceFingerprintRegistrationDoesNotInheritMember(t *testing.T) {
 			}
 			send(old, "2d1c341a-5607-4894-ae5e-6cf59c2e7dde")
 			manager.Remove(t.Context(), old.ID)
-			replacement := old.Clone()
-			delete(replacement.Metadata, "chatgpt_user_id")
-			delete(replacement.Metadata, "id_token")
+			replacement := fingerprintHTTPAuth(server.URL)
+			replacement.ID = old.ID
+			replacement.Metadata["account_id"] = "acc-team-1"
+			replacement.Metadata["plan_type"] = "team"
 			replacement.Metadata["access_token"] = "replacement-opaque-access"
 			current, errRegister := manager.Register(t.Context(), replacement)
 			if errRegister != nil {
@@ -55,9 +56,7 @@ func TestCodexDeviceFingerprintRegistrationDoesNotInheritMember(t *testing.T) {
 			// No member is known for the new registration, so the public fallback
 			// vector must match a cold process rather than the removed member.
 			send(current, "1f7c8a7d-7eeb-467e-ab70-17efd065999f")
-			// A request already holding the old immutable snapshot may finish
-			// later; it cannot restore that member in the current registration.
-			send(old, "2d1c341a-5607-4894-ae5e-6cf59c2e7dde")
+			assertRetiredCodexHTTP(t, exec, old, req, opts, stream)
 			send(current, "1f7c8a7d-7eeb-467e-ab70-17efd065999f")
 			current.Metadata["chatgpt_user_id"] = "user-bbb"
 			send(current, "fd5de10e-f853-4dd0-92f4-ece041b115a9")
@@ -94,9 +93,10 @@ func TestCodexDeviceFingerprintRegistrationWebsocketIsolation(t *testing.T) {
 			}
 			first := <-frames
 			manager.Remove(t.Context(), old.ID)
-			replacement := old.Clone()
-			delete(replacement.Metadata, "chatgpt_user_id")
-			delete(replacement.Metadata, "id_token")
+			replacement := fingerprintHTTPAuth(server.URL)
+			replacement.ID = old.ID
+			replacement.Metadata["account_id"] = "acc-team-1"
+			replacement.Metadata["plan_type"] = "team"
 			replacement.Metadata["access_token"] = "replacement-opaque-access"
 			current, errRegister := manager.Register(t.Context(), replacement)
 			if errRegister != nil {
@@ -224,7 +224,7 @@ func TestCodexDeviceFingerprintLateCredentialSnapshotDoesNotRestoreMember(t *tes
 							exec.deviceResolver.Resolve(exec.cfg, other, false, server.URL+"/responses")
 						}
 					}
-					send(old, "2d1c341a-5607-4894-ae5e-6cf59c2e7dde")
+					assertRetiredCodexHTTP(t, exec, old, req, opts, stream)
 					sparse := current.Clone()
 					delete(sparse.Metadata, "chatgpt_user_id")
 					want := "fd5de10e-f853-4dd0-92f4-ece041b115a9"

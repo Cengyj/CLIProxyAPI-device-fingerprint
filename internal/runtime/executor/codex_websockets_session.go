@@ -134,6 +134,7 @@ type codexWebsocketDeviceSnapshot struct {
 }
 
 type codexWebsocketRegistration struct {
+	fileDone            <-chan struct{} // Closed when this selected Codex file lifecycle is retired.
 	authID              string
 	registrationEpoch   uint64
 	registrationChecker cliproxyexecutor.WebsocketRegistrationChecker
@@ -195,6 +196,7 @@ func newCodexWebsocketDeviceSnapshot(policy helps.CodexDevicePolicy, identity he
 	if policy.Enabled && auth != nil {
 		snapshot.authID = auth.ID
 		snapshot.registrationEpoch = auth.RegistrationEpoch
+		snapshot.fileDone = auth.CodexFileCredentialDone()
 	}
 	return snapshot
 }
@@ -203,12 +205,18 @@ func (d codexWebsocketRegistration) sameRegistration(other codexWebsocketRegistr
 	// SDK callers may use a freshly synthesized record before registering it.
 	// Its epoch is unknown. Socket reuse also checks the subject and wire identity.
 	issuer, otherIssuer := d.manager(), other.manager()
-	return (issuer == nil || otherIssuer == nil || issuer == otherIssuer) &&
+	return (d.fileDone == nil || other.fileDone == nil || d.fileDone == other.fileDone) &&
+		(issuer == nil || otherIssuer == nil || issuer == otherIssuer) &&
 		d.authID == other.authID && (d.registrationEpoch == 0 || other.registrationEpoch == 0 || d.registrationEpoch == other.registrationEpoch)
 }
 
+// Business frames cannot change the mode established by the physical handshake.
+func (d codexWebsocketDeviceSnapshot) sameOwnerAndMode(other codexWebsocketDeviceSnapshot) bool {
+	return d.policy.Mode == other.policy.Mode && d.sameRegistration(other.codexWebsocketRegistration)
+}
+
 func (d codexWebsocketDeviceSnapshot) compatibleHandshake(other codexWebsocketDeviceSnapshot) bool {
-	return d.sameRegistration(other.codexWebsocketRegistration) && d.identity.CompatibleHandshake(other.identity)
+	return d.sameOwnerAndMode(other) && d.identity.CompatibleHandshake(other.identity)
 }
 
 // A local Manager owns its own epoch sequence. Other SDK checkers can be
@@ -222,7 +230,19 @@ func (d codexWebsocketRegistration) authOwner() codexWebsocketAuthOwner {
 	return codexWebsocketAuthOwner{authID: d.authID, epoch: d.registrationEpoch, manager: weak.Make(d.manager())}
 }
 
+func (d codexWebsocketRegistration) fileRetired() bool {
+	select {
+	case <-d.fileDone:
+		return true
+	default:
+		return false
+	}
+}
+
 func (d codexWebsocketRegistration) registrationCurrent() bool {
+	if d.fileRetired() {
+		return false
+	}
 	return d.registrationChecker == nil || d.registrationEpoch == 0 || d.registrationChecker.WebsocketRegistrationCurrent(d.authID, d.registrationEpoch)
 }
 
@@ -261,7 +281,7 @@ func (s *codexWebsocketSession) compactionConn(auth *cliproxyauth.Auth, checker 
 	if auth == nil {
 		return nil
 	}
-	selected := codexWebsocketRegistration{authID: auth.ID, registrationEpoch: auth.RegistrationEpoch, registrationChecker: checker}
+	selected := codexWebsocketRegistration{authID: auth.ID, registrationEpoch: auth.RegistrationEpoch, registrationChecker: checker, fileDone: auth.CodexFileCredentialDone()}
 	if !owner.sameRegistration(selected) || !s.registrationsCurrent(conn, selected) {
 		return nil
 	}
@@ -279,7 +299,7 @@ func (s *codexWebsocketSession) registrationsCurrent(conn *websocket.Conn, reque
 	owner := s.device.codexWebsocketRegistration
 	live := s.conn == conn && !s.deviceRetired
 	s.connMu.Unlock()
-	if !live {
+	if !live || owner.fileRetired() {
 		return false
 	}
 	if m := requested.manager(); m != nil && m == owner.manager() && requested.authID == owner.authID && requested.registrationEpoch == owner.registrationEpoch {
@@ -302,7 +322,7 @@ func (s *codexWebsocketSession) acceptsDeviceHandshake(device codexWebsocketDevi
 	if !s.device.awaitingFirstFrame {
 		return s.device.compatibleHandshake(device)
 	}
-	return s.device.sameRegistration(device.codexWebsocketRegistration) && s.device.identity.AcceptsFirstFrame(device.identity)
+	return s.device.sameOwnerAndMode(device) && s.device.identity.AcceptsFirstFrame(device.identity)
 }
 
 func (s *codexWebsocketSession) bindDevice(conn *websocket.Conn, device codexWebsocketDeviceSnapshot) bool {
@@ -316,7 +336,7 @@ func (s *codexWebsocketSession) bindDevice(conn *websocket.Conn, device codexWeb
 	if !s.device.policy.Enabled && !device.policy.Enabled {
 		return true
 	}
-	if s.deviceRetired || s.conn != conn || !s.device.sameRegistration(device.codexWebsocketRegistration) {
+	if s.deviceRetired || s.conn != conn || !s.device.sameOwnerAndMode(device) {
 		return false
 	}
 	if s.device.awaitingFirstFrame {
@@ -326,6 +346,9 @@ func (s *codexWebsocketSession) bindDevice(conn *websocket.Conn, device codexWeb
 		s.device.awaitingFirstFrame = false
 	} else if !s.device.identity.Compatible(device.identity) {
 		return false
+	}
+	if s.device.fileDone == nil {
+		s.device.fileDone = device.fileDone
 	}
 	if s.device.registrationChecker == nil && device.registrationChecker != nil {
 		s.device.registrationChecker = device.registrationChecker
@@ -368,7 +391,7 @@ func (s *codexWebsocketSession) interruptTarget(conn *websocket.Conn, targetID s
 	// request, which may have a different live predicate from the socket.
 	device := s.device
 	device.registrationChecker = nil
-	if s.activeRegistration.registrationChecker != nil {
+	if s.activeRegistration.registrationChecker != nil || s.activeRegistration.fileDone != nil {
 		device.codexWebsocketRegistration = s.activeRegistration
 	}
 	return device, nil
@@ -1134,7 +1157,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 	}
 	conn, closer, resp, errDial := e.dialCodexWebsocket(ctx, auth, wsURL, headers, protectDial)
 	sess.connMu.Lock()
-	if protectDial && (sess.deviceRetired || ctx.Err() != nil) {
+	if protectDial && (sess.deviceRetired || device.fileRetired() || ctx.Err() != nil) {
 		err := context.Cause(ctx)
 		if err == nil {
 			err = cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()

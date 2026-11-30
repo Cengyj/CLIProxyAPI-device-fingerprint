@@ -121,6 +121,9 @@ func PersistCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, e
 				NormalizeCredentialMetadata(auth.Metadata)
 				synchronizeCodexIdentityAttributes(auth)
 				if _, ok := auth.Storage.(*codex.CodexTokenStorage); ok {
+					if HasAuthCreationIntent(ctx) {
+						auth.BindCodexFileSource(path, persistedBytes)
+					}
 					var savedStorage codex.CodexTokenStorage
 					if errDecode := json.Unmarshal(persistedBytes, &savedStorage); errDecode == nil {
 						savedStorage.ExistingFilePath = path

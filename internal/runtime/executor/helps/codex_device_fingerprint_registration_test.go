@@ -268,10 +268,10 @@ func TestCodexDeviceFingerprintVersionedClearSurvivesLateSnapshot(t *testing.T) 
 			}
 			cleared := old.Clone()
 			cleared.CredentialVersion = 2
-			cleared.Metadata = map[string]any{"account_id": "", "id_token": ""}
+			cleared.Metadata = map[string]any{"account_id": "", "id_token": "", "access_token": "synthetic"}
 			resolver.Resolve(cfg, cleared, false, codexDeviceTestURL)
 			resolver.Resolve(cfg, old, false, codexDeviceTestURL)
-			cleared.Metadata = map[string]any{}
+			cleared.Metadata = map[string]any{"access_token": "synthetic"}
 			if got := resolver.Resolve(cfg, cleared, false, codexDeviceTestURL).ID; got != "1f7c8a7d-7eeb-467e-ab70-17efd065999f" {
 				t.Fatalf("late pre-clear snapshot restored removed identity: %q", got)
 			}

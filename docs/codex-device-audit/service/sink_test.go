@@ -47,6 +47,8 @@ type receiver struct {
 	connections atomic.Int64
 	handshakes  atomic.Int64
 	responses   map[string]*exchange
+	// Optional socket-specific protocol fixture, called under the receiver lock.
+	websocketReply func(owner, object) ([]object, string)
 }
 
 func check(t *testing.T, err error) {
@@ -70,11 +72,19 @@ func writeJSON(t *testing.T, path string, value any) {
 	check(t, f.Close())
 }
 func newReceiver(t *testing.T) *receiver {
+	return newReceiverWithMessages(t, nil)
+}
+func newReceiverWithMessages(t *testing.T, messages http.Handler) *receiver {
 	t.Helper()
 	s := &receiver{responses: map[string]*exchange{}}
 	ln, err := net.Listen("tcp", "127.0.0.1:443")
 	check(t, err)
-	srv := &http.Server{Handler: s, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+	mux := http.NewServeMux()
+	mux.Handle("/", s)
+	if messages != nil {
+		mux.Handle("/v1/messages", messages)
+	}
+	srv := &http.Server{Handler: mux, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, socketKey{}, s.connections.Add(1))
 	}}
 	go func() {
@@ -154,7 +164,11 @@ func (s *receiver) accept(r *http.Request, raw []byte, ws bool) trace {
 		if ws {
 			who.socket = tr.Connection
 		}
-		tr.Events, tr.Rejection = s.reply(who, body)
+		if ws && s.websocketReply != nil {
+			tr.Events, tr.Rejection = s.websocketReply(who, body)
+		} else {
+			tr.Events, tr.Rejection = s.reply(who, body)
+		}
 	}
 	if s.name != "load" {
 		s.records = append(s.records, tr)

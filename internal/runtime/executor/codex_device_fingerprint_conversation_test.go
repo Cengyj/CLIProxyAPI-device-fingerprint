@@ -122,6 +122,7 @@ func TestCodexDeviceFingerprintWebsocketConversation(t *testing.T) {
 				auth.ID = account
 				auth.Metadata["account_id"] = account
 				auth.Metadata["access_token"] = "synthetic-" + account
+				auth.BindCodexFileSource(auth.ID, []byte(`{"type":"codex","access_token":"oauth-token"}`))
 				opts := core.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, Headers: http.Header{"Session-Id": {session}}, Metadata: map[string]any{core.ExecutionSessionMetadataKey: session}}
 				request := core.Request{Model: "gpt-5.4", Payload: req.Bytes()}
 				ctx := t.Context()

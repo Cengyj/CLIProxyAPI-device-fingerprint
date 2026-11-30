@@ -88,7 +88,9 @@ func TestCodexDeviceFingerprintSparseBearerWire(t *testing.T) {
 					t.Fatal("test did not rotate a credential within the same registration")
 				}
 				check("new-member", current, fallback)
-				check("late-first", old, oldMember)
+				if !old.IsRetiredCodexFileCredential() {
+					t.Fatal("member replacement left the previous file snapshot active")
+				}
 				check("new-again", current, fallback)
 			})
 		}

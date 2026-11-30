@@ -12,13 +12,25 @@ The fifth review covers socket ownership across SDK managers, concurrent credent
 
 The single-setting review follows credential selection through model routing, refresh, public WebSocket continuation, local compaction and final installation values. [Current code map and verification](codex-device-audit/round6/README.md)
 
+The file-credential review covers the current source checks, retirement handling,
+mixed-provider wire captures and load measurements. [Verification report](codex-device-audit/file-scope.md)
+
 ## Scope and operation
 
-This opt-in local source patch converges the installation identity of Codex OAuth
-Responses requests. It is disabled by default. It does not implement `session`
-or `full`, change CPA's existing session/cache behavior, or emulate an entire
-physical device. It provides no guarantee about account enforcement or quota.
-UA/Originator cloaking remains an independent existing feature.
+The Codex executor evaluates the selected upstream credential on Responses and
+compact requests. Eligibility requires a live Codex OAuth credential from the
+auth-file lifecycle. A request snapshot or refreshed credential retains its
+file provenance. A standalone API key, including one in auth JSON, and a
+runtime-only record are ineligible. The caller can authenticate to CPA with a
+CPA access key. Requests routed to another executor use that provider's policy.
+
+The default is `off`. The parser and management configuration API also accept
+`device`, `session` and `full`. Only the installation behavior described below is
+implemented consistently across eligible HTTP and WebSocket transports.
+`session` and `full` currently derive a session from the caller's input. Both
+can produce distinct threads on the same credential, HTTP body and header
+values can differ, and synchronous WebSocket requests omit the session rewrite.
+These settings do not guarantee one account-wide session or thread.
 
 In `device` mode, each ordinary Codex OAuth Responses request writes its resolved
 installation ID into `client_metadata.x-codex-installation-id` and the
@@ -28,7 +40,7 @@ large integers and the order of valid turn header values are preserved.
 Duplicate device keys are normalized locally. A duplicate outer `client_metadata`
 key is rejected with HTTP 400 because the target object is ambiguous.
 
-Session, thread, window, turn, request ID, turn state, prompt cache key, message,
+In `device` mode, session, thread, window, turn, request ID, turn state, prompt cache key, message,
 tool, response, and continuation IDs are outside this module's mutation scope.
 "Off preserves behavior" means no additional changes relative to upstream CPA;
 CPA already performs its own request normalization.
@@ -82,11 +94,12 @@ oauth:
       device-fingerprint-mode: device
 ```
 
-Only `off` and `device` are recognized after trimming whitespace and normalizing
-case. Omitted, empty, or unknown modes disable processing. Unknown-mode warnings
-are bounded and never include the supplied string. A nonempty Attributes value
-wins over the corresponding top-level Metadata value, which wins over global
-mode. Invalid explicit IDs fall through to valid lower-priority identity sources.
+The parser trims whitespace and ignores case. A nonempty attribute takes
+precedence over top-level file metadata. A missing, null or blank file setting
+inherits the global default. Unknown strings and malformed non-string overrides
+disable processing. Invalid explicit installation IDs fall through to the next
+identity source. The management response header lists accepted configuration
+values. The transport limitations above apply to both global and file settings.
 
 Ordinary OAuth requests need only the effective `device` mode to fill missing
 installation fields. The following rules apply before final administrator
@@ -142,11 +155,9 @@ It does not change the default `free` seen by existing catalog/scheduling code.
 The marker belongs to its own Attributes or Metadata source; an explicit `free`
 without a true marker remains a real plan transition. Explicit false clears an
 older default marker. Legacy files/receipts that already contain `free` without
-provenance are inherently ambiguous and are treated as explicit. Do not edit this
-internal marker as a device-mode setting. A separately versioned Home credential
-producer must preserve the same provenance; that remote producer was not available
-for validation in this checkout. Use an explicit installation override when its
-missing-plan recovery cannot be established.
+provenance are inherently ambiguous and are treated as explicit. Home can renew
+an existing local file credential. A separately dispatched Home record carries
+no local file provenance.
 A token associated with a different account cannot supply its old member/plan.
 When refresh adopts newer credentials already rotated on disk, it replaces or
 clears the old account, member, plan and auxiliary token hints as one identity
@@ -265,20 +276,38 @@ not removal of CPA cloaking; an active duplex must end or be restarted to switch
 
 ## Routes and limits
 
-Included: Codex OAuth requests whose final target is Responses or
-Responses/compact, including custom OAuth base URLs and local test servers. HTTP
+The installation policy applies to eligible Codex OAuth file credentials whose
+final target is Responses or Responses/compact, including custom OAuth base URLs
+and local test servers. HTTP
 Execute/ExecuteStream/compact share the request builder. Legacy image-tool requests
 converted to Responses also enter that builder. WS Execute, ExecuteStream, fallback,
 subsequent duplex business frames and existing-field controls are integrated.
 
-Excluded: API-key credentials, direct `/images/*`, alpha/search, Live media,
-arbitrary plugin `HttpRequest`, management api-call, and other providers. These are
-not expanded just because an incoming client URL resembles Responses. CountTokens
-is local and has no device/network side effect. No translator, scheduler, quota,
-cache ownership, TLS identity, management endpoint, UI or plugin framework was
-changed. This scope is not a claim about uninspected future upstream routes.
+Direct `/images/*`, alpha/search, Live media, arbitrary plugin `HttpRequest`,
+management api-call and other providers follow their own paths. CountTokens runs
+locally. The Codex executor keeps reasoning replay scoped to the caller, source
+session hierarchy and selected credential when the policy is active. A caller's
+custom prompt cache key and the IDs linking tool calls to outputs are protocol
+inputs independent of the source check.
+
+Watcher imports and reads from managed files, including local Git and object
+store mirrors, establish provenance at load time. An explicit Codex OAuth login
+can establish it by saving its typed token record successfully. A SQL row read
+directly from PostgreSQL has no file observation. A later watcher read of the
+local mirror is eligible. The manager tracks retirement in memory. The mixed
+provider service probe runs with synthetic credentials and an isolated upstream.
+See the [service verification instructions](codex-device-audit/service/README.md).
+
+An SDK caller that reads a file and invokes an executor directly, without
+registering the record, has a file observation but no manager retirement signal.
+Revocation checks in the running service start at the manager's publication
+boundary and take effect on subsequent sends after the file change is observed.
 
 ## Provenance and patch organization
+
+The remaining sections record the original device patch and its historical
+validation. The current eligibility rules and transport limits are described
+above.
 
 - Official remote: `upstream`, `https://github.com/router-for-me/CLIProxyAPI.git`.
 - Official baseline: tag `v8.1.4`, commit

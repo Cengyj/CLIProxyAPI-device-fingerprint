@@ -1018,13 +1018,27 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStreamWithDevice(ctx cont
 	helps.NormalizeCodexToolSchemasDoc(doc)
 	multiAgentV2Conflict := helps.HasCodexMultiAgentV2NamespaceConflictDoc(doc)
 	optimizeMultiAgentV2 := helps.OptimizeCodexMultiAgentV2RequestForAuthDoc(doc, ctx, opts.Headers, e.cfg, auth, isCompat)
-	replayScope, _, errReplay := applyCodexReasoningReplayCacheRequiredDoc(ctx, from, req, opts, doc)
+	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
+	var devicePolicy helps.CodexDevicePolicy
+	if frozen != nil {
+		devicePolicy = *frozen
+		if !e.deviceResolver.CompatibleFrozenAuth(devicePolicy, auth, useSIWC, httpURL) {
+			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+	} else {
+		var retired bool
+		devicePolicy, retired = e.resolveDeviceAttempt(auth, useSIWC, httpURL)
+		if retired {
+			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+	}
+	replayOwner := codexReplayOwner{policy: devicePolicy, auth: auth, route: httpURL}
+	replayScope, _, errReplay := applyCodexReasoningReplayCacheRequiredDoc(ctx, from, req, opts, doc, replayOwner)
 	if errReplay != nil {
 		return nil, errReplay
 	}
 	sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLDoc(ctx, "codex websockets executor", doc, isCompat, targetModel, baseURL)
 
-	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
 	wsURL, err := buildCodexResponsesWebsocketURL(httpURL)
 	if err != nil {
 		return nil, err
@@ -1043,15 +1057,6 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStreamWithDevice(ctx cont
 	}
 	if useSIWC {
 		applyCodexSIWCWebsocketBodyRulesDoc(doc, hasExplicitInstructions, cliproxyexecutor.Options{KeepTopLevelEffort: thinking.HasThinkingSuffix(req.Model)})
-	}
-	var devicePolicy helps.CodexDevicePolicy
-	if frozen != nil {
-		devicePolicy = *frozen
-		if !e.deviceResolver.CompatibleFrozenAuth(devicePolicy, auth, useSIWC, httpURL) {
-			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-		}
-	} else {
-		devicePolicy = e.deviceResolver.Resolve(e.cfg, auth, useSIWC, httpURL)
 	}
 	if errDevice := devicePolicy.ValidateInput(req.Payload); errDevice != nil {
 		return nil, errDevice
@@ -1083,12 +1088,9 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStreamWithDevice(ctx cont
 		return nil, errFinal
 	}
 	upstreamModel := strings.TrimSpace(doc.Get("model").String())
-	wsHeaders = applyCodexWebsocketAttemptHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, useSIWC, devicePolicy, opts.Headers)
-	if devicePolicy.SessionMode() && !wsSessionIDs.IsZero() {
-		devicePolicy.ApplySessionHeaders(wsHeaders, wsSessionIDs)
-	}
+	wsHeaders = applyCodexWebsocketAttemptHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, useSIWC, devicePolicy, wsSessionIDs, opts.Headers)
 	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, body, opts.Headers)
-	applyModelHeaderOverrides(wsHeaders, upstreamModel)
+	applyCodexModelHeaderRules(wsHeaders, upstreamModel, !wsSessionIDs.IsZero())
 	helps.FinalizeCodexWebsocketHeaders(wsHeaders)
 	if errValidate := helps.ValidateCodexHostedImageGenerationDoc(doc, wsHeaders, e.cfg, !useSIWC && !codexAuthUsesAPIKey(auth)); errValidate != nil {
 		return nil, errValidate

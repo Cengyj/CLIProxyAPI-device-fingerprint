@@ -73,6 +73,7 @@ func codexDeviceWSAuth(url string) *cliproxyauth.Auth {
 	auth := codexOAuthTestAuth(url)
 	auth.ID = "device-ws-test"
 	auth.Metadata["codex_installation_id"] = codexDeviceTestA
+	auth.BindCodexFileSource(auth.ID, []byte(`{"type":"codex","access_token":"oauth-token"}`))
 	return auth
 }
 

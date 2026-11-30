@@ -327,8 +327,8 @@ func (c ResponseCompressionConfig) EffectiveMinBytes() int {
 
 // CodexConfig configures provider-wide Codex request behavior.
 type CodexConfig struct {
-	// DeviceFingerprintMode opts Codex OAuth Responses requests into installation ID convergence.
-	// Only "device" enables it (case-insensitive, ignoring surrounding whitespace); all other values disable it.
+	// DeviceFingerprintMode sets the default for eligible Codex OAuth file
+	// credentials on Responses requests. See ParseCodexDeviceFingerprintMode.
 	DeviceFingerprintMode string `yaml:"device-fingerprint-mode,omitempty" json:"device-fingerprint-mode,omitempty"`
 	// WebsocketCompression controls upstream and downstream permessage-deflate; unset means enabled.
 	WebsocketCompression *bool `yaml:"websocket-compression,omitempty" json:"websocket-compression,omitempty"`

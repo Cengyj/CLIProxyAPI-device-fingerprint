@@ -174,6 +174,10 @@ type Auth struct {
 	// unversioned file snapshots.
 	fileSnapshotPath   string `json:"-"`
 	fileSnapshotDigest string `json:"-"`
+	// File provenance survives snapshot commit and cloning. The registration
+	// channel belongs to one manager and is never serialized with the credential.
+	codexFileSource bool
+	codexFileDone   chan struct{}
 }
 
 var readAuthSnapshotFileFunc = os.ReadFile
@@ -211,6 +215,7 @@ func (a *Auth) BindFileSnapshot(path string, data []byte) {
 	}
 	a.fileSnapshotPath = strings.TrimSpace(path)
 	a.fileSnapshotDigest = digest
+	a.BindCodexFileSource(path, data)
 }
 
 const invalidatedFileSnapshotDigest = "invalidated"

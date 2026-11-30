@@ -232,6 +232,7 @@ func TestCodexDeviceFingerprintAdoptRotatedPlanProvenance(t *testing.T) {
 					"access_token": "old-access", "refresh_token": "old-refresh", "expired": "2099-01-01T00:00:00Z",
 				},
 			}
+			auth.BindCodexFileSource(path, []byte(`{"type":"codex","access_token":"old-access"}`))
 			var resolver helps.CodexDeviceResolver
 			first := resolver.Resolve(cfg, auth, false, "http://localhost/responses")
 			auth.Attributes["plan_type"] = "free"

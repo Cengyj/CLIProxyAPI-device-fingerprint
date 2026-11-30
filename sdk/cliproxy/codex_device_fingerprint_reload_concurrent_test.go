@@ -3,7 +3,9 @@ package cliproxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,13 +199,18 @@ func TestCodexDeviceFingerprintInvalidConfigAndInflightSelection(t *testing.T) {
 	close(resume)
 	select {
 	case execErr := <-done:
-		if execErr != nil {
-			t.Fatal(execErr)
+		var status interface{ StatusCode() int }
+		if !errors.As(execErr, &status) || status.StatusCode() != http.StatusConflict {
+			t.Fatalf("retired selection did not produce a request conflict: %v", execErr)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("first request did not complete")
 	}
-	checkReloadWire(t, "inflight-original-selection", h.capture(), "A", "2d1c341a-5607-4894-ae5e-6cf59c2e7dde")
+	select {
+	case <-h.captures:
+		t.Fatal("retired member reached the upstream")
+	default:
+	}
 	checkReloadWire(t, "after-inflight-completion", h.run(t.Context(), reloadRequest), "B", "client-device")
 }
 

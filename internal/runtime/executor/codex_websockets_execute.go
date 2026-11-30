@@ -105,13 +105,18 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	helps.NormalizeCodexToolSchemasDoc(doc)
 	multiAgentV2Conflict := helps.HasCodexMultiAgentV2NamespaceConflictDoc(doc)
 	optimizeMultiAgentV2 := helps.OptimizeCodexMultiAgentV2RequestForAuthDoc(doc, ctx, opts.Headers, e.cfg, auth, isCompat)
-	replayScope, _, errReplay := applyCodexReasoningReplayCacheRequiredDoc(ctx, from, req, opts, doc)
+	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
+	devicePolicy, retired := e.resolveDeviceAttempt(auth, useSIWC, httpURL)
+	if retired {
+		return resp, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+	}
+	replayOwner := codexReplayOwner{policy: devicePolicy, auth: auth, route: httpURL}
+	replayScope, _, errReplay := applyCodexReasoningReplayCacheRequiredDoc(ctx, from, req, opts, doc, replayOwner)
 	if errReplay != nil {
 		return resp, errReplay
 	}
 	sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLDoc(ctx, "codex websockets executor", doc, isCompat, targetModel, baseURL)
 
-	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
 	wsURL, err := buildCodexResponsesWebsocketURL(httpURL)
 	if err != nil {
 		return resp, err
@@ -145,7 +150,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		sess = newEphemeralCodexWebsocketSession()
 	}
 
-	devicePolicy := e.deviceResolver.Resolve(e.cfg, auth, useSIWC, httpURL)
 	if errDevice := devicePolicy.ValidateInput(req.Payload); errDevice != nil {
 		return resp, errDevice
 	}
@@ -172,7 +176,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		reporter.SetUpstreamModel(upstreamModel)
 	}
 	reporter.SetTranslatedReasoningEffort(body, to.String())
-	wsHeaders = applyCodexWebsocketAttemptHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, useSIWC, devicePolicy, opts.Headers)
+	wsHeaders = applyCodexWebsocketAttemptHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, nativeRequest, useSIWC, devicePolicy, helps.CodexDeviceSessionIDs{}, opts.Headers)
 	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, body, opts.Headers)
 	applyModelHeaderOverrides(wsHeaders, upstreamModel)
 	helps.FinalizeCodexWebsocketHeaders(wsHeaders)

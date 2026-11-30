@@ -189,6 +189,12 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 		return nil, errMutation
 	}
 	defer releaseMutation()
+	// An unversioned watcher addition can arrive after a delete or disable.
+	// Keep the manager's existing registration semantics, but grant fingerprint
+	// provenance only to the file observation that still matches at publication.
+	if auth.codexFileSource && auth.HasFileSnapshot() && auth.Attributes[AttributeSourceBackend] == AuthSourceFile && !auth.FileSnapshotMatchesDisk() {
+		auth.codexFileSource = false
+	}
 	now := time.Now()
 	if auth.Generation == 0 {
 		auth.Generation = 1
@@ -260,6 +266,7 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 		}
 	}
 	auth.ClearFileSnapshot()
+	auth.publishCodexFileCredential(m.auths[auth.ID], true)
 	authClone := auth.Clone()
 	m.auths[auth.ID] = authClone
 	m.notifyAuthChangeLocked(auth.ID)
@@ -816,6 +823,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		auth.Generation = existing.Generation + 1
 	}
 	auth.ClearFileSnapshot()
+	auth.publishCodexFileCredential(existing, mode == updateModeReplace && codexFileSettingsChanged(existing, auth))
 	authClone := auth.Clone()
 	m.auths[auth.ID] = authClone
 	m.notifyAuthChangeLocked(auth.ID)
@@ -891,6 +899,7 @@ func (m *Manager) RemoveExactIf(ctx context.Context, id string, predicate func(*
 		return false
 	}
 	provider := strings.TrimSpace(existing.Provider)
+	existing.retireCodexFileCredential()
 	delete(m.auths, id)
 	m.notifyAuthChangeLocked(id)
 	if m.modelPoolOffsets != nil {
@@ -1064,6 +1073,7 @@ func (m *Manager) Load(ctx context.Context) error {
 		if auth.CredentialVersion == 0 {
 			auth.CredentialVersion = 1
 		}
+		auth.publishCodexFileCredential(m.auths[auth.ID], true)
 		m.auths[auth.ID] = auth.Clone()
 	}
 
@@ -1072,7 +1082,8 @@ func (m *Manager) Load(ctx context.Context) error {
 		epoch uint64
 	}
 	var removedTombstones []removalTombstone
-	for prevID := range previousAuths {
+	for prevID, previous := range previousAuths {
+		previous.retireCodexFileCredential()
 		if _, exists := m.auths[prevID]; !exists {
 			m.authEpochs[prevID]++
 			removedTombstones = append(removedTombstones, removalTombstone{

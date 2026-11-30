@@ -23,6 +23,10 @@ func BenchmarkCodexDeviceFingerprintWebsocketReuse(b *testing.B) {
 		b.Run(mode, func(b *testing.B) {
 			var handshakes, frames atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				installation := r.Header.Get("X-Codex-Installation-Id")
+				if (mode == "device") != (installation != "") {
+					b.Errorf("%s handshake has installation %q", mode, installation)
+				}
 				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 				if err != nil {
 					b.Error(err)
@@ -47,6 +51,7 @@ func BenchmarkCodexDeviceFingerprintWebsocketReuse(b *testing.B) {
 			defer exec.CloseExecutionSession(b.Name())
 			auth := codexOAuthTestAuth(server.URL)
 			auth.ID = "bench.json"
+			auth.BindFileSnapshot(auth.ID, []byte(`{"type":"codex","access_token":"oauth-token"}`))
 			opts := core.Options{
 				SourceFormat: sdktranslator.FormatOpenAIResponse,
 				Metadata:     map[string]any{core.ExecutionSessionMetadataKey: b.Name()},

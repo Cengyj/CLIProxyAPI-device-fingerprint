@@ -24,7 +24,9 @@ func codexDeviceTestConfig() *config.Config {
 }
 
 func codexDeviceTestAuth(id, account string) *cliproxyauth.Auth {
-	return &cliproxyauth.Auth{ID: id, Provider: "codex", Attributes: map[string]string{cliproxyauth.AttributeAuthKind: cliproxyauth.AuthKindOAuth}, Metadata: map[string]any{"account_id": account}}
+	auth := &cliproxyauth.Auth{ID: id, Provider: "codex", Attributes: map[string]string{cliproxyauth.AttributeAuthKind: cliproxyauth.AuthKindOAuth}, Metadata: map[string]any{"account_id": account, "access_token": "synthetic"}}
+	auth.BindFileSnapshot("test-auth.json", []byte(`{"type":"codex","access_token":"synthetic"}`))
+	return auth
 }
 
 func codexDeviceTestToken(t *testing.T, account, user, plan string) string {
@@ -142,6 +144,83 @@ func TestCodexDeviceFingerprintModeAndIDPrecedence(t *testing.T) {
 	p.ApplyHeaders(header)
 	if doc.Get("client_metadata."+codexDeviceInstallation).String() != codexDeviceTestID || header.Get("X-Codex-Installation-Id") != codexDeviceTestID {
 		t.Fatal("credential-enabled device did not fill missing body and header installation IDs")
+	}
+}
+
+func TestCodexFingerprintCredentialScope(t *testing.T) {
+	for _, mode := range []string{"off", "device", "session", "full"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := codexDeviceTestConfig()
+			cfg.Codex.DeviceFingerprintMode = mode
+			file := codexDeviceTestAuth("user.json", "workspace")
+			var resolver CodexDeviceResolver
+			policy := resolver.Resolve(cfg, file.Clone(), false, codexDeviceTestURL)
+			if policy.Enabled != (mode != "off") {
+				t.Fatal("unexpected policy for a cloned file credential")
+			}
+			runtimeAuth := &cliproxyauth.Auth{
+				ID: file.ID, Provider: file.Provider, FileName: file.ID,
+				Attributes: map[string]string{
+					cliproxyauth.AttributeSourceBackend: "file", cliproxyauth.AttributePath: "/synthetic/user.json",
+					cliproxyauth.AttributeAuthKind: "oauth", "codex_device_fingerprint": mode,
+				},
+				Metadata: file.Clone().Metadata,
+			}
+			for _, provider := range []string{"codex", "", "unknown", "claude", "gemini-cli", "antigravity", "kimi", "openai-compatible"} {
+				t.Run("runtime-"+provider, func(t *testing.T) {
+					runtimeAuth.Provider = provider
+					if resolver.Resolve(cfg, runtimeAuth, false, codexDeviceTestURL).Enabled {
+						t.Fatal("runtime record inherited file eligibility")
+					}
+					if policy.Enabled && resolver.CompatibleFrozenAuth(policy, runtimeAuth, false, codexDeviceTestURL) {
+						t.Fatal("runtime record accepted a file credential's socket")
+					}
+					if provider != "codex" {
+						other := file.Clone()
+						other.Provider = provider
+						if resolver.Resolve(cfg, other, false, codexDeviceTestURL).Enabled {
+							t.Fatal("different provider inherited Codex file policy")
+						}
+					}
+				})
+			}
+			for _, key := range []string{"api-key", "api_key", cliproxyauth.AttributeAuthKind} {
+				apiKey := file.Clone()
+				apiKey.Metadata["use_siwc"] = true
+				apiKey.Metadata[key] = "apikey"
+				if resolver.Resolve(cfg, apiKey, true, codexDeviceTestURL).Enabled {
+					t.Errorf("file with %s selected a fingerprint policy", key)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexFingerprintMalformedCredentialMode(t *testing.T) {
+	var resolver CodexDeviceResolver
+	auth := codexDeviceTestAuth("user.json", "workspace")
+	for _, value := range []any{false, 1, []any{"device"}, map[string]any{"mode": "device"}} {
+		auth.Metadata["codex_device_fingerprint"] = value
+		if resolver.Resolve(codexDeviceTestConfig(), auth, false, codexDeviceTestURL).Enabled {
+			t.Errorf("invalid %T file setting fell through to the global default", value)
+		}
+	}
+}
+
+func TestCodexFingerprintSourceIDBoundaries(t *testing.T) {
+	subject := [32]byte{7}
+	if got := codexDeviceStableSessionUUID(codexDeviceSourceDigest(subject, " short ")); got != "dc30ed86-6743-4ff5-ab11-3dcc052b3a73" {
+		t.Fatalf("short session changed: %s", got)
+	}
+	if got := codexDeviceStableThreadUUID(subject, "short", "thread"); got != "47205eaf-4443-412e-b43e-e270ba0b182a" {
+		t.Fatalf("short thread changed: %s", got)
+	}
+	common := strings.Repeat("s", 256)
+	if codexDeviceSourceDigest(subject, common+"1") == codexDeviceSourceDigest(subject, common+"2") {
+		t.Fatal("distinct long sessions shared a key")
+	}
+	if codexDeviceStableThreadUUID(subject, "short", common+"1") == codexDeviceStableThreadUUID(subject, "short", common+"2") {
+		t.Fatal("distinct long thread IDs shared a key")
 	}
 }
 

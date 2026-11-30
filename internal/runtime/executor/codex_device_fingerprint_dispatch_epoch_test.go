@@ -79,7 +79,9 @@ func TestCodexDeviceFingerprintStaleManagerWebsocketDispatch(t *testing.T) {
 								t.Fatal("unexpected selected registration")
 							}
 							manager.Remove(ctx, record.ID)
-							next := record.Clone()
+							next := codexDeviceWSAuth(peer.URL)
+							next.ID = record.ID
+							next.Attributes["websockets"] = record.Attributes["websockets"]
 							next.Metadata["access_token"] = "new-synthetic"
 							added, err := manager.Register(ctx, next)
 							if err != nil {

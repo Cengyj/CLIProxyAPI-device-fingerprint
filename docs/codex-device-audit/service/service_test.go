@@ -39,6 +39,7 @@ type audit struct {
 	client       *http.Client
 	proc         *exec.Cmd
 	mode         string
+	extraConfig  string
 	rules        bool
 	panel        bool
 	clientEvents []json.RawMessage
@@ -77,7 +78,7 @@ observability: {pprof: {enable: true, addr: '127.0.0.1:8316'}}
 `
 	}
 	tmp := filepath.Join(a.dir, "next.yaml")
-	check(a.t, os.WriteFile(tmp, []byte(cfg), 0600))
+	check(a.t, os.WriteFile(tmp, []byte(cfg+a.extraConfig), 0600))
 	check(a.t, os.Rename(tmp, filepath.Join(a.dir, "config.yaml")))
 }
 func (a *audit) start() {

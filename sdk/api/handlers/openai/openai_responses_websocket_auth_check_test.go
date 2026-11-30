@@ -147,6 +147,7 @@ func TestCodexDeviceFingerprintWebsocketContinuationKeepsRegisteredMember(t *tes
 			Attributes: map[string]string{"websockets": "true", "priority": fmt.Sprint(2 - i), "base_url": upstream.URL},
 			Metadata:   map[string]any{"account_id": "acc-team-1", "plan_type": "team", "chatgpt_user_id": record.member, "access_token": "token-" + record.member},
 		}
+		auth.BindCodexFileSource(record.id, []byte(fmt.Sprintf(`{"type":"codex","access_token":%q}`, auth.Metadata["access_token"])))
 		models.RegisterClient(record.id, auth.Provider, []*registry.ModelInfo{{ID: model}})
 		t.Cleanup(func() { models.UnregisterClient(record.id) })
 		if _, err := manager.Register(context.Background(), auth); err != nil {

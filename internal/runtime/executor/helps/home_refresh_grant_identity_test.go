@@ -32,6 +32,10 @@ func homeGrantFixture(t *testing.T, file bool, nestedExpiry string, useSIWC bool
 		"siwc": map[string]any{"access_token": "nested", "refresh_token": "grant-old-" + t.Name(), "client_id": "oaiapp_test", "device_id": homeExplicit, "expired": nestedExpiry, "expires_at": nestedExpiry},
 	}}
 	manager := auth.NewManager(nil, nil, nil)
+	if file {
+		cfg.AuthDir = t.TempDir()
+		bindHomeFileFixture(t, cfg.AuthDir, initial)
+	}
 	base, err := manager.Register(t.Context(), initial)
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +43,6 @@ func homeGrantFixture(t *testing.T, file bool, nestedExpiry string, useSIWC bool
 	store := fileauth.NewFileTokenStore()
 	path := ""
 	if file {
-		cfg.AuthDir = t.TempDir()
 		store.SetBaseDir(cfg.AuthDir)
 		path, err = store.Save(t.Context(), base)
 		if err != nil {
@@ -325,7 +328,7 @@ func TestCodexHomeSparsePlanOnly(t *testing.T) {
 					warm, _ := manager.GetByID(base.ID)
 					warm.Attributes["base_url"] = server.URL
 					wantDevice := tc.device
-					if mode == "off" {
+					if mode == "off" || !file {
 						wantDevice = "client"
 					}
 					if _, errExecute := exec.Execute(t.Context(), warm, request, options); errExecute != nil {
@@ -574,7 +577,7 @@ func TestCodexLocalSIWCIdentityLifecycle(t *testing.T) {
 						t.Fatal(errSet)
 					}
 					errContinue := execute(cold, continuation.Bytes())
-					if tc.member != "member-a" {
+					if file && tc.member != "member-a" {
 						if !core.IsUpstreamWebsocketReplayRequired(errContinue) {
 							t.Fatalf("changed subject continuation: %v", errContinue)
 						}

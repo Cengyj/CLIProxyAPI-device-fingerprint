@@ -58,7 +58,7 @@ func matrixServer(t *testing.T) (*httptest.Server, func() matrixCapture) {
 
 // matrixAuth builds a synthetic workspace OAuth credential.
 func matrixAuth(baseURL string) *cliproxyauth.Auth {
-	return &cliproxyauth.Auth{
+	auth := &cliproxyauth.Auth{
 		ID:       "offdev-matrix.json",
 		Provider: "codex",
 		Attributes: map[string]string{
@@ -74,6 +74,8 @@ func matrixAuth(baseURL string) *cliproxyauth.Auth {
 			"expired":             "2099-01-01T00:00:00Z",
 		},
 	}
+	auth.BindCodexFileSource(auth.ID, []byte(`{"type":"codex","access_token":"synth-token-m1"}`))
+	return auth
 }
 
 // inputType describes the shape of a chat session's input.

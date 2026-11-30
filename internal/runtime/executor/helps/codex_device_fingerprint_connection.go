@@ -12,6 +12,10 @@ import (
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
+// CredentialSubject identifies the selected grant for internal state ownership.
+// It remains stable through proven same-subject renewal, including a sparse refresh.
+func (p CodexDevicePolicy) CredentialSubject() [sha256.Size]byte { return p.credentialSubject }
+
 // IdentityForHandshake binds final authentication headers after administrator
 // overrides. Controls have no handshake and continue to use Identity. Only
 // digests are retained; normal selected-token renewal uses the subject guard,
@@ -170,7 +174,7 @@ func (r *CodexDeviceResolver) CompatibleFrozenAuth(policy CodexDevicePolicy, aut
 	if !policy.Enabled {
 		return true
 	}
-	if !codexDeviceOAuth(auth) || useSIWC != policy.SIWC {
+	if !auth.IsActiveCodexFileCredential() || useSIWC != policy.SIWC {
 		return false
 	}
 	current := r.resolveEnabled(auth, useSIWC, targetURL, policy.Mode)
