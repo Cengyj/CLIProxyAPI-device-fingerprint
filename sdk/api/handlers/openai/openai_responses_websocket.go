@@ -385,16 +385,24 @@ func truncateWebsocketCloseReason(reason string, maxBytes int) string {
 	return truncated.String()
 }
 
-func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Context, baseReq *http.Request, payload []byte, requestModelName string, updateRequestContext bool) (string, *interfaces.ErrorMessage) {
+// The authenticated owner is captured before execution. The Home dispatcher
+// may subsequently update Gin usage metadata without changing the socket owner.
+type responsesWebsocketCaller struct {
+	bound     bool
+	provider  string
+	principal string
+}
+
+func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Context, baseReq *http.Request, payload []byte, requestModelName string, owner responsesWebsocketCaller, updateRequestContext bool) (responsesWebsocketCaller, *interfaces.ErrorMessage) {
 	if h == nil || h.AccessManager == nil {
-		return "", nil
+		return owner, nil
 	}
 	sourceReq := baseReq
 	if sourceReq == nil && c != nil {
 		sourceReq = c.Request
 	}
 	if sourceReq == nil {
-		return "", nil
+		return owner, nil
 	}
 	authBody := payload
 	if requestModelName != "" && json.Valid(payload) && strings.TrimSpace(ojson.GetBytesNoCopy(payload, "model").String()) == "" {
@@ -423,13 +431,23 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 		if msg == "" {
 			msg = authErr.Error()
 		}
-		return "", &interfaces.ErrorMessage{
+		return owner, &interfaces.ErrorMessage{
 			StatusCode: authErr.HTTPStatusCode(),
 			Error:      errors.New(msg),
 		}
 	}
+	current := responsesWebsocketCaller{bound: true}
+	if result != nil {
+		current.provider, current.principal = result.Provider, result.Principal
+	}
+	if owner.bound && current != owner {
+		return owner, &interfaces.ErrorMessage{
+			StatusCode: http.StatusUnauthorized,
+			Error:      errors.New("client credential changed during the websocket stream; reconnect"),
+		}
+	}
 	if result == nil {
-		return "", nil
+		return current, nil
 	}
 	if c != nil && updateRequestContext {
 		c.Set("userApiKey", result.Principal)
@@ -446,7 +464,7 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 			c.Request = c.Request.WithContext(reqCtx)
 		}
 	}
-	return result.Principal, nil
+	return current, nil
 }
 
 // ResponsesWebsocket handles websocket requests for /v1/responses.
@@ -468,6 +486,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	defer cancelSocket(nil)
 	c.Request = c.Request.WithContext(socketCtx)
 	upgradeRequest := c.Request.Clone(socketCtx)
+	principal, hadUpgradeAuth := c.Get("userApiKey")
+	upgradePrincipal, _ := principal.(string)
+	socketCaller := responsesWebsocketCaller{bound: hadUpgradeAuth, provider: c.GetString("accessProvider"), principal: upgradePrincipal}
 	// Start Ping at upgrade, before opening an upstream stream can block.
 	var keepAliveMu sync.Mutex
 	var keepAliveIntervals chan time.Duration
@@ -535,7 +556,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	if codexResponseSteering {
 		duplexInput = input
 	}
-	downstreamSessionKey := websocketDownstreamSessionKey(c.Request)
+	downstreamSessionKey := websocketToolCacheSession(upgradeRequest, passthroughSessionID)
 	retainResponsesWebsocketToolCaches(downstreamSessionKey)
 	clientIP := websocketClientAddress(c)
 	log.Infof("responses websocket: client connected id=%s remote=%s", passthroughSessionID, clientIP)
@@ -727,7 +748,8 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		if requestModelName == "" {
 			requestModelName = strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(lastRequest, "model").String()))
 		}
-		if _, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, payload, requestModelName, true); errAuth != nil {
+		caller, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, payload, requestModelName, socketCaller, true)
+		if errAuth != nil {
 			h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errAuth)
 			markAPIResponseTimestamp(c)
 			errorPayload, errWrite := writeResponsesWebsocketError(writer, wsTimelineLog, errAuth)
@@ -749,6 +771,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			continue
 		}
+		socketCaller = caller
 		if msgEpoch < inputEpoch.Load() {
 			if errWrite := writeResponsesWebsocketPreviousResponseNotFound(writer, wsTimelineLog, payload); errWrite != nil {
 				wsTerminateErr = errWrite
@@ -1040,15 +1063,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				cliCtx = cliproxyexecutor.WithWebsocketAuthCheck(cliCtx, func(authID string) bool {
 					return h.AuthManager.WebsocketAuthEnabled(passthroughSessionID, authID)
 				})
-				boundPrincipal := usage.APIKeyFromContext(cliCtx)
+				turnOwner := socketCaller
 				cliCtx = cliproxyexecutor.WithWebsocketTurnAuthorizer(cliCtx, func(turnPayload []byte) ([]byte, error) {
-					principal, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, turnPayload, modelName, false)
-					if errAuth == nil && principal != "" && principal != boundPrincipal {
-						errAuth = &interfaces.ErrorMessage{
-							StatusCode: http.StatusUnauthorized,
-							Error:      errors.New("client credential changed during the websocket stream; reconnect"),
-						}
-					}
+					_, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, turnPayload, modelName, turnOwner, false)
 					if errAuth == nil {
 						return nil, nil
 					}
@@ -1171,6 +1188,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 					duplexStream: func() bool {
 						return codexDuplexStream.Load() && !cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
 					},
+					toolCacheSession:   downstreamSessionKey,
 					toolCacheTurn:      toolCacheTurn,
 					suppressError:      replayPinnedAuthFailure,
 					onDownstreamCommit: func() { downstreamCommitted.Store(true) },

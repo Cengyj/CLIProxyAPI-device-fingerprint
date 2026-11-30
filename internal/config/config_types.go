@@ -379,6 +379,23 @@ type CodexConfig struct {
 	SignInWithChatGPTIdentifier string `yaml:"signin-with-chatgpt-identifier,omitempty" json:"signin-with-chatgpt-identifier,omitempty"`
 }
 
+// ParseCodexDeviceFingerprintMode resolves the supported modes without changing the
+// persisted value. An empty provider setting uses off. Unknown values are inactive.
+func ParseCodexDeviceFingerprintMode(raw string) (mode string, valid bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "off":
+		return "off", true
+	case "device":
+		return "device", true
+	case "session":
+		return "session", true
+	case "full":
+		return "full", true
+	default:
+		return "off", false
+	}
+}
+
 // WebsocketCompressionEnabled reports whether WebSocket compression is enabled.
 func (c *CodexConfig) WebsocketCompressionEnabled() bool {
 	return c == nil || c.WebsocketCompression == nil || *c.WebsocketCompression

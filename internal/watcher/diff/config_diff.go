@@ -698,14 +698,10 @@ func appendOptionalIntChange(changes []string, field string, oldVal, newVal *int
 
 // displayCodexDeviceFingerprintMode never logs an unknown value supplied in configuration.
 func displayCodexDeviceFingerprintMode(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "device":
-		return "device"
-	case "", "off":
-		return "off"
-	default:
-		return "off (invalid)"
+	if mode, valid := config.ParseCodexDeviceFingerprintMode(value); valid {
+		return mode
 	}
+	return "off (invalid)"
 }
 
 func appendOptionalBoolChange(changes []string, field string, oldVal, newVal *bool) []string {

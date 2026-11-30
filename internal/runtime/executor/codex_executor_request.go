@@ -215,6 +215,13 @@ func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.F
 	if errDevice := devicePolicy.ApplyDoc(doc, false, sourceBody); errDevice != nil {
 		return nil, nil, errDevice
 	}
+	// session and full modes: stable session/thread/window IDs derived from credential subject.
+	if devicePolicy.SessionMode() {
+		sessionIDs := devicePolicy.ResolveSessionIDs(sourceBody, headers)
+		if errSession := devicePolicy.ApplySessionDoc(doc, sessionIDs, sourceBody); errSession != nil {
+			return nil, nil, errSession
+		}
+	}
 	helps.FinalizePayloadDoc(ctx, doc)
 	var rawJSON []byte
 	if doc != nil {
@@ -570,6 +577,9 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 		}
 		if devicePolicy, ok := helps.CodexDevicePolicyFromContext(r.Context()); ok {
 			devicePolicy.ApplyHeadersFromSource(r.Header, ginHeaders)
+			if devicePolicy.SessionMode() {
+				devicePolicy.ApplySessionHeaders(r.Header, devicePolicy.ResolveSessionIDs(nil, ginHeaders))
+			}
 		}
 		util.ApplyCustomHeadersFromAttrs(r, attrs, ginHeaders)
 		return
@@ -616,6 +626,9 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 	}
 	if devicePolicy, ok := helps.CodexDevicePolicyFromContext(r.Context()); ok {
 		devicePolicy.ApplyHeadersFromSource(r.Header, ginHeaders)
+		if devicePolicy.SessionMode() {
+			devicePolicy.ApplySessionHeaders(r.Header, devicePolicy.ResolveSessionIDs(nil, ginHeaders))
+		}
 	}
 	util.ApplyCustomHeadersFromAttrs(r, attrs, ginHeaders)
 	applyCodexCloakingHeaders(r.Header, cfg, auth)

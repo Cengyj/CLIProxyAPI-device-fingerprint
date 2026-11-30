@@ -149,23 +149,23 @@ func (c *websocketToolOutputCache) deleteSession(sessionKey string) {
 	delete(c.sessions, sessionKey)
 }
 
-func websocketDownstreamSessionKey(req *http.Request) string {
+// Explicit client hints enable the existing tool repair behavior. Cache entries
+// belong to the execution session allocated at upgrade, just like interrupts
+// and the retained transcript.
+func websocketToolCacheSession(req *http.Request, executionSessionID string) string {
 	if req == nil {
 		return ""
 	}
-	if requestID := strings.TrimSpace(req.Header.Get("X-Client-Request-Id")); requestID != "" {
-		return requestID
+	if strings.TrimSpace(req.Header.Get("X-Client-Request-Id")) != "" {
+		return executionSessionID
 	}
 	if raw := strings.TrimSpace(req.Header.Get("X-Codex-Turn-Metadata")); raw != "" {
-		if sessionID := strings.TrimSpace(ojson.Get(raw, "session_id").String()); sessionID != "" {
-			return sessionID
+		if strings.TrimSpace(ojson.Get(raw, "session_id").String()) != "" {
+			return executionSessionID
 		}
 	}
-	if sessionID := strings.TrimSpace(req.Header.Get("Session-Id")); sessionID != "" {
-		return sessionID
-	}
-	if sessionID := strings.TrimSpace(req.Header.Get("Session_id")); sessionID != "" {
-		return sessionID
+	if strings.TrimSpace(req.Header.Get("Session-Id")) != "" || strings.TrimSpace(req.Header.Get("Session_id")) != "" {
+		return executionSessionID
 	}
 	return ""
 }

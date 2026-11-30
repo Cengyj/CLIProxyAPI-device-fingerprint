@@ -30,16 +30,61 @@ const (
 	codexDeviceCacheLimit   = 512
 	codexDeviceInstallation = "x-codex-installation-id"
 	codexDeviceTurnMetadata = "x-codex-turn-metadata"
+	codexDeviceSessionKey   = "session_id"
+	codexDeviceThreadKey    = "thread_id"
+	codexDeviceWindowKey    = "x-codex-window-id"
+	// Turn metadata inner keys.
+	codexTurnInstallation = "installation_id"
+	codexTurnSession      = "session_id"
+	codexTurnThread       = "thread_id"
+	codexTurnID           = "turn_id"
+	codexTurnWindow       = "window_id"
+	codexTurnStartedMS    = "turn_started_at_unix_ms"
 )
+
+// CodexDeviceMode is the parsed fingerprint convergence mode for a policy.
+// off is the zero value. device, session, and full are the active modes.
+type CodexDeviceMode uint8
+
+const (
+	CodexDeviceModeOff     CodexDeviceMode = 0
+	CodexDeviceModeDevice  CodexDeviceMode = 1
+	CodexDeviceModeSession CodexDeviceMode = 2
+	CodexDeviceModeFull    CodexDeviceMode = 3
+)
+
+func codexDeviceModeFromString(s string) CodexDeviceMode {
+	switch s {
+	case "device":
+		return CodexDeviceModeDevice
+	case "session":
+		return CodexDeviceModeSession
+	case "full":
+		return CodexDeviceModeFull
+	default:
+		return CodexDeviceModeOff
+	}
+}
 
 // CodexDevicePolicy is an immutable snapshot for one attempt or physical socket.
 // Its zero value disables all device processing, including parsing and logging.
 type CodexDevicePolicy struct {
 	Enabled bool
+	Mode    CodexDeviceMode
 	ID      string
 	SIWC    bool
 	// credentialSubject binds active sockets independently of administrator-chosen IDs.
 	credentialSubject [32]byte
+}
+
+// SessionMode reports whether this policy operates at session scope or above.
+func (p CodexDevicePolicy) SessionMode() bool {
+	return p.Enabled && (p.Mode == CodexDeviceModeSession || p.Mode == CodexDeviceModeFull)
+}
+
+// FullMode reports whether this policy operates at full scope (unified external thread).
+func (p CodexDevicePolicy) FullMode() bool {
+	return p.Enabled && p.Mode == CodexDeviceModeFull
 }
 
 type codexDeviceAccount struct {
@@ -117,24 +162,22 @@ func (r *CodexDeviceResolver) Resolve(cfg *config.Config, auth *cliproxyauth.Aut
 	if mode == "" && cfg != nil {
 		mode = cfg.Codex.DeviceFingerprintMode
 	}
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "device":
-	case "", "off":
-		return CodexDevicePolicy{}
-	default:
+	mode, valid := config.ParseCodexDeviceFingerprintMode(mode)
+	if !valid {
 		r.warn(codexDeviceWarnMode, "unknown-mode")
+	}
+	if mode == "off" {
 		return CodexDevicePolicy{}
 	}
-	return r.resolveEnabled(auth, useSIWC, targetURL)
+	return r.resolveEnabled(auth, useSIWC, targetURL, codexDeviceModeFromString(mode))
 }
 
 // A live duplex keeps its handshake policy, but must still resolve the current
 // credential's identity and check its route before sending on that connection.
-func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bool, targetURL string) CodexDevicePolicy {
+func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bool, targetURL string, mode CodexDeviceMode) CodexDevicePolicy {
 	if !codexDeviceResponsesURL(targetURL) {
 		return CodexDevicePolicy{}
 	}
-	_, accountPresent := auth.Metadata["account_id"]
 	_, tokenPresent := auth.Metadata["id_token"]
 	idToken := codexDeviceMetadataString(auth, "id_token")
 	if !tokenPresent {
@@ -158,13 +201,13 @@ func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bo
 	// Registration and version tracking use the exact record ID. Trimming here
 	// would let distinct records borrow each other's cached member hints.
 	key := codexDeviceCacheKey{id: auth.ID, registrationEpoch: auth.RegistrationEpoch}
-	identity = r.remember(key, auth.CredentialVersion, auth.Generation, identity, subjects[0], accountPresent && tokenPresent && identity.account == "", memberCleared)
-	policy := CodexDevicePolicy{Enabled: true, SIWC: useSIWC}
+	identity = r.remember(key, auth.CredentialVersion, auth.Generation, identity, subjects[0], tokenPresent && identity.account == "", memberCleared)
+	policy := CodexDevicePolicy{Enabled: true, Mode: mode, SIWC: useSIWC}
 	if siwcBearer != "" {
 		siwcIDToken, _ := siwc["id_token"].(string)
 		policy.credentialSubject = codexSIWCSocketSubject(siwcBearer, siwcIDToken)
 	} else {
-		policy.credentialSubject = identity.subject(bearer, subjects, hasSubject)
+		policy.credentialSubject = identity.subject(bearer, subjects, hasSubject, memberCleared)
 	}
 	if raw, _ := siwc["device_id"].(string); strings.TrimSpace(raw) != "" {
 		if id, valid := codexDeviceValidUUID(raw); valid {
@@ -184,11 +227,7 @@ func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bo
 		r.warn(codexDeviceWarnOverride, "invalid-explicit-device")
 	}
 	if identity.account != "" {
-		switch strings.ToLower(strings.TrimSpace(identity.plan)) {
-		case "team", "business", "enterprise", "edu",
-			"self_serve_business_prolite", "self_serve_business_usage_based",
-			"free_workspace", "enterprise_cbp_usage_based", "enterprise_cbp_automation",
-			"education":
+		if identity.workspacePlan() {
 			// Multi-seat workspace plans use account+member so each member gets its own
 			// stable installation ID across records with the same complete identity.
 			if identity.user != "" {
@@ -196,7 +235,7 @@ func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bo
 				return policy
 			}
 			r.warn(codexDeviceWarnTeamUser, "team-member-missing")
-		default:
+		} else {
 			policy.ID = codexDeviceUUID("account\x00" + identity.account)
 			return policy
 		}
@@ -207,6 +246,18 @@ func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bo
 		return policy
 	}
 	return CodexDevicePolicy{}
+}
+
+func (i codexDeviceAccount) workspacePlan() bool {
+	switch strings.ToLower(strings.TrimSpace(i.plan)) {
+	case "team", "business", "enterprise", "edu",
+		"self_serve_business_prolite", "self_serve_business_usage_based",
+		"free_workspace", "enterprise_cbp_usage_based", "enterprise_cbp_automation",
+		"education":
+		return true
+	default:
+		return false
+	}
 }
 
 // Bind only the selected SIWC credentials. A bearer that names its issuer,
@@ -286,16 +337,28 @@ func (r *CodexDeviceResolver) accountIdentity(auth *cliproxyauth.Auth, idToken s
 
 // subject deliberately excludes the public installation ID: two administrators
 // may choose one UUID, but a physical authenticated socket still has one subject.
-func (i codexDeviceAccount) subject(bearer string, tokens [2]codexauth.JWTSubject, hasSubject bool) [32]byte {
+func (i codexDeviceAccount) subject(bearer string, tokens [2]codexauth.JWTSubject, hasSubject, memberCleared bool) [32]byte {
 	member := i.user
 	if member == "" {
-		for _, token := range tokens {
+		for index, token := range tokens {
+			if index == 1 && memberCleared {
+				break
+			}
 			if token.User != "" && (token.Account == "" || token.Account == i.account) {
 				member = token.User
 				break
 			}
 		}
 	}
+	// An explicitly cleared member can leave a repeated ID token on disk.
+	// It still contributes conflict evidence, but cannot assert continuity of
+	// an opaque bearer after the canonical member was revoked.
+	if memberCleared {
+		hasSubject = tokens[0].Subject != "" || tokens[0].User != ""
+	}
+	// An account alone identifies a supported personal grant. On a multi-seat
+	// workspace, require the same bearer if the selected member is unknown.
+	bindBearer := i.user == "" && !hasSubject && (i.account == "" || i.workspacePlan())
 	// Resolved account/member metadata and matching claims describe the same
 	// dimensions. Canonicalize duplicates so sparse metadata recovery does not
 	// depend on which token originally supplied them.
@@ -307,10 +370,7 @@ func (i codexDeviceAccount) subject(bearer string, tokens [2]codexauth.JWTSubjec
 			tokens[index].User = ""
 		}
 	}
-	// Legacy OAuth metadata can identify an account without parseable tokens.
-	// Keep its renewal contract, but an entirely unknown subject cannot borrow
-	// the record ID to keep a different bearer on an authenticated socket.
-	return codexSocketSubjectDigest(tokens, bearer, i.account == "" && i.user == "" && !hasSubject, i.account, member)
+	return codexSocketSubjectDigest(tokens, bearer, bindBearer, i.account, member)
 }
 
 // This private socket digest is never persisted. The field count separates
@@ -1008,4 +1068,288 @@ func (i CodexDeviceIdentity) Merge(other CodexDeviceIdentity) CodexDeviceIdentit
 	}
 	i.conflicting = i.conflicting || other.conflicting
 	return i
+}
+
+// ── session / full mode: stable session, thread and window ID derivation ─────
+
+// codexDeviceSessionSeed derives a stable session-scoped installation namespace
+// from a credential subject and an inbound logical session identifier.
+// The result is deterministic across restarts and instances for the same subject+session.
+func codexDeviceSessionSeed(credentialSubject [32]byte, sessionSource string) [32]byte {
+	sessionSource = strings.TrimSpace(sessionSource)
+	var buf [sha256.Size + 1 + 256]byte
+	n := copy(buf[:], credentialSubject[:])
+	buf[n] = 0
+	n++
+	n += copy(buf[n:], sessionSource)
+	return sha256.Sum256(buf[:n])
+}
+
+// codexDeviceStableSessionUUID maps a credential subject + logical session to a
+// deterministic UUID (v4-shaped, RFC 4122). Same inputs always produce the same UUID.
+func codexDeviceStableSessionUUID(seed [32]byte) string {
+	id := uuid.UUID([16]byte(seed[:16]))
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return id.String()
+}
+
+// codexDeviceStableThreadUUID maps a credential subject + logical session + logical
+// thread to a deterministic UUID. It is stable across retries within one conversation.
+func codexDeviceStableThreadUUID(credentialSubject [32]byte, sessionSource, threadSource string) string {
+	threadSource = strings.TrimSpace(threadSource)
+	sessionSeed := codexDeviceSessionSeed(credentialSubject, sessionSource)
+	var buf [sha256.Size + 1 + 256]byte
+	n := copy(buf[:], sessionSeed[:])
+	buf[n] = 0
+	n++
+	n += copy(buf[n:], threadSource)
+	sum := sha256.Sum256(buf[:n])
+	id := uuid.UUID([16]byte(sum[:16]))
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return id.String()
+}
+
+// CodexDeviceSessionIDs holds stable per-attempt session/thread/window IDs for
+// session and full modes. Zero value means mode is device or off.
+type CodexDeviceSessionIDs struct {
+	// SessionID is the stable installation-scoped session UUID (session+full).
+	SessionID string
+	// ThreadID is the stable conversation thread UUID (full: unified per identity;
+	// session: same as SessionID unless a distinct thread source is present).
+	ThreadID string
+	// WindowID is the logical window within a thread (default: ThreadID + ":0").
+	WindowID string
+}
+
+// IsZero reports whether no IDs are set.
+func (s CodexDeviceSessionIDs) IsZero() bool {
+	return s.SessionID == "" && s.ThreadID == "" && s.WindowID == ""
+}
+
+// codexDeviceExtractSourceIDs reads session/thread/window IDs from body client_metadata
+// and request headers, returning them as raw strings without normalisation.
+func codexDeviceExtractSourceIDs(body []byte, headers http.Header) (session, thread, window string) {
+	// Body: client_metadata fields take priority (they are downstream caller-provided).
+	if len(body) > 0 {
+		meta := ojson.GetBytesNoCopy(body, "client_metadata")
+		if meta.IsObject() {
+			meta.ForEach(func(key, value ojson.Result) bool {
+				switch key.String() {
+				case codexDeviceSessionKey:
+					if session == "" {
+						session = strings.TrimSpace(value.String())
+					}
+				case codexDeviceThreadKey:
+					if thread == "" {
+						thread = strings.TrimSpace(value.String())
+					}
+				case codexDeviceWindowKey:
+					if window == "" {
+						window = strings.TrimSpace(value.String())
+					}
+				}
+				return true
+			})
+		}
+		// Also read the turn metadata JSON string for session/thread/window.
+		if turn := ojson.GetBytesNoCopy(body, "client_metadata."+codexDeviceTurnMetadata); turn.Type == ojson.String {
+			turnObj := ojson.Parse(turn.Str)
+			if turnObj.IsObject() {
+				turnObj.ForEach(func(key, value ojson.Result) bool {
+					switch key.String() {
+					case codexTurnSession:
+						if session == "" {
+							session = strings.TrimSpace(value.String())
+						}
+					case codexTurnThread:
+						if thread == "" {
+							thread = strings.TrimSpace(value.String())
+						}
+					case codexTurnWindow:
+						if window == "" {
+							window = strings.TrimSpace(value.String())
+						}
+					}
+					return true
+				})
+			}
+		}
+	}
+	// Headers: fall back to canonical header names.
+	if session == "" {
+		for key, values := range headers {
+			if strings.EqualFold(key, "Session-Id") && len(values) > 0 {
+				session = strings.TrimSpace(values[0])
+				break
+			}
+		}
+	}
+	if thread == "" {
+		for key, values := range headers {
+			if strings.EqualFold(key, "Thread-Id") && len(values) > 0 {
+				thread = strings.TrimSpace(values[0])
+				break
+			}
+		}
+	}
+	if window == "" {
+		for key, values := range headers {
+			if strings.EqualFold(key, "X-Codex-Window-Id") && len(values) > 0 {
+				window = strings.TrimSpace(values[0])
+				break
+			}
+		}
+	}
+	return session, thread, window
+}
+
+// ResolveSessionIDs derives stable session/thread/window IDs for session and full modes.
+// For device mode it returns a zero CodexDeviceSessionIDs (no session-layer convergence).
+// body is the original request payload; headers are the client's incoming headers.
+func (p CodexDevicePolicy) ResolveSessionIDs(body []byte, headers http.Header) CodexDeviceSessionIDs {
+	if !p.SessionMode() || p.credentialSubject == ([32]byte{}) {
+		return CodexDeviceSessionIDs{}
+	}
+	sessionSrc, threadSrc, windowSrc := codexDeviceExtractSourceIDs(body, headers)
+	// Stable session UUID: credential subject + caller session source.
+	sessionID := codexDeviceStableSessionUUID(codexDeviceSessionSeed(p.credentialSubject, sessionSrc))
+	// Thread: for full mode, same as session when no distinct thread source (unified external thread).
+	// For session mode, same as session (each conversation is isolated).
+	threadSeed := sessionSrc
+	if threadSrc != "" {
+		threadSeed = threadSrc
+	}
+	threadID := codexDeviceStableThreadUUID(p.credentialSubject, sessionSrc, threadSeed)
+	// Window: default is ThreadID + ":0" when not explicitly supplied.
+	windowID := windowSrc
+	if windowID == "" {
+		windowID = threadID + ":0"
+	}
+	return CodexDeviceSessionIDs{
+		SessionID: sessionID,
+		ThreadID:  threadID,
+		WindowID:  windowID,
+	}
+}
+
+// ApplySessionDoc applies stable session/thread/window IDs to the outgoing request doc
+// for session and full modes. Called after ApplyDoc and before FinalizePayloadDoc.
+// original is the unmodified source body for shape inspection.
+func (p CodexDevicePolicy) ApplySessionDoc(doc *ojson.Doc, ids CodexDeviceSessionIDs, original ...[]byte) error {
+	if !p.SessionMode() || ids.IsZero() || doc == nil {
+		return nil
+	}
+	var root ojson.Result
+	if len(original) > 0 {
+		root = ojson.Parse(string(original[0]))
+	} else {
+		root = doc.Get("@this")
+	}
+	if !root.IsObject() {
+		return nil
+	}
+	metadata := doc.Get("client_metadata")
+	if !metadata.Exists() {
+		if errSet := doc.Set("client_metadata."+codexDeviceSessionKey, ids.SessionID); errSet != nil {
+			return errSet
+		}
+		if p.FullMode() {
+			if errSet := doc.Set("client_metadata."+codexDeviceThreadKey, ids.ThreadID); errSet != nil {
+				return errSet
+			}
+		}
+		return nil
+	}
+	if !metadata.IsObject() {
+		normalized, errSet := ojson.Set("{}", codexDeviceSessionKey, ids.SessionID)
+		if errSet != nil {
+			return errSet
+		}
+		if p.FullMode() {
+			normalized, errSet = ojson.Set(normalized, codexDeviceThreadKey, ids.ThreadID)
+			if errSet != nil {
+				return errSet
+			}
+		}
+		return doc.SetRaw("client_metadata", normalized)
+	}
+	local := ojson.NewDocString(metadata.Raw)
+	changed := false
+	if errSet := local.Set(codexDeviceSessionKey, ids.SessionID); errSet != nil {
+		return errSet
+	}
+	changed = true
+	if p.FullMode() {
+		if errSet := local.Set(codexDeviceThreadKey, ids.ThreadID); errSet != nil {
+			return errSet
+		}
+	}
+	// Update session/thread inside turn metadata JSON string too.
+	if turn := doc.Get("client_metadata." + codexDeviceTurnMetadata); turn.Type == ojson.String {
+		updated, keep := codexDeviceRewriteTurnSessionIDs(turn.Str, ids, p.FullMode())
+		if keep {
+			if updated != turn.Str {
+				if errSet := local.Set(codexDeviceTurnMetadata, updated); errSet != nil {
+					return errSet
+				}
+				changed = true
+			}
+		}
+	}
+	if changed {
+		return doc.SetRaw("client_metadata", local.String())
+	}
+	return nil
+}
+
+func codexDeviceRewriteTurnSessionIDs(raw string, ids CodexDeviceSessionIDs, fullMode bool) (string, bool) {
+	root := ojson.Parse(raw)
+	if !root.IsObject() || !ojson.Valid(raw) {
+		return raw, false
+	}
+	result := raw
+	var err error
+	result, err = ojson.Set(result, codexTurnSession, ids.SessionID)
+	if err != nil {
+		return raw, false
+	}
+	if fullMode {
+		result, err = ojson.Set(result, codexTurnThread, ids.ThreadID)
+		if err != nil {
+			return raw, false
+		}
+	}
+	return result, true
+}
+
+// ApplySessionHeaders sets stable session/thread/window headers for session and full modes.
+// Called after ApplyHeadersFromSource; administrator overrides run after this.
+func (p CodexDevicePolicy) ApplySessionHeaders(target http.Header, ids CodexDeviceSessionIDs) {
+	if !p.SessionMode() || ids.IsZero() || target == nil {
+		return
+	}
+	// session_id header (downstream cloaking path uses it as well; always set for session+full).
+	for key := range target {
+		if strings.EqualFold(key, "session_id") || strings.EqualFold(key, "Session-Id") {
+			delete(target, key)
+		}
+	}
+	target["session_id"] = []string{ids.SessionID}
+	if p.FullMode() {
+		for key := range target {
+			if strings.EqualFold(key, "Thread-Id") {
+				delete(target, key)
+			}
+		}
+		target["Thread-Id"] = []string{ids.ThreadID}
+	}
+	// X-Codex-Window-Id.
+	for key := range target {
+		if strings.EqualFold(key, "X-Codex-Window-Id") {
+			delete(target, key)
+		}
+	}
+	target["X-Codex-Window-Id"] = []string{ids.WindowID}
 }

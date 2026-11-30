@@ -33,6 +33,8 @@ tool, response, and continuation IDs are outside this module's mutation scope.
 "Off preserves behavior" means no additional changes relative to upstream CPA;
 CPA already performs its own request normalization.
 
+The management panel reads the supported modes from the authenticated configuration document. The local verification report covers conditional saves, historical values, WebSocket caller isolation and rollback. [Management panel verification (Chinese)](codex-device-audit/panel/README.md)
+
 ## Configuration
 
 Default, explicitly disabled:

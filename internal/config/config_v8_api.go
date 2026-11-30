@@ -90,3 +90,24 @@ func NormalizeV8ConfigAliases(root *yaml.Node) error {
 	}
 	return nil
 }
+
+const CodexFingerprintModePath = "oauth.providers.codex.device-fingerprint-mode"
+
+// ValidCodexFingerprintModeUpdate compares effective scalars so aliases and YAML merges
+// have the same meaning as in the runtime config. Unchanged unknown values stay opaque.
+func ValidCodexFingerprintModeUpdate(before, after *yaml.Node) bool {
+	path := strings.Split(CodexFingerprintModePath, ".")
+	next := effectiveConfigValue(after, path...)
+	if next == nil || next.ShortTag() == "!!null" {
+		return true
+	}
+	old := effectiveConfigValue(before, path...)
+	if next.Kind == yaml.ScalarNode && old != nil && old.Kind == next.Kind && old.ShortTag() == next.ShortTag() && old.Value == next.Value {
+		return true
+	}
+	if next.Kind != yaml.ScalarNode || next.ShortTag() != "!!str" {
+		return false
+	}
+	_, valid := ParseCodexDeviceFingerprintMode(next.Value)
+	return valid
+}

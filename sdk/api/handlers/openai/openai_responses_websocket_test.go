@@ -8040,12 +8040,12 @@ func TestResponsesWebsocketDuplexTurnAuthLeavesContextIdentity(t *testing.T) {
 	turn := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	turn.Header.Set("Authorization", "Bearer key-1")
 
-	principal, errAuth := h.authenticateResponsesWebsocketTurn(c, turn, []byte(`{"type":"response.create"}`), "gpt-5.5", false)
+	owner, errAuth := h.authenticateResponsesWebsocketTurn(c, turn, []byte(`{"type":"response.create"}`), "gpt-5.5", responsesWebsocketCaller{}, false)
 	if errAuth != nil {
 		t.Fatalf("turn auth: %v", errAuth.Error)
 	}
-	if principal != "key-1" {
-		t.Fatalf("principal = %q, want %q", principal, "key-1")
+	if owner.principal != "key-1" {
+		t.Fatalf("principal = %q, want %q", owner.principal, "key-1")
 	}
 	if got := c.GetString("userApiKey"); got != "other-request" {
 		t.Fatalf("userApiKey = %q, want the context's own identity", got)
@@ -8192,6 +8192,18 @@ func TestResponsesWebsocketReauthorizesEachTurnAndKeepsSocketOpen(t *testing.T) 
 	}
 	if got := len(executor.Payloads()); got != 2 {
 		t.Fatalf("executor payloads after allowed turn = %d, want 2", got)
+	}
+
+	// A successful reauthorization under a different principal requires a
+	// fresh execution session. The original socket still belongs to key-1.
+	provider.rotated.Store(true)
+	rotated := sendTurn(turn1Payload)
+	if ojson.GetBytesNoCopy(rotated, "status").Int() != http.StatusUnauthorized || len(executor.Payloads()) != 2 {
+		t.Fatalf("principal change accepted on open connection: %s", rotated)
+	}
+	provider.rotated.Store(false)
+	if restored := sendTurn(turn1Payload); ojson.GetBytesNoCopy(restored, "type").String() != "response.completed" {
+		t.Fatalf("original principal lost its session after rejection: %s", restored)
 	}
 
 	// Verify per-turn request shape seen by Authenticate (index 1 is turn 1, after handshake at index 0).

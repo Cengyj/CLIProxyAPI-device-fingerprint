@@ -40,26 +40,31 @@ type audit struct {
 	proc         *exec.Cmd
 	mode         string
 	rules        bool
+	panel        bool
 	clientEvents []json.RawMessage
 }
 
-func (a *audit) config(mode string) {
+func (a *audit) config(mode string, extraAPIKeys ...string) {
 	a.mode = mode
+	management := "disable-control-panel: true"
+	if a.panel {
+		management = "secret-key: panel-audit-only, disable-control-panel: false"
+	}
 	cfg := fmt.Sprintf(`config-version: 8
 server:
   server-id: "11111111-2222-4333-8444-555555555555"
   host: 127.0.0.1
   port: 8317
   discovery: {enabled: false}
-access: {api-keys: [%s]}
-management: {disable-control-panel: true, disable-auto-update-panel: true}
+access: {api-keys: %s}
+management: {%s, disable-auto-update-panel: true}
 routing: {retry: {request-retry: 0}}
 oauth:
   auth-dir: %q
   providers:
     codex: {device-fingerprint-mode: %q}
 observability: {pprof: {enable: true, addr: '127.0.0.1:8316'}}
-`, key, filepath.Join(a.dir, "auth"), mode)
+`, jsonBytes(append([]string{key}, extraAPIKeys...)), management, filepath.Join(a.dir, "auth"), mode)
 	if a.rules {
 		cfg += `requests:
   payload:
@@ -79,6 +84,9 @@ func (a *audit) start() {
 	a.proc = exec.Command("/audit/server", "--local-model", "--config", filepath.Join(a.dir, "config.yaml"))
 	a.proc.Dir = a.dir
 	a.proc.Env = []string{"HOME=" + a.dir, "SSL_CERT_FILE=/audit/cert.pem", "GOMAXPROCS=2", "PATH=/usr/bin:/bin"}
+	if a.panel {
+		a.proc.Env = append(a.proc.Env, "MANAGEMENT_STATIC_PATH=/audit/management.html")
+	}
 	f, err := os.OpenFile("/evidence/server.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	check(a.t, err)
 	a.proc.Stdout, a.proc.Stderr = f, f

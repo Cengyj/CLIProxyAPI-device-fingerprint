@@ -45,7 +45,7 @@ func TestCodexDeviceFingerprintModesAndScope(t *testing.T) {
 		name, mode string
 		enabled    bool
 	}{
-		{"omitted", "", false}, {"off", "off", false}, {"mixed off", " OFF ", false}, {"device", "device", true}, {"mixed device", " Device \t", true}, {"unknown", "full", false},
+		{"omitted", "", false}, {"off", "off", false}, {"mixed off", " OFF ", false}, {"device", "device", true}, {"mixed device", " Device \t", true}, {"unknown", "unrecognized-xyz", false}, {"session", "session", true}, {"full", "full", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := codexDeviceTestConfig()

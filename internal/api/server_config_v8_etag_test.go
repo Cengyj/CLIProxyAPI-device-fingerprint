@@ -62,7 +62,15 @@ func TestConfigV8ETagExposedForCORS(t *testing.T) {
 		return etag
 	}
 
-	etag := wantETagExposed(do(http.MethodGet, "", ""), http.StatusOK)
+	get := do(http.MethodGet, "", "")
+	etag := wantETagExposed(get, http.StatusOK)
+	const capability = "X-CPA-Codex-Fingerprint-Modes"
+	if got := get.Header().Get(capability); got != "off,device,session,full" || !strings.Contains(get.Header().Get("Access-Control-Expose-Headers"), capability) {
+		t.Fatalf("missing or incorrect CORS-readable fingerprint capability: %q, exposed %q", got, get.Header().Get("Access-Control-Expose-Headers"))
+	}
+	if strings.Contains(get.Body.String(), capability) {
+		t.Fatal("response metadata leaked into YAML")
+	}
 	// A stale precondition reports the current version, still CORS-readable.
 	wantETagExposed(do(http.MethodPut, "config-version: 8\n", `"stale"`), http.StatusPreconditionFailed)
 	// A successful conditional write chains through its exposed new ETag.

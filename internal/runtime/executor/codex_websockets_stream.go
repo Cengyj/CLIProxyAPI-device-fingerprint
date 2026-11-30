@@ -1059,6 +1059,14 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStreamWithDevice(ctx cont
 	if errDevice := devicePolicy.ApplyDoc(doc, false, body); errDevice != nil {
 		return nil, errDevice
 	}
+	// session and full modes: stable session/thread/window IDs.
+	var wsSessionIDs helps.CodexDeviceSessionIDs
+	if devicePolicy.SessionMode() {
+		wsSessionIDs = devicePolicy.ResolveSessionIDs(body, opts.Headers)
+		if errSession := devicePolicy.ApplySessionDoc(doc, wsSessionIDs, body); errSession != nil {
+			return nil, errSession
+		}
+	}
 	sessionInstructions, errSession := e.prepareSessionInstructions(ctx, doc, auth, req, opts, sess, wsURL, useSIWC, devicePolicy)
 	if errSession != nil {
 		return nil, errSession
@@ -1076,6 +1084,9 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStreamWithDevice(ctx cont
 	}
 	upstreamModel := strings.TrimSpace(doc.Get("model").String())
 	wsHeaders = applyCodexWebsocketAttemptHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, useSIWC, devicePolicy, opts.Headers)
+	if devicePolicy.SessionMode() && !wsSessionIDs.IsZero() {
+		devicePolicy.ApplySessionHeaders(wsHeaders, wsSessionIDs)
+	}
 	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, body, opts.Headers)
 	applyModelHeaderOverrides(wsHeaders, upstreamModel)
 	helps.FinalizeCodexWebsocketHeaders(wsHeaders)

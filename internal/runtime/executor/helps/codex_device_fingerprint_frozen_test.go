@@ -57,3 +57,52 @@ func TestCodexDeviceFingerprintFrozenAuthEligibility(t *testing.T) {
 		t.Fatal("API key reused OAuth socket")
 	}
 }
+
+// A workspace can have several members on one account. When member evidence
+// is missing, the account header and a shared public installation override
+// cannot prove that a newly selected opaque bearer owns a live socket.
+func TestCodexDeviceFingerprintFrozenUnidentifiedWorkspaceMember(t *testing.T) {
+	cfg := codexDeviceTestConfig()
+	auth := codexDeviceTestAuth("shared-record", "workspace")
+	auth.Metadata["plan_type"] = "team"
+	auth.Metadata["access_token"] = "first-synthetic-grant"
+	auth.Metadata["codex_installation_id"] = codexDeviceTestID
+	var resolver CodexDeviceResolver
+	bound := resolver.Resolve(cfg, auth, false, codexDeviceTestURL)
+	if !resolver.CompatibleFrozenAuth(bound, auth, false, codexDeviceTestURL) {
+		t.Fatal("the same selected grant lost its socket")
+	}
+	next := auth.Clone()
+	next.Metadata["access_token"] = "second-synthetic-grant"
+	candidate := resolver.Resolve(cfg, next, false, codexDeviceTestURL)
+	if candidate.ID != bound.ID || candidate.ID != codexDeviceTestID {
+		t.Fatal("shared installation override changed")
+	}
+	if resolver.CompatibleFrozenAuth(bound, next, false, codexDeviceTestURL) ||
+		bound.Identity(nil, nil).CompatibleHandshake(candidate.Identity(nil, nil)) {
+		t.Fatal("an unidentified new workspace grant claimed the old socket")
+	}
+}
+
+func TestCodexDeviceFingerprintFrozenMemberClearWithRepeatedIDToken(t *testing.T) {
+	cfg := codexDeviceTestConfig()
+	auth := codexDeviceTestAuth("shared-record", "workspace")
+	auth.Metadata["chatgpt_user_id"] = "previous-member"
+	auth.Metadata["plan_type"] = "team"
+	auth.Metadata["id_token"] = codexDeviceTestToken(t, "workspace", "previous-member", "team")
+	auth.Metadata["access_token"] = "first-synthetic-grant"
+	auth.Metadata["codex_installation_id"] = codexDeviceTestID
+	var resolver CodexDeviceResolver
+	bound := resolver.Resolve(cfg, auth, false, codexDeviceTestURL)
+	next := auth.Clone()
+	next.Metadata["chatgpt_user_id"] = ""
+	next.Metadata["access_token"] = "second-synthetic-grant"
+	candidate := resolver.Resolve(cfg, next, false, codexDeviceTestURL)
+	if candidate.ID != bound.ID || candidate.ID != codexDeviceTestID {
+		t.Fatal("member clear changed the public installation override")
+	}
+	if resolver.CompatibleFrozenAuth(bound, next, false, codexDeviceTestURL) ||
+		bound.Identity(nil, nil).CompatibleHandshake(candidate.Identity(nil, nil)) {
+		t.Fatal("retained ID token restored the revoked socket member")
+	}
+}

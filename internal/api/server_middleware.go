@@ -31,6 +31,7 @@ var corsExposedResponseHeaders = []string{
 	"X-CPA-BUILD-DATE",
 	"X-CPA-SUPPORT-PLUGIN",
 	managementHandlers.ServerIDHeader,
+	managementHandlers.CodexFingerprintModesHeader,
 	"X-CPA-HOME-VERSION",
 	"X-CPA-HOME-BUILD-DATE",
 	"X-SERVER-VERSION",

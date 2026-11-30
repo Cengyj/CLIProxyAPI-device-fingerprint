@@ -26,6 +26,7 @@ func TestCodexDeviceFingerprintNativeOAuthSocketSubject(t *testing.T) {
 	for _, tc := range []struct {
 		name, accessField, idField        string
 		metadataMember, omitID, tokenOnly bool
+		opaqueWorkspace, clearMember      bool
 		reuse                             bool
 	}{
 		{name: "same-member", reuse: true},
@@ -40,6 +41,8 @@ func TestCodexDeviceFingerprintNativeOAuthSocketSubject(t *testing.T) {
 		{name: "id-subject", idField: "sub"},
 		{name: "id-member-free-plan", idField: "https://api\\.openai\\.com/auth.chatgpt_user_id"},
 		{name: "metadata-member-free-plan", metadataMember: true},
+		{name: "opaque-workspace-without-member", opaqueWorkspace: true},
+		{name: "opaque-workspace-member-cleared-with-retained-id", opaqueWorkspace: true, clearMember: true},
 	} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
@@ -55,6 +58,14 @@ func TestCodexDeviceFingerprintNativeOAuthSocketSubject(t *testing.T) {
 				auth.Metadata["chatgpt_user_id"] = "member-a"
 				if tc.tokenOnly {
 					delete(auth.Metadata, "chatgpt_user_id")
+				}
+				if tc.opaqueWorkspace {
+					auth.Metadata["access_token"] = "first-synthetic-grant"
+					auth.Metadata["plan_type"] = "team"
+					if !tc.clearMember {
+						delete(auth.Metadata, "chatgpt_user_id")
+						delete(auth.Metadata, "id_token")
+					}
 				}
 				auth.Metadata["use_siwc"] = true
 				auth.Metadata["siwc"] = map[string]any{"access_token": "nested-ignored", "device_id": codexDeviceTestA}
@@ -78,6 +89,15 @@ func TestCodexDeviceFingerprintNativeOAuthSocketSubject(t *testing.T) {
 				}
 				if tc.metadataMember {
 					changed.Metadata["chatgpt_user_id"] = "member-b"
+				}
+				if tc.opaqueWorkspace {
+					changed.Metadata["access_token"] = "next-synthetic-grant"
+					if tc.clearMember {
+						changed.Metadata["chatgpt_user_id"] = ""
+						changed.Metadata["id_token"] = auth.Metadata["id_token"]
+					} else {
+						delete(changed.Metadata, "id_token")
+					}
 				}
 				if tc.tokenOnly {
 					// Executor reconstruction must not depend on a cached ID token

@@ -33,6 +33,7 @@ var isolationAccounts = []isolationAccount{
 
 type isolationConversation struct {
 	session       string
+	callerMarker  string
 	credential    isolationAccount
 	ws            bool
 	socket        *websocket.Conn
@@ -102,6 +103,9 @@ func (c *isolationConversation) send(a *audit, input object, turn int) (object, 
 func isolationInputs(c *isolationConversation) object {
 	b := payload(c.session)
 	b["model"] = c.credential.alias + "/" + model
+	if c.callerMarker != "" {
+		b["input"].([]object)[0]["content"] = c.callerMarker
+	}
 	return b
 }
 
@@ -127,6 +131,9 @@ func runIsolationRound(t *testing.T, a *audit, conversations []*isolationConvers
 			if turn == 1 {
 				firstItem := asList(c.first["output"])[0].(object)
 				callback := object{"type": "function_call_output", "call_id": c.call, "output": c.session}
+				if c.callerMarker != "" {
+					callback["output"] = c.callerMarker
+				}
 				body["previous_response_id"] = c.parent
 				body["input"] = []object{callback}
 				if !c.ws {

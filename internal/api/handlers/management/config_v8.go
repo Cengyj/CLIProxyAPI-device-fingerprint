@@ -18,6 +18,9 @@ import (
 // ConfigV8ContextKey marks operations registered by the v8 API that save configuration.
 const ConfigV8ContextKey = "management.config-v8"
 
+// CodexFingerprintModesHeader advertises executor support on authenticated config reads.
+const CodexFingerprintModesHeader = "X-CPA-Codex-Fingerprint-Modes"
+
 // ConfigV8 serves the persisted configuration using v8 names. GET is a view;
 // only a successful configuration mutation migrates the stored document.
 //
@@ -88,6 +91,7 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 				return
 			}
 			useConfigServerID(c, id)
+			c.Header(CodexFingerprintModesHeader, "off,device,session,full")
 			c.Data(http.StatusOK, configYAMLContentType(data), data)
 			return
 		}
@@ -175,6 +179,10 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 	}
 	if err = config.NormalizeV8ConfigAliases(root); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_config", "message": err.Error()})
+		return
+	}
+	if !config.ValidCodexFingerprintModeUpdate(before, root) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid_config", "field": config.CodexFingerprintModePath, "message": config.CodexFingerprintModePath + " must be off, device, session, or full"})
 		return
 	}
 	if !yamlRequest && c.Request.Method != http.MethodDelete {

@@ -173,6 +173,6 @@ func (r *CodexDeviceResolver) CompatibleFrozenAuth(policy CodexDevicePolicy, aut
 	if !codexDeviceOAuth(auth) || useSIWC != policy.SIWC {
 		return false
 	}
-	current := r.resolveEnabled(auth, useSIWC, targetURL)
+	current := r.resolveEnabled(auth, useSIWC, targetURL, policy.Mode)
 	return current.Enabled && current.ID == policy.ID && current.credentialSubject == policy.credentialSubject
 }

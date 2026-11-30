@@ -22,13 +22,18 @@ case ${3:-matrix} in
     tags="$tags codexdeviceisolation"
     selector='^TestRunningServiceConcurrentAccounts$'
     set -- -trimpath -buildvcs=false ;;
+  callers)
+    test ! -e "$out/caller-wire.jsonl"
+    tags="$tags codexdeviceisolation"
+    selector='^TestRunningServiceConcurrentCallers$'
+    set -- -trimpath -buildvcs=false ;;
   wsload|wstail|wsprofile)
     test ! -e "$out/ws-load.jsonl"
     tags="$tags codexdeviceisolation codexdevicecommercial codexdevicewsload"
     selector='^TestRunningServiceDuplexLoad$'
     ws_trial=$3
     set -- -trimpath -buildvcs=false ;;
-  *) echo 'expected matrix, isolation, wsload, wstail or wsprofile' >&2; exit 2 ;;
+  *) echo 'expected matrix, isolation, callers, wsload, wstail or wsprofile' >&2; exit 2 ;;
 esac
 (cd "$src" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build "$@" -mod=readonly -o "$build/server" ./cmd/server)
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c "$@" -mod=readonly -tags "$tags" -o "$build/probe" ./docs/codex-device-audit/service)
