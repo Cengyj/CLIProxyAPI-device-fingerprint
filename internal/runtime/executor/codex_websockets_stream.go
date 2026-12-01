@@ -372,12 +372,12 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	outputItemsByIndex := make(map[int64][]byte)
 	var outputItemsFallback [][]byte
 
-	var bufferedChunks [][]byte
+	var bufferedChunks []cliproxyexecutor.StreamChunk
 	// bufferedFrames counts every websocket message read during bootstrap, including the ones the
 	// loop skips, so a peer that only sends frames the loop ignores cannot keep the window open.
 	bufferedFrames := 0
 	bufferedBytes := 0
-	var initialChunks [][]byte
+	var initialChunks []cliproxyexecutor.StreamChunk
 	immediateTerminal := false
 	immediateIncomplete := false
 	// bootstrapTerminalErr holds a non-overload terminal failure seen while buffering. It is
@@ -385,6 +385,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	// identical to the unbuffered path instead of silently turning into a credential failover.
 	var bootstrapTerminalErr error
 	sawOutputDelta := false
+	responseOwner := codexWebsocketResponseOwner{enabled: prepared.device.policy.Enabled}
 
 	if buffering {
 		for {
@@ -400,7 +401,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 				return nil, ctx.Err()
 			}
-			msgType, payload, errRead := readCodexWebsocketMessage(ctx, sess, conn, readCh)
+			readEvent := readCodexWebsocketEvent(ctx, sess, conn, readCh)
+			msgType, payload, errRead := readEvent.msgType, readEvent.payload, readEvent.err()
 			if errRead != nil {
 				mappedErr := codexWebsocketTurnEventID(mapCodexWebsocketReadError(errRead), originalPayload)
 				if sess != nil {
@@ -468,14 +470,44 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 				continue
 			}
-			observeCodexTokenEvent(reporter, payload)
 			helps.AppendCodexAPIWebsocketResponse(ctx, e.cfg, payload)
-			helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, payload)
-			payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
+			disposition := responseOwner.observe(readEvent)
+			if disposition != codexCurrentResponse && !codexWebsocketCredentialFailure(payload, e.modelLevelCooling()) {
+				if disposition == codexPriorResponse {
+					chunks := codexPriorResponseChunks(ctx, payload)
+					chunkBytes := len(payload)
+					for _, chunk := range chunks {
+						chunkBytes += len(chunk.Payload)
+					}
+					if windowOpen && bufferedBytes+chunkBytes <= codexBootstrapMaxBufferedBytes {
+						bufferedBytes += chunkBytes
+						bufferedChunks = append(bufferedChunks, chunks...)
+						continue
+					}
+					initialChunks = chunks
+					break
+				}
+				err := codexUnattributedWebsocketResponse()
+				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "unattributed_response", err)
+				sess.clearActive(conn, readCh)
+				unlockStreamSession()
+				reporter.PublishFailure(ctx, err)
+				if cliproxyexecutor.DownstreamWebsocket(ctx) {
+					initialChunks = codexPriorResponseChunks(ctx, payload)
+					bootstrapTerminalErr = err
+					break
+				}
+				return nil, err
+			}
+			if disposition == codexCurrentResponse {
+				observeCodexTokenEvent(reporter, payload)
+				helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, payload)
+				payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
+			}
 
 			if wsErr, ok := parseCodexWebsocketErrorWithCooling(payload, e.modelLevelCooling()); ok {
 				if sess != nil {
-					if timeoutReached && len(bufferedChunks) > 0 {
+					if timeoutReached && len(bufferedChunks) > 0 && !cliproxyexecutor.DownstreamWebsocket(ctx) {
 						e.invalidateUpstreamConn(sess, conn, "upstream_error", wsErr)
 					} else {
 						e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "upstream_error", wsErr)
@@ -519,7 +551,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					failoverPending = false
 					helps.LogWithRequestID(ctx).Debugf("codex websockets executor: bootstrap overload rejection after %d messages read / %v, time budget exhausted; delivering in-stream", bufferedFrames, timeSinceStart)
 				}
-				notifyDisconnect := !failoverPending && len(bufferedChunks) > 0
+				notifyDisconnect := !failoverPending && len(bufferedChunks) > 0 && !cliproxyexecutor.DownstreamWebsocket(ctx)
 				if sess != nil {
 					if notifyDisconnect {
 						e.invalidateUpstreamConn(sess, conn, "terminal_failure", streamErr)
@@ -631,13 +663,17 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 				if bufferedBytes+frameBytes <= codexBootstrapMaxBufferedBytes {
 					bufferedBytes += frameBytes
-					bufferedChunks = append(bufferedChunks, currentChunks...)
+					for _, chunk := range currentChunks {
+						bufferedChunks = append(bufferedChunks, cliproxyexecutor.StreamChunk{Payload: chunk})
+					}
 					continue
 				}
 				helps.LogWithRequestID(ctx).Debugf("codex websockets executor: bootstrap byte limit reached after %d messages / %d bytes, releasing stream without overload probing", bufferedFrames, bufferedBytes)
 			}
 
-			initialChunks = currentChunks
+			for _, chunk := range currentChunks {
+				initialChunks = append(initialChunks, cliproxyexecutor.StreamChunk{Payload: chunk})
+			}
 			if isTerminalEvent {
 				immediateTerminal = true
 				immediateIncomplete = eventType == "response.incomplete"
@@ -652,10 +688,11 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	}
 	out := make(chan cliproxyexecutor.StreamChunk, chanCapacity)
 	for _, chunk := range bufferedChunks {
-		out <- cliproxyexecutor.StreamChunk{Payload: chunk}
+		out <- chunk
 	}
 	for _, chunk := range initialChunks {
-		out <- cliproxyexecutor.StreamChunk{Payload: chunk, Incomplete: immediateIncomplete}
+		chunk.Incomplete = immediateIncomplete
+		out <- chunk
 	}
 	if immediateIncomplete && len(initialChunks) == 0 {
 		out <- cliproxyexecutor.StreamChunk{Incomplete: true}
@@ -729,7 +766,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				_ = send(cliproxyexecutor.StreamChunk{Err: ctx.Err()})
 				return
 			}
-			msgType, payload, errRead := readCodexWebsocketMessage(ctx, sess, conn, readCh)
+			readEvent := readCodexWebsocketEvent(ctx, sess, conn, readCh)
+			msgType, payload, errRead := readEvent.msgType, readEvent.payload, readEvent.err()
 			if errRead != nil {
 				if sess != nil && ctx != nil && ctx.Err() != nil {
 					terminateReason = "context_done"
@@ -765,19 +803,45 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			if len(payload) == 0 {
 				continue
 			}
-			observeCodexTokenEvent(reporter, payload)
 			helps.AppendCodexAPIWebsocketResponse(ctx, e.cfg, payload)
-			helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, payload)
-			payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
+			disposition := responseOwner.observe(readEvent)
+			if disposition != codexCurrentResponse && !codexWebsocketCredentialFailure(payload, e.modelLevelCooling()) {
+				if disposition == codexPriorResponse {
+					for _, chunk := range codexPriorResponseChunks(ctx, payload) {
+						if !send(chunk) {
+							return
+						}
+						emittedPayload = true
+					}
+					continue
+				}
+				terminateReason = "unattributed_response"
+				terminateErr = codexUnattributedWebsocketResponse()
+				reporter.PublishFailure(ctx, terminateErr)
+				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "unattributed_response", terminateErr)
+				for _, chunk := range codexPriorResponseChunks(ctx, payload) {
+					if !send(chunk) {
+						return
+					}
+				}
+				_ = send(cliproxyexecutor.StreamChunk{Err: terminateErr})
+				return
+			}
+			if disposition == codexCurrentResponse {
+				observeCodexTokenEvent(reporter, payload)
+				helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, payload)
+				payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
+			}
 
 			if wsErr, ok := parseCodexWebsocketErrorWithCooling(payload, e.modelLevelCooling()); ok {
 				terminateReason = "upstream_error"
 				terminateErr = wsErr
-				// The disconnect notification makes the downstream handler close the client and
-				// cancel the request context, so it must follow delivery of the error to the
-				// conductor; otherwise the cancellation can drop the error and its cooldown.
-				// When no payload chunk has been emitted yet, the conductor may still fail over
-				// to another credential on the same downstream websocket, so do not notify disconnect.
+				// A downstream websocket already receives this error through the stream.
+				// Its handler owns closure after the Manager records the result. A second
+				// disconnect notification can cancel it while this buffered error still
+				// awaits consumption, losing the credential failure or cooldown.
+				// Preserve notifications for direct subscribers after output; before
+				// output the conductor may still fail over to another credential.
 				if sess != nil {
 					e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "upstream_error", wsErr)
 					sess.clearActive(conn, readCh)
@@ -788,7 +852,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					helps.RecordAPIWebsocketError(ctx, e.cfg, "replay_clear_error", errClearReplay)
 					reporter.PublishFailure(ctx, errClearReplay)
 					_ = send(cliproxyexecutor.StreamChunk{Err: errClearReplay})
-					if emittedPayload {
+					if emittedPayload && !cliproxyexecutor.DownstreamWebsocket(ctx) {
 						sess.notifyUpstreamDisconnect(wsErr)
 					}
 					return
@@ -796,7 +860,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
 				reporter.PublishFailure(ctx, wsErr)
 				_ = send(cliproxyexecutor.StreamChunk{Err: wsErr})
-				if emittedPayload {
+				if emittedPayload && !cliproxyexecutor.DownstreamWebsocket(ctx) {
 					sess.notifyUpstreamDisconnect(wsErr)
 				}
 				return
@@ -804,8 +868,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			if streamErr, terminalBody, ok := codexTerminalFailureErrWithCooling(payload, e.modelLevelCooling()); ok {
 				terminateReason = "upstream_error"
 				terminateErr = streamErr
-				// Publish the downstream disconnect only after an in-stream error was delivered,
-				// see the upstream error branch above.
+				// Let the downstream websocket consume its error before closing; direct
+				// subscribers retain the notification, as in the upstream error branch.
 				if sess != nil {
 					e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "terminal_failure", streamErr)
 					sess.clearActive(conn, readCh)
@@ -816,7 +880,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					helps.RecordAPIWebsocketError(ctx, e.cfg, "replay_clear_error", errClearReplay)
 					reporter.PublishFailure(ctx, errClearReplay)
 					_ = send(cliproxyexecutor.StreamChunk{Err: errClearReplay})
-					if emittedPayload {
+					if emittedPayload && !cliproxyexecutor.DownstreamWebsocket(ctx) {
 						sess.notifyUpstreamDisconnect(streamErr)
 					}
 					return
@@ -824,7 +888,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", streamErr)
 				reporter.PublishFailure(ctx, streamErr)
 				_ = send(cliproxyexecutor.StreamChunk{Err: streamErr})
-				if emittedPayload {
+				if emittedPayload && !cliproxyexecutor.DownstreamWebsocket(ctx) {
 					sess.notifyUpstreamDisconnect(streamErr)
 				}
 				return

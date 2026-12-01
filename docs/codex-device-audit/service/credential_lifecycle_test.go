@@ -184,7 +184,33 @@ func TestRunningServiceCredentialLifecycle(t *testing.T) {
 			evidence["pending_websocket_tool"] = retire()
 			retire = nil
 		} else {
-			tr, reply := a.httpCase("lifecycle/"+step.name, "/v1/responses", body())
+			requestBody := body()
+			tr, reply := a.record("lifecycle/"+step.name, requestBody, func() ([]byte, error) {
+				req, err := http.NewRequest(http.MethodPost, base+"/v1/responses", bytes.NewReader(jsonBytes(requestBody)))
+				if err != nil {
+					return nil, err
+				}
+				req.Header = headers(session)
+				res, err := a.client.Do(req)
+				if err != nil {
+					return nil, err
+				}
+				data, err := io.ReadAll(res.Body)
+				res.Body.Close()
+				if err != nil {
+					return nil, err
+				}
+				if res.StatusCode != http.StatusOK {
+					modelsStatus, models := lifecycleHTTP(t, a.client, http.MethodGet, "/v1/models", headers(session), nil)
+					writeJSON(t, "/evidence/lifecycle-failure.jsonl", object{
+						"stage": step.name, "status": res.StatusCode, "headers": res.Header, "response": string(data),
+						"models_status": modelsStatus, "models": string(models),
+						"credentials": lifecycleManagement(t, a, "GET", target, nil, http.StatusOK),
+					})
+					return data, fmt.Errorf("HTTP %d: %s", res.StatusCode, data)
+				}
+				return data, nil
+			})
 			id := a.checkMode(tr)
 			if tr.Header.Get("Authorization") != "alias:"+step.alias || output(t, reply)["type"] != "function_call" {
 				t.Fatalf("%s: incorrect actual upstream or client result", step.name)

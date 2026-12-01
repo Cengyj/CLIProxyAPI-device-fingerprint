@@ -255,7 +255,7 @@ func TestCodexDeviceFingerprintRetainedWebsocketResources(t *testing.T) {
 				device, pending, connected := sess.device, len(sess.pendingDeviceDials), sess.conn != nil
 				sess.connMu.Unlock()
 				sess.activeMu.Lock()
-				history, active := len(sess.terminalResponseIDs), sess.activeCh != nil
+				history, active := len(sess.terminalResponses.entries), sess.activeCh != nil
 				sess.activeMu.Unlock()
 				if turn == 1 {
 					first = device

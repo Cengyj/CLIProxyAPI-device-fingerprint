@@ -1263,8 +1263,10 @@ oauth:
     codex:
       # Default for Codex OAuth credentials managed through auth files on Responses/compact.
       # Runtime-injected records and upstream API keys are excluded. Client CPA keys are independent.
-      # off is the default. device handles installation IDs only. session and full are
-      # accepted settings with partial transport coverage (see docs/codex-device-fingerprint.md).
+      # off is the default. device stabilizes installation. session also fixes the external
+      # session per proven principal and the thread per caller and original conversation.
+      # full uses that same session as the thread. A file can override the global mode.
+      # See docs/codex-device-fingerprint.md for identity and carrier details.
       # In device mode, ordinary OAuth requests fill missing installation IDs in the
       # body and headers. SIWC and WS control frames only rewrite existing body fields.
       # Administrator payload and header rules still run last.

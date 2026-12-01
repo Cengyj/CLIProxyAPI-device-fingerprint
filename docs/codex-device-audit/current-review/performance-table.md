@@ -1,0 +1,63 @@
+# 相同输入三轮交错 A/B 性能结果
+
+全部明细与范围在 `summary.json`；每个单元格为三轮中位数。
+
+| benchmark | baseline ns/op | candidate ns/op | Δ | baseline/candidate B/op | baseline/candidate allocs/op |
+|---|---:|---:|---:|---:|---:|
+| ConvergenceConcurrentCancel/api-key-2 | 223,490.00 | 219,427.00 | -1.8% | 1,058,698.00 / 1,058,872.00 | 319.00 / 319.00 |
+| ConvergenceConcurrentCancel/device-2 | 232,671.00 | 228,267.00 | -1.9% | 1,062,812.00 / 1,062,763.00 | 362.00 / 362.00 |
+| ConvergenceConcurrentCancel/full-2 | 240,351.00 | 238,028.00 | -1.0% | 1,069,906.00 / 1,069,799.00 | 401.00 / 401.00 |
+| ConvergenceConcurrentCancel/off-2 | 235,794.00 | 236,114.00 | +0.1% | 1,061,189.00 / 1,061,097.00 | 342.00 / 342.00 |
+| ConvergenceConcurrentCancel/session-2 | 240,068.00 | 234,608.00 | -2.3% | 1,069,891.00 / 1,069,986.00 | 403.00 / 403.00 |
+| ConvergenceConcurrentHTTP/api-key/fallback-2 | 47,709.00 | 47,872.00 | +0.3% | 141,750.00 / 141,737.00 | 272.00 / 272.00 |
+| ConvergenceConcurrentHTTP/api-key/large-2 | 180,837.00 | 188,019.00 | +4.0% | 1,045,634.00 / 1,045,469.00 | 274.00 / 273.00 |
+| ConvergenceConcurrentHTTP/api-key/long-session-2 | 117,033.00 | 119,168.00 | +1.8% | 315,191.00 / 315,210.00 | 343.00 / 343.00 |
+| ConvergenceConcurrentHTTP/api-key/small-2 | 27,263.00 | 27,193.00 | -0.3% | 36,898.00 / 36,899.00 | 264.00 / 264.00 |
+| ConvergenceConcurrentHTTP/device/fallback-2 | 177,760.00 | 174,452.00 | -1.9% | 3,138,769.00 / 3,138,749.00 | 478.00 / 478.00 |
+| ConvergenceConcurrentHTTP/device/large-2 | 194,589.00 | 195,455.00 | +0.4% | 1,050,101.00 / 1,049,930.00 | 326.00 / 325.00 |
+| ConvergenceConcurrentHTTP/device/long-session-2 | 127,463.00 | 126,991.00 | -0.4% | 325,010.00 / 325,012.00 | 395.00 / 395.00 |
+| ConvergenceConcurrentHTTP/device/small-2 | 31,446.00 | 31,286.00 | -0.5% | 43,813.00 / 43,816.00 | 322.00 / 322.00 |
+| ConvergenceConcurrentHTTP/full/fallback-2 | 181,584.00 | 178,927.00 | -1.5% | 3,150,601.00 / 3,150,479.00 | 523.00 / 523.00 |
+| ConvergenceConcurrentHTTP/full/large-2 | 199,856.00 | 198,349.00 | -0.8% | 1,056,864.00 / 1,056,843.00 | 362.00 / 363.00 |
+| ConvergenceConcurrentHTTP/full/long-session-2 | 132,809.00 | 131,915.00 | -0.7% | 331,877.00 / 331,871.00 | 432.00 / 432.00 |
+| ConvergenceConcurrentHTTP/full/small-2 | 34,489.00 | 34,767.00 | +0.8% | 50,921.00 / 50,921.00 | 359.00 / 359.00 |
+| ConvergenceConcurrentHTTP/off/fallback-2 | 174,097.00 | 172,195.00 | -1.1% | 3,136,706.00 / 3,136,658.00 | 465.00 / 465.00 |
+| ConvergenceConcurrentHTTP/off/large-2 | 185,306.00 | 183,539.00 | -1.0% | 1,047,993.00 / 1,047,865.00 | 296.00 / 295.00 |
+| ConvergenceConcurrentHTTP/off/long-session-2 | 119,062.00 | 120,205.00 | +1.0% | 322,873.00 / 322,855.00 | 365.00 / 365.00 |
+| ConvergenceConcurrentHTTP/off/small-2 | 28,473.00 | 28,733.00 | +0.9% | 39,302.00 / 39,303.00 | 286.00 / 286.00 |
+| ConvergenceConcurrentHTTP/session/fallback-2 | 182,414.00 | 188,024.00 | +3.1% | 3,150,624.00 / 3,150,652.00 | 525.00 / 525.00 |
+| ConvergenceConcurrentHTTP/session/large-2 | 202,102.00 | 204,853.00 | +1.4% | 1,057,039.00 / 1,056,958.00 | 364.00 / 364.00 |
+| ConvergenceConcurrentHTTP/session/long-session-2 | 132,697.00 | 132,147.00 | -0.4% | 331,963.00 / 331,979.00 | 434.00 / 434.00 |
+| ConvergenceConcurrentHTTP/session/small-2 | 34,927.00 | 35,017.00 | +0.3% | 51,017.00 / 51,022.00 | 361.00 / 362.00 |
+| DeviceFingerprintResolverCapacity/Records1-2 | 383.30 | 383.30 | +0.0% | 320.00 / 320.00 | 4.00 / 4.00 |
+| DeviceFingerprintResolverCapacity/Records1024-2 | 459.70 | 475.20 | +3.4% | 353.00 / 352.00 | 6.00 / 6.00 |
+| DeviceFingerprintResolverCapacity/Records512-2 | 391.70 | 390.80 | -0.2% | 320.00 / 320.00 | 4.00 / 4.00 |
+| DeviceFingerprintResolverCapacity/Records513-2 | 428.40 | 441.60 | +3.1% | 337.00 / 338.00 | 5.00 / 5.00 |
+| DeviceFingerprintResolverInputs/DistinctJWT-2 | 1,159.00 | 1,150.00 | -0.8% | 976.00 / 976.00 | 10.00 / 10.00 |
+| DeviceFingerprintResolverInputs/JWTNoID-2 | 888.70 | 903.50 | +1.7% | 640.00 / 640.00 | 7.00 / 7.00 |
+| DeviceFingerprintResolverInputs/NewVersion-2 | 635.60 | 645.90 | +1.6% | 320.00 / 320.00 | 4.00 / 4.00 |
+| DeviceFingerprintResolverInputs/Opaque-2 | 628.10 | 645.50 | +2.8% | 320.00 / 320.00 | 4.00 / 4.00 |
+| DeviceFingerprintResolverInputs/SIWC-2 | 1,380.00 | 1,439.00 | +4.3% | 1,296.00 / 1,296.00 | 13.00 / 13.00 |
+| DeviceFingerprintResolverInputs/SparseJWT-2 | 1,609.00 | 1,601.00 | -0.5% | 1,688.00 / 1,688.00 | 16.00 / 16.00 |
+| DeviceFingerprintWebsocketReuse/device-2 | 55,038.00 | 66,583.00 | +21.0% | 249,431.00 / 249,427.00 | 188.00 / 188.00 |
+| DeviceFingerprintWebsocketReuse/full-2 | 62,351.00 | 60,868.00 | -2.4% | 255,184.00 / 255,180.00 | 256.00 / 256.00 |
+| DeviceFingerprintWebsocketReuse/off-2 | 65,542.00 | 66,048.00 | +0.8% | 247,216.00 / 247,221.00 | 164.00 / 164.00 |
+| DeviceFingerprintWebsocketReuse/session-2 | 62,782.00 | 62,455.00 | -0.5% | 255,272.00 / 255,281.00 | 258.00 / 258.00 |
+| ResponsesEscapedCacheEvidence/escaped-2 | 260.90 | 422.10 | +61.8% | 64.00 / 160.00 | 4.00 / 10.00 |
+| ResponsesEscapedCacheEvidence/plain-2 | 173.60 | 154.10 | -11.2% | 0.00 / 0.00 | 0.00 / 0.00 |
+| ResponsesOriginalCacheEvidence/large/absent-2 | 1,979.00 | 1,986.00 | +0.4% | 0.00 / 0.00 | 0.00 / 0.00 |
+| ResponsesOriginalCacheEvidence/large/first-2 | 4,897.00 | 4,845.00 | -1.1% | 0.00 / 0.00 | 0.00 / 0.00 |
+| ResponsesOriginalCacheEvidence/large/last-2 | 8,938.00 | 6,835.00 | -23.5% | 0.00 / 0.00 | 0.00 / 0.00 |
+| ResponsesOriginalCacheEvidence/small/absent-2 | 30.39 | 32.94 | +8.4% | 0.00 / 0.00 | 0.00 / 0.00 |
+| ResponsesOriginalCacheEvidence/small/first-2 | 199.50 | 178.30 | -10.6% | 0.00 / 0.00 | 0.00 / 0.00 |
+| ResponsesOriginalCacheEvidence/small/last-2 | 224.30 | 193.60 | -13.7% | 0.00 / 0.00 | 0.00 / 0.00 |
+| SessionHTTPReceiver/device/fallback-2 | 342,989.00 | 345,511.00 | +0.7% | 3,134,610.00 / 3,136,680.00 | 499.00 / 499.00 |
+| SessionHTTPReceiver/device/plain-2 | 123,016.00 | 117,165.00 | -4.8% | 137,857.00 / 137,865.00 | 340.00 / 340.00 |
+| SessionHTTPReceiver/full/fallback-2 | 357,056.00 | 352,461.00 | -1.3% | 3,153,800.00 / 3,152,467.00 | 581.00 / 581.00 |
+| SessionHTTPReceiver/full/plain-2 | 130,508.00 | 124,735.00 | -4.4% | 151,879.00 / 151,830.00 | 408.00 / 407.00 |
+| SessionHTTPReceiver/off/fallback-2 | 342,441.00 | 343,362.00 | +0.3% | 3,131,664.00 / 3,130,925.00 | 475.00 / 475.00 |
+| SessionHTTPReceiver/off/plain-2 | 124,594.00 | 112,395.00 | -9.8% | 133,071.00 / 132,851.00 | 298.00 / 297.00 |
+| SessionHTTPReceiver/session/fallback-2 | 362,791.00 | 357,288.00 | -1.5% | 3,152,815.00 / 3,154,595.00 | 582.00 / 583.00 |
+| SessionHTTPReceiver/session/plain-2 | 126,757.00 | 123,889.00 | -2.3% | 151,778.00 / 151,929.00 | 410.00 / 409.00 |
+| BenchmarkManagerPickNextAndMarkResult1000-2 | 124,191.00 | 122,805.00 | -1.1% | 14,876.00 / 14,877.00 | 89.00 / 89.00 |
+| BenchmarkScheduler_TargetedMarkResultHighConcurrency-2 | 49,930.00 | 49,708.00 | -0.4% | 109,231.00 / 109,232.00 | 449.00 / 449.00 |

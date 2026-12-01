@@ -156,7 +156,7 @@ func (owner codexReplayOwner) sessionKey(ctx context.Context, from sdktranslator
 		h.Write(encoded[:])
 		io.WriteString(h, field)
 	}
-	for _, field := range [...]string{caller, owner.auth.ID, owner.route, executionID, kind, session, agent} {
+	for _, field := range [...]string{caller, owner.auth.ID, owner.route, executionID, kind, session, agent, owner.auth.CodexFileCredentialScope()} {
 		writeField(field)
 	}
 	if canonical != "" || parent != "" {

@@ -1,0 +1,27 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintWebsocketReuse/off-2         	     250	    160047 ns/op	       104.6 p50-us	       319.5 p95-us	      1304 p99-us	         0 redials	  247202 B/op	     164 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/device-2      	     250	    157267 ns/op	       102.3 p50-us	       301.9 p95-us	       509.0 p99-us	         0 redials	  249410 B/op	     188 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/session-2     	     250	    145235 ns/op	       114.6 p50-us	       298.6 p95-us	       433.4 p99-us	         0 redials	  255257 B/op	     258 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/full-2        	     250	    135903 ns/op	       111.8 p50-us	       277.8 p95-us	       386.5 p99-us	         0 redials	  255166 B/op	     256 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintWebsocketReuse/off-2         	     250	    122309 ns/op	        95.83 p50-us	       242.0 p95-us	       424.8 p99-us	         0 redials	  247206 B/op	     164 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/device-2      	     250	    120928 ns/op	       100.5 p50-us	       223.8 p95-us	       353.2 p99-us	         0 redials	  249409 B/op	     188 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/session-2     	     250	    518185 ns/op	       159.2 p50-us	      2272 p95-us	      6035 p99-us	         0 redials	  255254 B/op	     258 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/full-2        	     250	    207404 ns/op	       166.1 p50-us	       422.4 p95-us	       773.7 p99-us	         0 redials	  255153 B/op	     256 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexDeviceFingerprintWebsocketReuse/off-2         	     250	    102770 ns/op	        84.62 p50-us	       177.4 p95-us	       267.3 p99-us	         0 redials	  247201 B/op	     164 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/device-2      	     250	    104349 ns/op	        86.83 p50-us	       212.2 p95-us	       293.2 p99-us	         0 redials	  249410 B/op	     188 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/session-2     	     250	    115808 ns/op	        94.96 p50-us	       237.9 p95-us	       341.5 p99-us	         0 redials	  255262 B/op	     258 allocs/op
+BenchmarkCodexDeviceFingerprintWebsocketReuse/full-2        	     250	     87958 ns/op	        71.75 p50-us	       184.0 p95-us	       240.5 p99-us	         0 redials	  255157 B/op	     256 allocs/op
+PASS

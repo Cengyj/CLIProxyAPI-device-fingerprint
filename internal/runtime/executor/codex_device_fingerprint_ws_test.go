@@ -26,7 +26,7 @@ type codexDeviceWSFrame struct {
 	body       []byte
 }
 
-func newCodexDeviceWSServer(t *testing.T) (*httptest.Server, <-chan codexDeviceWSFrame, *atomic.Int32) {
+func newCodexDeviceWSServer(t *testing.T, handshakeReady ...chan<- struct{}) (*httptest.Server, <-chan codexDeviceWSFrame, *atomic.Int32) {
 	t.Helper()
 	frames := make(chan codexDeviceWSFrame, 32)
 	connections := new(atomic.Int32)
@@ -37,6 +37,9 @@ func newCodexDeviceWSServer(t *testing.T) (*httptest.Server, <-chan codexDeviceW
 			return
 		}
 		id := connections.Add(1)
+		for _, ready := range handshakeReady {
+			ready <- struct{}{}
+		}
 		defer func() {
 			if errClose := conn.Close(); errClose != nil {
 				t.Log(errClose)

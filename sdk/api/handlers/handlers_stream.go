@@ -596,6 +596,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	}
 
 	var bootstrapPayload []byte
+	var bootstrapPrior bool
 	bootstrapChunkIndex := 0
 	var bootstrapHistoryChunks [][]byte
 	var bootstrapStreamErr error
@@ -618,6 +619,10 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			}
 			if len(chunk.Payload) == 0 {
 				continue
+			}
+			if chunk.PriorResponse {
+				bootstrapPayload, bootstrapPrior = chunk.Payload, true
+				return
 			}
 			payload, deliverable, errMsg := transformStreamPayload(chunk.Payload, &bootstrapChunkIndex, bootstrapHistoryChunks)
 			if errMsg != nil {
@@ -698,6 +703,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		streamClosedBeforeRead = false
 		bootstrapStreamErr = nil
 		bootstrapPayload = nil
+		bootstrapPrior = false
 		bootstrapChunkIndex = 0
 		bootstrapHistoryChunks = nil
 		if responseSSEValidator != nil {
@@ -774,8 +780,25 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			return
 		}
 
+		deliverPrior := func(payload []byte) bool {
+			if deliver := interfaces.ResponsesWebsocketPriorFrameFromContext(ctx); deliver != nil {
+				if err := deliver(payload); err != nil {
+					completionOutcome = pluginapi.RequestCompletionFailed
+					completionStatus, completionErr = http.StatusBadGateway, err
+					_ = sendErr(executionErrorMessage(err))
+					return false
+				}
+			}
+			return true
+		}
 		chunkIndex := bootstrapChunkIndex
 		historyChunks := bootstrapHistoryChunks
+		if bootstrapPrior {
+			if !deliverPrior(bootstrapPayload) {
+				return
+			}
+			bootstrapPayload = nil
+		}
 		if bootstrapPayload != nil {
 			if okSendData := sendData(bootstrapPayload); !okSendData {
 				completionOutcome = pluginapi.RequestCompletionCanceled
@@ -820,6 +843,12 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 				return
 			}
 			if len(chunk.Payload) == 0 {
+				continue
+			}
+			if chunk.PriorResponse {
+				if !deliverPrior(chunk.Payload) {
+					return
+				}
 				continue
 			}
 			payload, deliverable, errMsg := transformStreamPayload(chunk.Payload, &chunkIndex, historyChunks)

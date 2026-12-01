@@ -22,12 +22,19 @@ import (
 // separately by the connection and registration guards.
 func prepareCodexWebsocketIdentity(ctx context.Context, policy helps.CodexDevicePolicy, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, sess *codexWebsocketSession, parentRoot helps.CodexSessionRoot) (codexWebsocketConversation, error) {
 	var snapshot codexWebsocketConversation
+	if !policy.Enabled {
+		return snapshot, nil
+	}
+	snapshot.protectHistory = true
+	parent := strings.TrimSpace(ojson.GetBytesNoCopy(req.Payload, "previous_response_id").String())
+	if sess.responseHistoryExpired(parent) {
+		return snapshot, &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true}
+	}
 	if !policy.SessionMode() {
 		return snapshot, nil
 	}
 	turn := codexLogicalTurn(ctx, req, opts)
 	snapshot.callerScope = codexFingerprintCallerScope(ctx, req, opts)
-	parent := strings.TrimSpace(ojson.GetBytesNoCopy(req.Payload, "previous_response_id").String())
 	appendOnSocket := cliproxyexecutor.RequiredUpstreamWebsocket(ctx) && ojson.GetBytesNoCopy(req.Payload, "type").String() == "response.append"
 	if parentRoot != (helps.CodexSessionRoot{}) {
 		turn.Root = parentRoot
@@ -49,6 +56,9 @@ func prepareCodexWebsocketIdentity(ctx context.Context, policy helps.CodexDevice
 // Rules may adjust a parent after preparation. A new reference needs proof on
 // this execution's connection and must agree with its already prepared root.
 func (c codexWebsocketConversation) checkFinalParent(sess *codexWebsocketSession, doc *ojson.Doc, source []byte) error {
+	if c.protectHistory && sess.responseHistoryExpired(strings.TrimSpace(doc.Get("previous_response_id").String())) {
+		return &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true}
+	}
 	if c.root == (helps.CodexSessionRoot{}) {
 		return nil
 	}

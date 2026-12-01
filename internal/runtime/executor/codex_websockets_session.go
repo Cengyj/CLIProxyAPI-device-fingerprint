@@ -97,11 +97,12 @@ type codexWebsocketSession struct {
 	activeDone         <-chan struct{}
 	activeCancel       context.CancelFunc
 	activeRegistration codexWebsocketRegistration // current request's selection, guarded by activeMu
+	activeReadBudget   *codexWebsocketReadBudget
 	terminalConn       *websocket.Conn
 	terminalErr        error
 
-	responseStateConn   *websocket.Conn
-	terminalResponseIDs map[string]struct{}
+	responseStateConn *websocket.Conn
+	terminalResponses codexTerminalHistory
 	// activeResponseID is the newest response known to run, or to have run,
 	// on responseStateConn. The read loop sets it on response.created and on
 	// the terminal event of that same response, before the payload is
@@ -139,10 +140,11 @@ type codexWebsocketDeviceSnapshot struct {
 // Conversation identity is separate from the file registration and final wire
 // identity. The socket retains only stable fields for its control frames.
 type codexWebsocketConversation struct {
-	callerScope string
-	root        helps.CodexSessionRoot
-	callScoped  bool
-	sessionIDs  helps.CodexDeviceSessionIDs
+	callerScope    string
+	root           helps.CodexSessionRoot
+	callScoped     bool
+	protectHistory bool
+	sessionIDs     helps.CodexDeviceSessionIDs
 }
 
 type codexWebsocketRegistration struct {
@@ -435,12 +437,32 @@ func (s *codexWebsocketSession) continuationRoot(parent, caller string) (helps.C
 	if !s.multipleRoots {
 		s.activeMu.Lock()
 		defer s.activeMu.Unlock()
-		_, ended := s.terminalResponseIDs[parent]
+		ended := s.terminalResponses.contains(parent)
 		if s.responseStateConn == s.conn && (ended || parent == s.activeResponseID) {
 			return s.device.root, s.device.root != (helps.CodexSessionRoot{})
 		}
 	}
 	return helps.CodexSessionRoot{}, false
+}
+
+// After bounded history loses an ID, a miss cannot authorize an incremental
+// request on this physical connection, including installation-only mode.
+func (s *codexWebsocketSession) responseHistoryExpired(parent string) bool {
+	if s == nil || parent == "" {
+		return false
+	}
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.conn == nil {
+		return false
+	}
+	if _, known := s.receivedRootLocked(parent); known {
+		return false
+	}
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	return s.responseStateConn == s.conn && s.terminalResponses.incomplete &&
+		!s.terminalResponses.contains(parent) && parent != s.activeResponseID
 }
 
 // Caller holds connMu. A control needs a receipt for the exact response:
@@ -473,8 +495,13 @@ func (s *codexWebsocketSession) interruptTarget(conn *websocket.Conn, targetID s
 	if s.terminalConn == conn && s.terminalErr != nil {
 		return s.device, s.terminalErr
 	}
-	if _, done := s.terminalResponseIDs[targetID]; done && s.responseStateConn == conn {
+	if s.responseStateConn == conn && s.terminalResponses.contains(targetID) {
 		return s.device, errCodexInterruptAlreadyTerminal
+	}
+	if s.responseStateConn == conn && s.terminalResponses.incomplete && targetID != s.activeResponseID {
+		// An evicted old target cannot fall through to local cancellation of
+		// a newer turn when this connection's active channel has been cleared.
+		return s.device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
 	}
 	if s.activeConn != conn || s.activeCh == nil {
 		return s.device, cliproxyexecutor.ErrNoActiveUpstreamWebsocket
@@ -511,7 +538,39 @@ type codexWebsocketRead struct {
 	conn    *websocket.Conn
 	msgType int
 	payload []byte
-	err     error
+	outcome *codexWebsocketReadOutcome
+}
+
+// Successful off-mode events need no outcome. A protected queue shares four
+// immutable observations; only a terminal transport error allocates its own.
+// Keeping cold state out of each slot also makes the shared read queue smaller.
+type codexWebsocketReadOutcome struct {
+	err                                   error
+	budget                                *codexWebsocketReadBudget
+	previouslyTerminal, historyIncomplete bool
+}
+
+func websocketReadError(conn *websocket.Conn, err error) codexWebsocketRead {
+	event := codexWebsocketRead{conn: conn}
+	if err != nil {
+		event.outcome = &codexWebsocketReadOutcome{err: err}
+	}
+	return event
+}
+
+func (e codexWebsocketRead) err() error {
+	if e.outcome == nil {
+		return nil
+	}
+	return e.outcome.err
+}
+
+func (e codexWebsocketRead) previouslyTerminal() bool {
+	return e.outcome != nil && e.outcome.previouslyTerminal
+}
+
+func (e codexWebsocketRead) historyIncomplete() bool {
+	return e.outcome != nil && e.outcome.historyIncomplete
 }
 
 func (s *codexWebsocketSession) setActive(conn *websocket.Conn, ch chan codexWebsocketRead) {
@@ -532,6 +591,7 @@ func (s *codexWebsocketSession) setActiveLocked(conn *websocket.Conn, ch chan co
 	s.activeConn = conn
 	s.activeCh = ch
 	s.activeRegistration = registration
+	s.activeReadBudget = nil
 	s.activeResponseID = ""
 	s.activeResponseTerminal = false
 	if conn != nil && ch != nil {
@@ -550,14 +610,22 @@ func (s *codexWebsocketSession) activateWithRegistration(conn *websocket.Conn, r
 		return nil
 	}
 	ch := make(chan codexWebsocketRead, 4096)
+	// The bound physical connection decides whether this attempt is protected.
+	// Shared transports (including xAI) retain their existing queue behavior.
+	s.connMu.Lock()
+	protected := s.conn == conn && s.device.policy.Enabled
+	s.connMu.Unlock()
 	s.activeMu.Lock()
 	defer s.activeMu.Unlock()
 	if s.terminalConn == conn && s.terminalErr != nil {
-		ch <- codexWebsocketRead{conn: conn, err: s.terminalErr}
+		ch <- websocketReadError(conn, s.terminalErr)
 		close(ch)
 		return ch
 	}
 	s.setActiveLocked(conn, ch, registration)
+	if protected {
+		s.activeReadBudget = newCodexWebsocketReadBudget()
+	}
 	return ch
 }
 
@@ -565,12 +633,15 @@ func (s *codexWebsocketSession) resetTerminalError(conn *websocket.Conn) {
 	if s == nil || conn == nil {
 		return
 	}
+	s.connMu.Lock()
+	protected := s.conn == conn && s.device.policy.Enabled
+	s.connMu.Unlock()
 	s.activeMu.Lock()
 	s.terminalConn = conn
 	s.terminalErr = nil
 	if s.responseStateConn != conn {
 		s.responseStateConn = conn
-		s.terminalResponseIDs = make(map[string]struct{})
+		s.terminalResponses = codexTerminalHistory{bounded: protected}
 	}
 	s.activeMu.Unlock()
 }
@@ -623,6 +694,7 @@ func (s *codexWebsocketSession) clearActive(conn *websocket.Conn, ch chan codexW
 	s.activeConn = nil
 	s.activeCh = nil
 	s.activeRegistration = codexWebsocketRegistration{}
+	s.activeReadBudget = nil
 	s.activeResponseID = ""
 	s.activeResponseTerminal = false
 	if s.activeCancel != nil {
@@ -1329,6 +1401,12 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 	if e == nil || sess == nil || conn == nil {
 		return
 	}
+	// configureConn initializes this before starting the reader. The history
+	// policy changes only when responseStateConn changes to a new physical
+	// connection; a mode change cannot rebind this reader's connection.
+	sess.activeMu.Lock()
+	protected := sess.responseStateConn == conn && sess.terminalResponses.bounded
+	sess.activeMu.Unlock()
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
 		msgType, payload, errRead := conn.ReadMessage()
@@ -1352,7 +1430,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 			}
 			ch, done := sess.activeForConn(conn)
 			if ch != nil {
-				invalidated = sendTerminalWebsocketRead(ch, done, codexWebsocketRead{conn: conn, err: errRead}, invalidate)
+				invalidated = sendTerminalWebsocketRead(ch, done, websocketReadError(conn, errRead), invalidate)
 				if sess.clearActive(conn, ch) {
 					close(ch)
 				}
@@ -1373,7 +1451,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 				invalidated := false
 				ch, done := sess.activeForConn(conn)
 				if ch != nil {
-					invalidated = sendTerminalWebsocketRead(ch, done, codexWebsocketRead{conn: conn, err: errBinary}, invalidate)
+					invalidated = sendTerminalWebsocketRead(ch, done, websocketReadError(conn, errBinary), invalidate)
 					if sess.clearActive(conn, ch) {
 						close(ch)
 					}
@@ -1386,9 +1464,13 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 			continue
 		}
 
+		previouslyTerminal, historyIncomplete := false, false
+		wirePayload := payload
 		payload = bytes.TrimSpace(payload)
+		var eventType, responseID, observationID string
+		var failure bool
 		if len(payload) > 0 {
-			eventType := strings.Clone(ojson.GetBytesNoCopy(payload, "type").String())
+			eventType = strings.Clone(ojson.GetBytesNoCopy(payload, "type").String())
 			if eventType != "" {
 				sess.setLastEventType(conn, eventType)
 			}
@@ -1405,50 +1487,71 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 			// id-less failure ends the running one. Success terminals only
 			// carry response.id, and one without an id is left unattributed,
 			// as before.
-			responseID := strings.Clone(ojson.GetBytesNoCopy(payload, "response.id").String())
-			if eventType == "response.created" {
-				if responseID != "" {
-					sess.activeMu.Lock()
-					if sess.responseStateConn == conn && sess.activeConn == conn && sess.activeCh != nil {
-						sess.activeResponseID = responseID
-						sess.activeResponseTerminal = false
-					}
-					sess.activeMu.Unlock()
-				}
-			} else if isTerminalEvent(eventType) {
-				failure := eventType == "error" || eventType == "response.failed"
-				if failure && responseID == "" {
-					responseID = strings.Clone(ojson.GetBytesNoCopy(payload, "response_id").String())
-				}
-				if responseID != "" || failure {
-					sess.activeMu.Lock()
-					if sess.responseStateConn == conn {
-						terminalID := responseID
-						if terminalID == "" {
-							// Id-less failure: the running response ended.
-							terminalID = sess.activeResponseID
-						}
-						if terminalID != "" && eventType != "error" {
-							// Match the pre-existing terminal-ID recording,
-							// which never covered error events.
-							sess.terminalResponseIDs[terminalID] = struct{}{}
-						}
-						if terminalID != "" && sess.activeResponseID == terminalID {
-							sess.activeResponseTerminal = true
-						}
-					}
-					sess.activeMu.Unlock()
-				}
+			responseID = strings.Clone(ojson.GetBytesNoCopy(payload, "response.id").String())
+			failure = eventType == "error" || eventType == "response.failed"
+			if failure && responseID == "" {
+				responseID = strings.Clone(ojson.GetBytesNoCopy(payload, "response_id").String())
+			}
+			// Nonterminal events can identify their owner with response_id,
+			// but that observation must not broaden the control-state ID
+			// contract above. Off does not need this additional lookup.
+			observationID = responseID
+			if protected && observationID == "" {
+				observationID = ojson.GetBytesNoCopy(payload, "response_id").String()
 			}
 		}
 
-		ch, done := sess.activeForConn(conn)
+		// Observe history, update control state, and select the recipient in
+		// one critical section. Off deltas retain their single delivery lock.
+		sess.activeMu.Lock()
+		if sess.responseStateConn == conn {
+			if protected {
+				previouslyTerminal = observationID != "" && sess.terminalResponses.contains(observationID)
+				historyIncomplete = sess.terminalResponses.incomplete
+			}
+			if eventType == "response.created" {
+				if responseID != "" && sess.activeConn == conn && sess.activeCh != nil && !previouslyTerminal {
+					sess.activeResponseID = responseID
+					sess.activeResponseTerminal = false
+				}
+			} else if isTerminalEvent(eventType) {
+				terminalID := responseID
+				if terminalID == "" && failure && !historyIncomplete {
+					// Before any history is lost, preserve the existing id-less
+					// failure contract. Afterwards attribution belongs to duplex.
+					terminalID = sess.activeResponseID
+				}
+				historyID := terminalID
+				if protected && observationID != "" && observationID != historyID {
+					// A terminal alias still proves a prior response for the
+					// observer without changing the active control ID contract.
+					historyID = strings.Clone(observationID)
+				}
+				if historyID != "" && eventType != "error" {
+					// Match the pre-existing terminal-ID recording,
+					// which never covered error events.
+					sess.terminalResponses.remember(historyID)
+				}
+				if terminalID != "" && sess.activeResponseID == terminalID {
+					sess.activeResponseTerminal = true
+				}
+			}
+		}
+		ch, done, budget := sess.activeCh, sess.activeDone, sess.activeReadBudget
+		if sess.activeConn != conn {
+			ch = nil
+		}
+		sess.activeMu.Unlock()
 		if ch == nil {
 			continue
 		}
+		if !budget.acquire(cap(wirePayload), done) {
+			continue
+		}
 		select {
-		case ch <- codexWebsocketRead{conn: conn, msgType: msgType, payload: payload}:
+		case ch <- codexWebsocketRead{conn: conn, msgType: msgType, payload: wirePayload, outcome: budget.observation(previouslyTerminal, historyIncomplete)}:
 		case <-done:
+			budget.release(cap(wirePayload))
 		}
 	}
 }
@@ -1506,8 +1609,12 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 		}
 	}
 	if lifecycle != nil {
-		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && cliproxyexecutor.IsUpstreamWebsocketTurnError(err) {
-			// The lost turn's attempt must survive to deliver its error to the client.
+		preserveAttempt := cliproxyexecutor.IsUpstreamWebsocketTurnError(err) ||
+			(!notify && err != nil && cliproxyexecutor.DownstreamWebsocket(turnContext))
+		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && preserveAttempt {
+			// The turn's attempt must survive to deliver and account for its error.
+			// Ending a retained lifecycle would otherwise cancel the buffered stream
+			// before the Manager receives an upstream credential failure.
 			owner.EndWebsocketTurn(turnContext, reason)
 		} else {
 			lifecycle.End(reason)

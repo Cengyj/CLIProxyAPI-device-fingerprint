@@ -860,7 +860,7 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 		ch := make(chan codexWebsocketRead, 1)
 		done := make(chan struct{})
 		invalidateCalls := 0
-		invalidated := sendTerminalWebsocketRead(ch, done, codexWebsocketRead{err: terminalErr}, func() {
+		invalidated := sendTerminalWebsocketRead(ch, done, websocketReadError(nil, terminalErr), func() {
 			invalidateCalls++
 		})
 		if invalidated {
@@ -870,8 +870,8 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 			t.Fatalf("invalidate calls = %d, want 0", invalidateCalls)
 		}
 		event := <-ch
-		if !errors.Is(event.err, terminalErr) {
-			t.Fatalf("terminal error = %v, want %v", event.err, terminalErr)
+		if !errors.Is(event.err(), terminalErr) {
+			t.Fatalf("terminal error = %v, want %v", event.err(), terminalErr)
 		}
 	})
 
@@ -883,7 +883,7 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 		result := make(chan bool, 1)
 
 		go func() {
-			result <- sendTerminalWebsocketRead(ch, done, codexWebsocketRead{err: terminalErr}, func() {
+			result <- sendTerminalWebsocketRead(ch, done, websocketReadError(nil, terminalErr), func() {
 				close(invalidateCalled)
 			})
 		}()
@@ -902,8 +902,8 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 		<-ch
 		select {
 		case event := <-ch:
-			if !errors.Is(event.err, terminalErr) {
-				t.Fatalf("terminal error = %v, want %v", event.err, terminalErr)
+			if !errors.Is(event.err(), terminalErr) {
+				t.Fatalf("terminal error = %v, want %v", event.err(), terminalErr)
 			}
 		case <-time.After(time.Second):
 			t.Fatal("timed out waiting for terminal read")
@@ -922,7 +922,7 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 		ch := make(chan codexWebsocketRead, 1)
 		ch <- codexWebsocketRead{payload: []byte("queued")}
 		done := make(chan struct{})
-		invalidated := sendTerminalWebsocketRead(ch, done, codexWebsocketRead{err: terminalErr}, func() {
+		invalidated := sendTerminalWebsocketRead(ch, done, websocketReadError(nil, terminalErr), func() {
 			close(done)
 		})
 		if !invalidated {

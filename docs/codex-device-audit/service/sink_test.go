@@ -141,6 +141,7 @@ func (s *receiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	for _, v := range tr.Events {
 		fmt.Fprintf(w, "data: %s\n\n", jsonBytes(v))
+		w.(http.Flusher).Flush()
 	}
 }
 func (s *receiver) accept(r *http.Request, raw []byte, ws bool) trace {

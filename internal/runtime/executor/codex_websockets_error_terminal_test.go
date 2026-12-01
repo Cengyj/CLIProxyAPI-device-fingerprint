@@ -105,8 +105,8 @@ func TestInterruptExecutionSessionErrorTerminalShapes(t *testing.T) {
 		t.Helper()
 		select {
 		case event := <-readCh:
-			if event.err != nil {
-				t.Fatal(event.err)
+			if event.err() != nil {
+				t.Fatal(event.err())
 			}
 			return event
 		case <-time.After(3 * time.Second):

@@ -173,3 +173,53 @@ func TestCodexFileCredentialSettingsReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexFileCredentialUpdateRejectsWrongLifetime(t *testing.T) {
+	for _, scenario := range []string{"member-replaced", "disabled", "replaced-by-api-key", "other-manager"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			m := NewManager(nil, nil, nil)
+			selected, err := m.Register(ctx, codexFileObservation())
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := selected.Clone()
+			switch scenario {
+			case "member-replaced":
+				next := selected.Clone()
+				next.Metadata["chatgpt_user_id"] = "new-member"
+				_, err = m.Update(ctx, next)
+			case "disabled":
+				_, _, err = m.Modify(ctx, selected.ID, selected.RegistrationEpoch, func(a *Auth) error {
+					a.Disabled = true
+					return nil
+				})
+			case "replaced-by-api-key":
+				_, err = m.Update(ctx, &Auth{ID: selected.ID, Provider: "codex", Metadata: map[string]any{"api_key": "test-key"}})
+			case "other-manager":
+				other := NewManager(nil, nil, nil)
+				old, err = other.Register(ctx, codexFileObservation())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, ok := m.GetByID(selected.ID)
+			if !ok || old.RegistrationEpoch != want.RegistrationEpoch {
+				t.Fatal("fixture requires distinct file registrations with equal epochs")
+			}
+			saves := 0
+			m.SetStore(&callbackAuthStore{save: func(*Auth) error { saves++; return nil }})
+			old.Label = "late SDK update"
+			_, err = m.Update(ctx, old)
+			got, ok := m.GetByID(selected.ID)
+			if err == nil || saves != 0 || !ok || got.Generation != want.Generation || got.Label != want.Label ||
+				got.IsActiveCodexFileCredential() != want.IsActiveCodexFileCredential() || got.CodexFileCredentialDone() != want.CodexFileCredentialDone() {
+				t.Fatalf("obsolete update: err=%v saves=%d generation=%d (want %d) label=%q lifetime-preserved=%v",
+					err, saves, got.Generation, want.Generation, got.Label, got.CodexFileCredentialDone() == want.CodexFileCredentialDone())
+			}
+			if scenario == "other-manager" && !old.IsActiveCodexFileCredential() {
+				t.Fatal("rejecting the update retired the independent manager's file")
+			}
+		})
+	}
+}

@@ -1,0 +1,19 @@
+=== RUN   TestRunningServiceConcurrentCallers
+=== RUN   TestRunningServiceConcurrentCallers/off
+=== RUN   TestRunningServiceConcurrentCallers/device
+=== RUN   TestRunningServiceConcurrentCallers/rollback
+--- PASS: TestRunningServiceConcurrentCallers (2.87s)
+    --- PASS: TestRunningServiceConcurrentCallers/off (0.48s)
+    --- PASS: TestRunningServiceConcurrentCallers/device (0.51s)
+    --- PASS: TestRunningServiceConcurrentCallers/rollback (0.30s)
+=== RUN   TestRunningServiceCallerOwnership
+=== RUN   TestRunningServiceCallerOwnership/off
+=== RUN   TestRunningServiceCallerOwnership/device
+=== RUN   TestRunningServiceCallerOwnership/session
+=== RUN   TestRunningServiceCallerOwnership/full
+--- PASS: TestRunningServiceCallerOwnership (8.08s)
+    --- PASS: TestRunningServiceCallerOwnership/off (1.69s)
+    --- PASS: TestRunningServiceCallerOwnership/device (2.80s)
+    --- PASS: TestRunningServiceCallerOwnership/session (2.04s)
+    --- PASS: TestRunningServiceCallerOwnership/full (1.55s)
+PASS

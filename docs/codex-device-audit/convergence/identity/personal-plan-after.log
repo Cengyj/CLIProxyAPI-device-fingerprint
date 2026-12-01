@@ -1,0 +1,59 @@
+=== RUN   TestCodexSessionSubjectAndRoot
+time="2026-11-30T18:31:25+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+time="2026-11-30T18:31:25+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-account-missing
+time="2026-11-30T18:31:25+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+time="2026-11-30T18:31:25+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+--- PASS: TestCodexSessionSubjectAndRoot (0.00s)
+=== RUN   TestCodexSessionSIWCAndControls
+time="2026-11-30T18:31:25+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-siwc-principal-missing
+--- PASS: TestCodexSessionSIWCAndControls (0.00s)
+=== RUN   TestCodexSessionSparseRenewalRequiresCurrentEvidence
+time="2026-11-30T18:31:25+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+--- PASS: TestCodexSessionSparseRenewalRequiresCurrentEvidence (0.00s)
+=== RUN   TestCodexSessionKnownPersonalAccountAcrossGrants
+--- PASS: TestCodexSessionKnownPersonalAccountAcrossGrants (0.00s)
+PASS
+ok  	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps	0.479s
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire/off
+    codex_session_bearer_plan_test.go:46: selected=metadata session=original installation=
+    codex_session_bearer_plan_test.go:46: selected=bearer-only session=original installation=
+    codex_session_bearer_plan_test.go:46: selected=other-account session=original installation=
+    codex_session_bearer_plan_test.go:46: selected=account-conflict session=original installation=
+    codex_session_bearer_plan_test.go:46: selected=plan-conflict session=original installation=
+    codex_session_bearer_plan_test.go:46: selected=stale-id-after-clear session=original installation=
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire/device
+    codex_session_bearer_plan_test.go:46: selected=metadata session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:31:30+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+    codex_session_bearer_plan_test.go:46: selected=bearer-only session=original installation=7f5a7a18-a5be-4ccb-9992-091a898abd6d
+    codex_session_bearer_plan_test.go:46: selected=other-account session=original installation=9980f960-70db-4d90-85cd-c127354683d0
+    codex_session_bearer_plan_test.go:46: selected=account-conflict session=original installation=d82894a4-d212-4a69-8383-b5c2b16b5457
+    codex_session_bearer_plan_test.go:46: selected=plan-conflict session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+    codex_session_bearer_plan_test.go:46: selected=stale-id-after-clear session=original installation=36ee5f3b-fb3c-4f11-9c83-56051e4b9615
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire/session
+    codex_session_bearer_plan_test.go:46: selected=metadata session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:31:30+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+    codex_session_bearer_plan_test.go:46: selected=bearer-only session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=7f5a7a18-a5be-4ccb-9992-091a898abd6d
+    codex_session_bearer_plan_test.go:46: selected=other-account session=4c42fb28-f977-4d7b-8d47-8c897697e220 installation=9980f960-70db-4d90-85cd-c127354683d0
+time="2026-11-30T18:31:30+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-conflicting-identity
+    codex_session_bearer_plan_test.go:46: selected=account-conflict session=original installation=d82894a4-d212-4a69-8383-b5c2b16b5457
+    codex_session_bearer_plan_test.go:46: selected=plan-conflict session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:31:30+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+    codex_session_bearer_plan_test.go:46: selected=stale-id-after-clear session=original installation=36ee5f3b-fb3c-4f11-9c83-56051e4b9615
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire/full
+    codex_session_bearer_plan_test.go:46: selected=metadata session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:31:30+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+    codex_session_bearer_plan_test.go:46: selected=bearer-only session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=7f5a7a18-a5be-4ccb-9992-091a898abd6d
+    codex_session_bearer_plan_test.go:46: selected=other-account session=4c42fb28-f977-4d7b-8d47-8c897697e220 installation=9980f960-70db-4d90-85cd-c127354683d0
+time="2026-11-30T18:31:30+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-conflicting-identity
+    codex_session_bearer_plan_test.go:46: selected=account-conflict session=original installation=d82894a4-d212-4a69-8383-b5c2b16b5457
+    codex_session_bearer_plan_test.go:46: selected=plan-conflict session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:31:30+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+    codex_session_bearer_plan_test.go:46: selected=stale-id-after-clear session=original installation=36ee5f3b-fb3c-4f11-9c83-56051e4b9615
+--- PASS: TestCodexSessionPersonalBearerPlanOnWire (0.01s)
+    --- PASS: TestCodexSessionPersonalBearerPlanOnWire/off (0.00s)
+    --- PASS: TestCodexSessionPersonalBearerPlanOnWire/device (0.00s)
+    --- PASS: TestCodexSessionPersonalBearerPlanOnWire/session (0.00s)
+    --- PASS: TestCodexSessionPersonalBearerPlanOnWire/full (0.00s)
+PASS
+ok  	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor	0.594s

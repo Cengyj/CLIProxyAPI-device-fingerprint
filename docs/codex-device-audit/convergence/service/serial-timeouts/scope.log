@@ -1,0 +1,6 @@
+=== RUN   TestRunningServiceCredentialLifecycle
+    service_test.go:110: model registration timed out; see server.log
+--- FAIL: TestRunningServiceCredentialLifecycle (39.79s)
+=== RUN   TestRunningServiceProviderScope
+--- PASS: TestRunningServiceProviderScope (10.91s)
+FAIL

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MoeForge/moego/json"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -218,8 +217,8 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 		if errRead != nil {
 			return nil, fmt.Errorf("codex executor: read credential file %s: %w", diskPath, errRead)
 		}
-		var diskMap map[string]any
-		if errUnmarshal := json.Unmarshal(existingBytes, &diskMap); errUnmarshal != nil || len(diskMap) == 0 {
+		diskMap, errUnmarshal := codexauth.DecodeFileMetadata(existingBytes)
+		if errUnmarshal != nil || len(diskMap) == 0 {
 			return nil, fmt.Errorf("codex executor: invalid credential JSON in %s: %w", diskPath, errUnmarshal)
 		}
 		diskBaseline = cloneSIWCMap(diskMap)
@@ -464,7 +463,11 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 				}
 			}
 		} else {
-			td, errOuter := svc.RefreshTokensWithRetry(ctx, outerRefreshToken, 3)
+			refreshCtx := ctx
+			if auth.CodexFileCredentialDone() != nil {
+				refreshCtx = codexauth.WithRefreshIdentity(ctx, auth.Metadata)
+			}
+			td, errOuter := svc.RefreshTokensWithRetry(refreshCtx, outerRefreshToken, 3)
 			if errOuter != nil {
 				outerErr = errOuter
 			} else if td != nil {
@@ -522,7 +525,11 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 	}
 
 	if needSIWC {
-		siwcTD, errSIWC := svc.RefreshSIWCTokensWithRetry(ctx, siwcRefreshToken, siwcClientID, siwcDeviceID, 3)
+		refreshCtx := ctx
+		if auth.CodexFileCredentialDone() != nil {
+			refreshCtx = codexauth.WithSIWCRefreshIdentity(ctx, existingSIWC)
+		}
+		siwcTD, errSIWC := svc.RefreshSIWCTokensWithRetry(refreshCtx, siwcRefreshToken, siwcClientID, siwcDeviceID, 3)
 		if errSIWC != nil {
 			siwcErr = errSIWC
 		} else if siwcTD != nil {
@@ -568,8 +575,8 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 		if errReadLatest != nil {
 			return auth, fmt.Errorf("codex executor: re-read credential file %s before write: %w", diskPath, errReadLatest)
 		}
-		var latestDisk map[string]any
-		if errUnmarshal := json.Unmarshal(latestBytes, &latestDisk); errUnmarshal != nil || len(latestDisk) == 0 {
+		latestDisk, errUnmarshal := codexauth.DecodeFileMetadata(latestBytes)
+		if errUnmarshal != nil || len(latestDisk) == 0 {
 			return auth, fmt.Errorf("codex executor: invalid credential JSON in %s before write: %w", diskPath, errUnmarshal)
 		}
 		mergedDisk := patch.Apply(latestDisk)

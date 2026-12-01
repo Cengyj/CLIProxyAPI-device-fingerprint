@@ -2,6 +2,14 @@
 
 The historical acceptance reports through commit `82a8e612` measured an earlier two-setting configuration. Use the configuration below for current installations.
 
+The current implementation review starts from a new frozen `aa960ef` working
+tree including its pre-existing changes. See [commercial readiness review](codex-device-audit/commercial-readiness/README.md)
+for the active evidence and release status. The [earlier working-tree audit](codex-device-audit/current-review/README.md)
+records registration isolation, response-specific control state and its own
+paired measurements; those results do not certify later changes.
+[Earlier working-tree revalidation](codex-device-audit/revalidation/README.md)
+describes an older source snapshot; its results do not certify the current tree.
+
 The first local acceptance report covers credential replacement, protocol replay,
 rollback and wire captures. The subsequent review covers concurrent cancellation,
 persistence compatibility and controlled service load. The third review covers legacy identity conflicts, WebSocket frame commitment, resolver performance and concurrent account isolation. [Initial acceptance](codex-device-audit/README.md) · [Second review](codex-device-audit/commercial/README.md) · [Third review](codex-device-audit/round3/README.md)
@@ -15,6 +23,30 @@ The single-setting review follows credential selection through model routing, re
 The file-credential review covers the current source checks, retirement handling,
 mixed-provider wire captures and load measurements. [Verification report](codex-device-audit/file-scope.md)
 
+## Converged WebSocket retention
+
+For eligible `device`, `session`, and `full` connections, exact terminal response
+history retains at most 4,096 IDs and 1 MiB of ID bytes per physical connection.
+Duplicate terminals do not extend retention. A parent outside retained evidence
+requires full context; an expired interrupt is rejected locally. Once history is
+incomplete, an unassignable failure closes the connection instead of attributing
+it to the current response. Credential 401/403/429 handling remains active.
+
+The read queue retains its 4,096 item limit and adds a 4 MiB byte budget. One
+larger event may occupy it alone; the reader and consumer may each hold another
+event. This is a queue bound, not a single-message or process-memory limit.
+At most 64 steering submissions may remain outstanding. Complete or resolve
+existing submissions before adding more; tool input and interrupt remain usable.
+
+Late frames retain their earlier response ownership through the stream bridge.
+Public WebSocket frames remain ordered and visible without changing the current
+response's tools, usage, instructions or terminal state. HTTP responses exclude
+frames from an earlier invocation. `off` retains the previous behavior.
+
+Both v8 and legacy YAML management saves reject newly introduced invalid modes.
+An unchanged historical invalid value may still be read or preserved; runtime
+parsing continues to fall back safely. The SDK `WriteConfig` API is unchanged.
+
 ## Scope and operation
 
 The Codex executor evaluates the selected upstream credential on Responses and
@@ -24,13 +56,30 @@ file provenance. A standalone API key, including one in auth JSON, and a
 runtime-only record are ineligible. The caller can authenticate to CPA with a
 CPA access key. Requests routed to another executor use that provider's policy.
 
-The default is `off`. The parser and management configuration API also accept
-`device`, `session` and `full`. Only the installation behavior described below is
-implemented consistently across eligible HTTP and WebSocket transports.
-`session` and `full` currently derive a session from the caller's input. Both
-can produce distinct threads on the same credential, HTTP body and header
-values can differ, and synchronous WebSocket requests omit the session rewrite.
-These settings do not guarantee one account-wide session or thread.
+The default is `off`. The authenticated management configuration editor can
+save all four modes. A file's nonblank `codex_device_fingerprint` overrides
+the global `oauth.providers.codex.device-fingerprint-mode`.
+
+| Effective mode | Installation | External session | External thread and window |
+|---|---|---|---|
+| `off` | Existing CPA behavior | Existing CPA behavior | Existing CPA behavior |
+| `device` | Stable installation ID | Existing CPA behavior, except ordinary native Responses HTTP header projection below | Same ordinary HTTP exception; body session/thread remain unchanged |
+| `session` | Same as device | Stable UUID for the selected account or workspace member | One thread per authenticated caller and original root conversation. Window is that thread plus `:0`. |
+| `full` | Same as device | Identical to session mode for this principal | Thread equals session across callers and conversations. Window is the session plus `:0`. |
+
+A stable installation override can be shared by two members. Each identifiable
+member still has a separate session. The derived session follows proven
+principal identity across token refresh, file moves and installation changes.
+The selected SIWC grant supplies its own identity evidence. Conflicting or
+insufficient principal evidence activates only the device behavior. The
+executor emits a rate-bounded reason without logging tokens or member names.
+
+Changing the downstream access credential can change the authenticated caller
+scope and therefore the thread in `session` mode. An SDK call without an
+authenticated scope receives a private root for that call. New requests lacking
+original session, thread and a caller-owned execution identifier also receive
+a temporary root. Retrying within CPA preserves the logical root and turn
+while deriving the wire identity from the newly selected credential.
 
 In `device` mode, each ordinary Codex OAuth Responses request writes its resolved
 installation ID into `client_metadata.x-codex-installation-id` and the
@@ -40,8 +89,11 @@ large integers and the order of valid turn header values are preserved.
 Duplicate device keys are normalized locally. A duplicate outer `client_metadata`
 key is rejected with HTTP 400 because the target object is ambiguous.
 
-In `device` mode, session, thread, window, turn, request ID, turn state, prompt cache key, message,
-tool, response, and continuation IDs are outside this module's mutation scope.
+In `device` mode, body session/thread/window/turn and prompt cache keys stay
+unchanged by convergence. Ordinary native Responses HTTP has an additional
+header projection; it must not be inferred from the generic device rule.
+Message, tool, response and continuation IDs are outside this module's
+mutation scope.
 "Off preserves behavior" means no additional changes relative to upstream CPA;
 CPA already performs its own request normalization.
 
@@ -81,7 +133,8 @@ UUIDv4:
 ```
 
 That UUID is an example, never a common default. Assigning the same explicit ID
-to two accounts intentionally removes automatic isolation between them. An ID
+to two accounts shares that installation value. Their sessions and execution
+ownership still follow their respective principals. An ID
 alone does not enable the feature. Set an account's
 `codex_device_fingerprint` to `off` to override global `device`.
 
@@ -98,8 +151,9 @@ The parser trims whitespace and ignores case. A nonempty attribute takes
 precedence over top-level file metadata. A missing, null or blank file setting
 inherits the global default. Unknown strings and malformed non-string overrides
 disable processing. Invalid explicit installation IDs fall through to the next
-identity source. The management response header lists accepted configuration
-values. The transport limitations above apply to both global and file settings.
+identity source. The authenticated management response header `X-CPA-Codex-Fingerprint-Modes`
+lists values the server accepts for configuration writes. Global and file
+settings use the same eligibility and wire rules.
 
 Ordinary OAuth requests need only the effective `device` mode to fill missing
 installation fields. The following rules apply before final administrator
@@ -123,6 +177,80 @@ header and only updates existing installation IDs in valid turn header values.
 API-key credentials bypass device processing. The global mode belongs under
 `oauth.providers.codex`. Credential-level settings are preserved by normal
 refresh and save operations.
+
+## Session and full carriers
+
+For **ordinary native Responses HTTP only**, with an eligible selected regular
+OAuth grant and an enabled mode, the built-in stage removes incoming
+`Session-Id`, `Session_id`, `Conversation_id`, `Thread-Id` and
+`X-Client-Request-Id`. A nonblank, unambiguous original string
+`prompt_cache_key`, authenticated caller and reliable selected principal produce
+an isolated conversation digest. In `device`, that digest supplies
+`Session_id` and `Conversation_id`; the other three stay absent. Without that
+evidence all five stay absent. In `session`/`full`, `Session-Id` and `Session_id`
+carry the public session, `Thread-Id` and `X-Client-Request-Id` carry the public
+thread, and `Conversation_id` is present only with the original-cache evidence.
+An identity downgrade supplies no public session or conversation digest.
+Resolved credential and model header rules still run afterwards.
+
+This projection is excluded from `off`, SIWC, compact, converted Chat/Messages,
+upstream WS and downstream WS falling back to HTTP. The original cache key is
+trimmed only for the conversation digest; the body-cache replacement below
+uses exact string equality. Neither a final payload rule nor a plugin's
+replacement body can create original-input evidence.
+
+| Upstream entry | Standalone headers | Flat `client_metadata` | Header and body turn objects |
+|---|---|---|---|
+| Native Responses over ordinary OAuth HTTP (JSON or SSE) | Fill installation, session, thread and window. Set `X-Client-Request-Id` to the public thread. Supported session aliases carry the same built-in value. | Fill `x-codex-installation-id`, `session_id`, `thread_id`, `x-codex-window-id` and `turn_id`. | Each existing valid object carries the public turn and its start time. |
+| Translated HTTP, native compact and public WS HTTP fallback | Fill installation, session, thread and window. | Fill installation, session, thread and window. Update existing `turn_id`. | Update each supported existing carrier and preserve its other members. |
+| Ordinary OAuth upstream WS | Prepare stable handshake fields with the first business frame. | Fill installation, session, thread and window per business frame. Update existing `turn_id`. | The handshake carries the first turn. Later frames carry their own turn and start time. |
+| Selected SIWC HTTP, compact and WS | Preserve the protocol's installation header boundary. Rewrite session/thread/window only in carriers the SIWC path already produces. | Update supported fields already present. | Rewrite supported members already present in valid carriers. |
+| WS steer and interrupt | Use the existing connection. | Update supported fields already present. | Update supported members already present. |
+
+For native Responses the root comes from the original flat session, body turn
+session, or inbound session headers, in that order. Hyphenated `Session-Id`
+precedes underscored `Session_id`. A thread-only root occupies a separate
+namespace. Verified WS continuation inherits its previously bound root.
+Claude Code sessions use their original Claude session source on the Messages
+entry. OpenAI Chat uses recognized original session, conversation or thread
+identifiers and their parent hints. A cache key or a per-request ID alone
+leaves the call anonymous. An anonymous root occupies only the lifetime of the logical call.
+When a Chat request supplies both `conversation` and `prompt_cache_key`, the
+conversation still establishes its root. Cache fields are excluded only from a
+private source-selection view; the outgoing cache key retains its normal value.
+That view also excludes account-level `metadata.user_id` when it would hide a
+legacy `conversation_id`, and excludes all duplicate occurrences of these
+non-conversation fields. The original request's duplicate-field handling is unchanged.
+
+A supported turn object carries `session_id`, `thread_id`, `window_id`,
+`turn_id` and integer `turn_started_at_unix_ms`. For native Responses over
+ordinary OAuth HTTP, CPA creates a UUIDv7 and records the current Unix
+milliseconds the first time it prepares public metadata for the call. Retrying
+or switching credentials reuses both. The next call generates a fresh turn
+even when the client repeats its turn ID. Omitted nested carriers stay absent.
+For translated requests, compact, WS and SIWC, a valid body-turn ID takes
+precedence over an existing flat turn ID and the inbound header turn. The body
+turn supplies the first choice for the start time.
+
+On the native ordinary HTTP path CPA rewrites the outgoing `prompt_cache_key`
+to the public session when the original cache key and original flat
+`client_metadata.session_id` are equal, nonblank strings and the ordinary cache
+candidate still has that value. The comparison includes leading and trailing
+whitespace. Duplicate cache or session fields supply no match evidence.
+The original request ID, turn, private session ownership and cache inputs
+remain available to the gateway. Payload defaults inspect the pre-built-in source field,
+so a default can replace a newly filled field. Explicit overrides and filters
+apply to the prepared body. Resolved credential header rules precede model
+header rules. A deliberately one-sided rule can leave different final values
+in the header and body. Compression fallback sends the finalized body again
+with its finalized identity headers.
+
+Managed session instructions in `session` and `full` also bind their baseline
+to the authenticated caller, original session, selected credential registration,
+execution instance and parent/agent scope. After upgrading, an existing
+`cpa_session_instructions: reuse` that lacks an owned baseline receives the
+existing missing-baseline response. Send `start` with the complete instructions
+to establish the new baseline.
 
 ## Identity selection and stability
 
@@ -193,8 +321,9 @@ Normal account-derived IDs survive token refresh, email removal, credential obje
 replacement, file renaming and process restart when account identity is unchanged.
 Each automatic Codex executor shares at most 512 recent identity hints between
 its HTTP and WS implementations in a mutex-protected LRU.
-Hint ownership uses the exact credential record ID and registration epoch, so
-records whose IDs differ only in whitespace do not borrow each other's hints.
+Hint ownership uses the exact credential record ID, registration epoch and
+private registration scope. Different Managers and registrations cannot borrow
+each other's hints, including records whose IDs differ only in whitespace.
 This does not change the existing auth-ID fallback seed normalization.
 There are no token caches, background workers, database changes or per-request
 credential writes. Hints fill temporarily missing fields only for a compatible
@@ -235,7 +364,11 @@ subject. The subject guard prevents an authenticated socket from being reused fo
 a different account or Team member even when an administrator assigns the same
 public UUID or filters all device fields. It does not change public UUID derivation
 or make shared administrator UUIDs automatically isolated. If metadata cannot
-reveal a subject change, the guard cannot infer one from unchanged auth/device IDs. It ignores turn/session/thread/cache fields.
+reveal a subject change, the guard cannot infer one from unchanged auth/device IDs.
+In session/full modes it also binds the final stable session, thread and window
+fields actually sent in the handshake. Turn ID and start time participate in the
+handshake-to-first-frame check, then may change on subsequent business frames.
+Cache keys are not part of the fingerprint connection identity.
 Missing device fields impose no new identity and do not generate random reconnects.
 Removing a configured handshake header does not unsend it on a retained socket;
 the next fresh handshake omits it. End the session/restart to require immediate
@@ -260,6 +393,43 @@ control fields, and does not acquire ordinary payload rules. Device values first
 presented by an interrupt are bound under the connection lock before sending,
 so later business frames cannot silently adopt a different identity. Ambiguous configured
 control identities are rejected rather than sent on an incompatible connection.
+Enabled `device`/`session`/`full` connections retain exact terminal response
+membership for at most **4,096 IDs and 1 MiB of ID bytes, whichever fills first**.
+This is a FIFO window, not a TTL. Repeated terminal events do not extend an
+ID's retention while it remains in the window. A terminal ID seen again after
+eviction may be recorded as a new receipt; it still cannot take ownership of a
+different active response. It is independent of the 16 response-settings and 64 root-receipt
+windows. The latest-response continuation chain remains usable indefinitely;
+when an old parent can no longer be proven, resend the full conversation without
+`previous_response_id`. An expired interrupt target is rejected locally and never
+forwarded or used to cancel the current response. Once history is incomplete,
+a failure that could belong either to an evicted response or a pending request
+is forwarded and terminates the connection with a connection-scoped error instead
+of guessing ownership. Credential-wide 401/403/429 handling still takes priority.
+Default/off and ineligible credentials keep the existing history behavior.
+
+Enabled connections also cap queued upstream event buffers at 4 MiB, while
+retaining the existing 4,096-item limit. A larger single event occupies the byte
+budget alone; it is not truncated or rejected. The reader and consumer can each
+hold one additional event, so this is a queue amplification limit, not a maximum
+message size or a process memory limit. Backpressure can delay reading upstream
+keepalives while a downstream consumer is stalled. Cancellation releases the
+queue wait. At most 64 steering submissions may remain unacknowledged or accepted
+without a completed successor. A further submission receives a local
+`too_many_pending_steers` error correlated with its `event_id`, without an
+upstream send. Tool continuations and interrupts remain available to finish the
+existing operations and restore capacity. Repeated accepted receipts do not reset
+an existing successor or resurrect an operation without a pending submission.
+
+Duplex connection templates retain model, headers, policy and instruction settings,
+not the initial request body. Pending/current requests retain their bodies until
+completion; then only the bounded response-settings snapshot remains. For enabled
+connections, original fingerprint evidence is released after `response.created`
+has been delivered, when bootstrap retry and HTTP fallback are no longer possible.
+The manager's stream-result accounting may still retain the inbound request until
+stream termination for affinity selection and result-policy callbacks; this change
+does not remove that existing callback contract.
+
 An independent duplex local-summary HTTP request resolves its own attempt policy;
 its synthetic-parent append returns to the frozen WS policy and still passes the
 final business barrier. An incompatible new explicit identity requires replay.
@@ -270,9 +440,56 @@ alongside connection state. Existing lock order, lifecycle End/close-once behavi
 and liveness deadlines are preserved; no post-connect timeout was added.
 
 Hot reload applies to new HTTP requests and ordinary WS requests at a reconnectable
-boundary. An active duplex keeps its device snapshot. Restart operationally when all
-connections must switch together. Turning mode off restores existing CPA behavior,
-not removal of CPA cloaking; an active duplex must end or be restarted to switch.
+boundary. Changing a file credential's effective mode also retires its previous
+lifetime, including an active duplex: subsequent frames require replay on a new
+connection instead of continuing under the old policy. An explicit file override
+whose effective mode is unchanged keeps its existing snapshot and connection.
+The registration and grant versions remain intact so an already successful token
+rotation can still be saved without restoring the retired dispatch. Turning mode
+off restores existing CPA behavior, not removal of CPA cloaking.
+
+## Refresh recovery and dispatch lifetime
+
+Queued refresh jobs carry the file lifetime and credential version observed when
+scheduled. The worker checks them before execution and again after acquiring its
+refresh lock, then checks whether refresh is still due. A queued job cannot adopt
+a replacement member simply because the record ID or refresh grant is unchanged.
+
+New refresh receipts bind recovery to a digest of the initiating subject evidence.
+This binding is separate from the grant consumption key: changing local subject
+metadata must never authorize sending an already consumed grant again. Outer
+OAuth and SIWC bind their own selected metadata independently; SIWC includes its
+historical `access` bearer alias. A successful refresh may legitimately return a
+new subject, so recovery validates the initiating identity before adopting the
+returned identity. Sparse receipt chains retain established evidence.
+
+Within one process, overlapping refresh attempts coordinate consumption by
+client ID and grant, independently of caller identity. Each participating store
+records its own outcome before its caller adopts the result. Matching identity
+and grant partitions may copy the original receipt chain without re-encoding it;
+a different identity or partition receives only a secret-free consumed-outcome
+record and cannot adopt the credentials. New typed receipts also record
+`token_kind` so later recovery cannot cross OAuth/SIWC partitions. Existing
+receipts without this marker retain their previous decoding compatibility.
+
+The coordinator releases its state after all overlapping participants finish.
+Independent stores used at different times, different starting grants in a
+receipt chain, and separate processes need a shared authoritative journal to
+coordinate consumption. Copying an old refresh grant into another independent
+store is not a supported way to share one-use credentials.
+
+A present but malformed identity binding is rejected without deleting the
+consumption record or retrying the grant. Receipt completion has its own bounded
+context so a caller cancellation need not lose a successful rotation. File
+persistence still depends on the configured store completing its synchronous
+operation; a timeout does not make an uninterruptible store or file lock cancellable.
+
+A confirmed true-duplex stream releases the initial HTTP-fallback tool plan.
+It keeps response-owned tool tracking, rather than retaining an unused plan for
+the lifetime of the socket. When an upstream stream has already delivered its
+error, the public WS bridge allows that error to reach credential accounting
+before releasing its attempt. Independent disconnect subscribers and idle-reader
+notifications retain their existing behavior.
 
 ## Routes and limits
 

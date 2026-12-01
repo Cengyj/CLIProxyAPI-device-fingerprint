@@ -1,6 +1,7 @@
 package cliproxy
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -169,6 +170,52 @@ func TestCodexDeviceFingerprintMember401AfterRegistrationChange(t *testing.T) {
 			if retry || after.RejectedAccessToken != "" {
 				t.Fatal("the previous registration's 401 reached the replacement member")
 			}
+		})
+	}
+}
+
+func TestCodexFileCredentialLate401AfterWatcherReplacement(t *testing.T) {
+	for _, reuseBearer := range []bool{true, false} {
+		t.Run(fmt.Sprintf("same-bearer=%t", reuseBearer), func(t *testing.T) {
+			h := newServiceDeviceHarness(t, false, "device")
+			a := reloadMemberAuth("A")
+			if err := a.Set("refresh_token", "synthetic-old-grant"); err != nil {
+				t.Fatal(err)
+			}
+			h.loadAuth(a)
+			manager := h.service.coreManager
+			old, ok := manager.GetByID(h.authID)
+			if !ok {
+				t.Fatal("missing selected member")
+			}
+			exec, _ := manager.Executor("codex")
+			h.nextHTTPStatus.Store(http.StatusUnauthorized)
+			_, unauthorized := exec.ExecuteStream(t.Context(), old, coreexecutor.Request{Model: serviceDeviceModel, Payload: []byte(reloadRequest)}, h.options())
+			if unauthorized == nil {
+				t.Fatal("expected peer rejection")
+			}
+			checkReloadWire(t, "rejected-member", h.capture(), "A", "2d1c341a-5607-4894-ae5e-6cf59c2e7dde")
+
+			b := reloadMemberAuth("B")
+			alias := "B"
+			if reuseBearer {
+				alias = "A"
+				if err := b.Set("access_token", "audit-a"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.loadAuth(b)
+			current, ok := manager.GetByID(h.authID)
+			if !ok || current.RegistrationEpoch != old.RegistrationEpoch || !old.IsRetiredCodexFileCredential() {
+				t.Fatal("expected a new file lifetime in the same registration epoch")
+			}
+			_, retry := manager.RefreshAfterUnauthorized(t.Context(), old, unauthorized, reuseBearer)
+			after, _ := manager.GetByID(h.authID)
+			t.Logf("late 401: epoch=%d retry=%t rejected=%t", after.RegistrationEpoch, retry, after.RejectedAccessToken != "")
+			if retry || after.RejectedAccessToken != "" {
+				t.Fatal("retired file rejection affected its replacement")
+			}
+			checkReloadWire(t, "replacement-after-late-401", h.run(t.Context(), reloadRequest), alias, reloadMemberBID)
 		})
 	}
 }

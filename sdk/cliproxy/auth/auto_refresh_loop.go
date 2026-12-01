@@ -30,9 +30,12 @@ type authAutoRefreshLoop struct {
 	jobs   chan *authRefreshJob
 }
 
+type codexScheduledRefreshKey struct{}
+
 type authRefreshJob struct {
 	id                string
 	registrationEpoch uint64
+	fileSnapshot      *Auth
 	pendingUntil      time.Time
 	loop              *authAutoRefreshLoop
 	running           bool // guarded by manager.mu
@@ -101,7 +104,11 @@ func (l *authAutoRefreshLoop) worker(ctx context.Context) {
 				continue
 			}
 			if l.manager.beginRefreshJob(ctx, job) {
-				_, _ = l.manager.refreshAuthForRequestAtEpoch(ctx, job.id, "", job.registrationEpoch)
+				if job.fileSnapshot != nil {
+					_, _ = l.manager.refreshAuthForRequestAtFileVersion(context.WithValue(ctx, codexScheduledRefreshKey{}, job), job.id, "", job.registrationEpoch, job.fileSnapshot.CredentialVersion, job.fileSnapshot)
+				} else {
+					_, _ = l.manager.refreshAuthForRequestAtEpoch(ctx, job.id, "", job.registrationEpoch)
+				}
 			}
 			l.manager.finishRefreshJob(job, time.Time{}, false)
 		}

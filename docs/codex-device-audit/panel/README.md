@@ -2,7 +2,9 @@
 
 2026-11-30，从后端 `f45f577bdb4279072ce973f6e1c5f6b5dc460058` 和独立管理前端 v1.29.2（`3866a16878b04c19627ef0db06a33f5cd79878cf`）开始，两处初始 Git 状态均干净。已运行的旧后端镜像为 `cpa-local/cliproxyapi:device-82a8e6125544`。只读请求本地端口 8318 的 `/management.html`，其 SHA-256、容器现有静态文件和官方 v1.29.2 资产三者均为 `b1b2785807c91cfea418fb0ae36607405140c639deef993174d62ba6cd6bcd74`。新产物在另起的网络隔离服务验收。[官方发布记录](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/tag/v1.29.2)
 
-## 交付范围
+上述提交和下表是当时的面板实验记录。当前后端可保存四档，当前行为及接收端结果见[会话收敛验收](../convergence/README.md)。
+
+## 当时的交付范围
 
 | 选项 | 状态 | 实际行为 |
 |---|---|---|

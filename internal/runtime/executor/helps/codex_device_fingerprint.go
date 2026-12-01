@@ -116,6 +116,7 @@ func (i codexDeviceAccount) clone() codexDeviceAccount {
 type codexDeviceCacheKey struct {
 	id                string
 	registrationEpoch uint64
+	fileScope         string
 }
 
 type codexDeviceCacheEntry struct {
@@ -198,21 +199,7 @@ func (r *CodexDeviceResolver) RetiredAttempt(cfg *config.Config, auth *cliproxya
 }
 
 func codexDeviceEffectiveMode(cfg *config.Config, auth *cliproxyauth.Auth) (string, bool) {
-	const key = "codex_device_fingerprint"
-	raw := strings.TrimSpace(auth.Attributes[key])
-	if raw == "" {
-		if value, present := auth.Metadata[key]; present && value != nil {
-			mode, ok := value.(string)
-			if !ok {
-				return "off", false
-			}
-			raw = strings.TrimSpace(mode)
-		}
-	}
-	if raw == "" && cfg != nil {
-		raw = cfg.Codex.DeviceFingerprintMode
-	}
-	return config.ParseCodexDeviceFingerprintMode(raw)
+	return cliproxyauth.CodexDeviceFingerprintMode(cfg, auth)
 }
 
 func codexDeviceGrantIdentity(auth *cliproxyauth.Auth) (idToken string, memberCleared bool) {
@@ -250,26 +237,38 @@ func (r *CodexDeviceResolver) resolveEnabled(auth *cliproxyauth.Auth, useSIWC bo
 	}
 	_, tokenPresent := auth.Metadata["id_token"]
 	idToken, memberCleared := codexDeviceGrantIdentity(auth)
-	identity := r.accountIdentity(auth, idToken, memberCleared)
+	tokens := codexDeviceGrantTokens(bearer, idToken)
+	// Session policies need complete plan evidence as well as socket claims.
+	// Decode it first so both consumers share a successful parse. Device-only
+	// attempts retain their lightweight subject-only path.
+	if !useSIWC && (mode == CodexDeviceModeSession || mode == CodexDeviceModeFull) {
+		tokens.parseClaims()
+	}
+	identity := r.accountIdentity(auth, &tokens[1], memberCleared)
 	if siwcBearer != "" {
 		// The outer bearer still guards cached member hints. Only the
 		// selected nested tokens contribute to the socket subject.
-		idToken = ""
+		tokens[1] = codexDeviceToken{}
 	}
-	subjects, hasSubject := codexSocketTokenSubjects(bearer, idToken)
+	subjects, hasSubject := tokens.socketSubjects()
 	// Registration and version tracking use the exact record ID. Trimming here
 	// would let distinct records borrow each other's cached member hints.
-	key := codexDeviceCacheKey{id: auth.ID, registrationEpoch: auth.RegistrationEpoch}
+	key := codexDeviceCacheKey{id: auth.ID, registrationEpoch: auth.RegistrationEpoch, fileScope: auth.CodexFileCredentialRegistrationScope()}
 	identity = r.remember(key, auth.CredentialVersion, auth.Generation, identity, subjects[0], tokenPresent && identity.account == "", memberCleared)
 	policy := CodexDevicePolicy{Enabled: true, Mode: mode, SIWC: useSIWC, RegularOAuthResponses: !useSIWC && route == "/responses"}
 	if siwcBearer != "" {
 		siwcIDToken, _ := siwc["id_token"].(string)
-		policy.credentialSubject = codexSIWCSocketSubject(siwcBearer, siwcIDToken)
+		tokens = codexDeviceGrantTokens(siwcBearer, siwcIDToken)
+		if policy.SessionMode() {
+			tokens.parseClaims()
+		}
+		subjects, hasSubject = tokens.socketSubjects()
+		policy.credentialSubject = codexSocketSubjectDigest(subjects, siwcBearer, !hasSubject)
 	} else {
 		policy.credentialSubject = identity.subject(bearer, subjects, hasSubject, memberCleared)
 	}
 	if policy.SessionMode() {
-		policy.stablePrincipal = r.stablePrincipal(auth, subjects, memberCleared, useSIWC, siwc, bearer, idToken)
+		policy.stablePrincipal = r.stablePrincipal(auth, subjects, memberCleared, useSIWC, &tokens)
 		if policy.stablePrincipal != ([sha256.Size]byte{}) {
 			policy.sessionID = codexDeviceStableSessionUUID(policy.stablePrincipal)
 		} else {
@@ -336,39 +335,8 @@ func (i codexDeviceAccount) workspacePlan() bool {
 	}
 }
 
-// Bind only the selected SIWC credentials. A bearer that names its issuer,
-// subject, workspace and member owns the socket identity. A consistent optional
-// ID token must not change that identity by being omitted on a normal renewal.
-func codexSIWCSocketSubject(bearer, idToken string) [32]byte {
-	subjects, hasSubject := codexSocketTokenSubjects(bearer, idToken)
-	// With no identifiable member, only the same bearer can reuse the socket.
-	// Still include any known workspace so two workspace selections stay apart.
-	return codexSocketSubjectDigest(subjects, bearer, !hasSubject)
-}
-
-func codexSocketTokenSubjects(bearer, idToken string) ([2]codexauth.JWTSubject, bool) {
-	var access, id codexauth.JWTSubject
-	var hasAccessSubject, hasIDSubject bool
-	if strings.Contains(bearer, ".") {
-		access, hasAccessSubject = codexauth.ParseJWTSubject(bearer)
-	}
-	if strings.Contains(idToken, ".") {
-		id, hasIDSubject = codexauth.ParseJWTSubject(strings.TrimSpace(idToken))
-	}
-	complete := access.Issuer != "" && access.Subject != "" && access.Account != "" && access.User != ""
-	consistent := (id.Issuer == "" || id.Issuer == access.Issuer) &&
-		(id.Subject == "" || id.Subject == access.Subject) &&
-		(id.Account == "" || id.Account == access.Account) &&
-		(id.User == "" || id.User == access.User)
-	if complete && consistent {
-		id = codexauth.JWTSubject{}
-	}
-	// Incomplete or conflicting claims retain both tokens' identity dimensions.
-	return [2]codexauth.JWTSubject{access, id}, hasAccessSubject || hasIDSubject
-}
-
 // accountIdentity reads only explicit metadata and token claims, never parser defaults.
-func (r *CodexDeviceResolver) accountIdentity(auth *cliproxyauth.Auth, idToken string, memberCleared bool) codexDeviceAccount {
+func (r *CodexDeviceResolver) accountIdentity(auth *cliproxyauth.Auth, idToken *codexDeviceToken, memberCleared bool) codexDeviceAccount {
 	// Match the executor's selected OAuth account header when metadata has it.
 	// Explicit device overrides and mode use the separate Attributes-first rule.
 	account := codexDeviceMetadataString(auth, "account_id")
@@ -387,8 +355,8 @@ func (r *CodexDeviceResolver) accountIdentity(auth *cliproxyauth.Auth, idToken s
 	}
 	// Full claims are a fallback for missing public installation inputs.
 	// The independently selected socket subject still reads its identity claims.
-	if idToken != "" && (identity.account == "" || identity.plan == "" || identity.user == "" && !memberCleared) {
-		claims, errParse := codexauth.ParseJWTToken(idToken)
+	if idToken != nil && idToken.raw != "" && (identity.account == "" || identity.plan == "" || identity.user == "" && !memberCleared) {
+		claims, errParse := idToken.claims()
 		if errParse != nil {
 			r.warn(codexDeviceWarnJWT, "unreadable-id-token")
 		} else if claims != nil {
@@ -625,6 +593,8 @@ func (r *CodexDeviceResolver) storeIdentityLocked(element *list.Element, key cod
 func codexDeviceEvictionBit(key codexDeviceCacheKey) uint16 {
 	var scratch [64]byte
 	buf := strconv.AppendUint(scratch[:0], key.registrationEpoch, 10)
+	buf = append(buf, 0)
+	buf = append(buf, key.fileScope...)
 	buf = append(buf, 0)
 	sum := sha256.Sum256(append(buf, key.id...))
 	return uint16(sum[0])<<8 | uint16(sum[1])

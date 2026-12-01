@@ -66,8 +66,8 @@ func PersistCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, e
 				}
 				return fmt.Errorf("auth filestore: read refresh source failed: %w", errRead)
 			}
-			var diskMap map[string]any
-			if errUnmarshal := json.Unmarshal(existing, &diskMap); errUnmarshal != nil || diskMap == nil {
+			diskMap, errUnmarshal := codex.DecodeFileMetadata(existing)
+			if errUnmarshal != nil || diskMap == nil {
 				return fmt.Errorf("auth filestore: invalid refresh source JSON")
 			}
 			merged := auth.CodexRefreshPatch.Apply(diskMap)
@@ -115,8 +115,8 @@ func PersistCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, e
 			return true, errSave
 		}
 		if persistedBytes, errReadPersisted := os.ReadFile(path); errReadPersisted == nil && len(persistedBytes) > 0 {
-			var diskMap map[string]any
-			if errUnmarshal := json.Unmarshal(persistedBytes, &diskMap); errUnmarshal == nil && len(diskMap) > 0 {
+			diskMap, errUnmarshal := codex.DecodeFileMetadata(persistedBytes)
+			if errUnmarshal == nil && len(diskMap) > 0 {
 				auth.Metadata = diskMap
 				NormalizeCredentialMetadata(auth.Metadata)
 				synchronizeCodexIdentityAttributes(auth)
@@ -143,8 +143,7 @@ func PersistCodexAuthFile(ctx context.Context, path string, auth *Auth) (bool, e
 				return fmt.Errorf("auth filestore: credential source removed: %w", errRead)
 			}
 			if errRead == nil {
-				var diskMap map[string]any
-				errUnmarshal := json.Unmarshal(existing, &diskMap)
+				diskMap, errUnmarshal := codex.DecodeFileMetadata(existing)
 				if requireExisting && (errUnmarshal != nil || len(diskMap) == 0) {
 					return fmt.Errorf("auth filestore: invalid credential source JSON")
 				}

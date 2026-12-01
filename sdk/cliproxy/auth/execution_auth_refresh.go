@@ -130,6 +130,9 @@ func (m *Manager) withExecutionAuthRefresh(ctx context.Context, opts executionAu
 			}
 			return nil, fmt.Errorf("refresh %s auth: stale registration epoch %d != %d", prepareProviderLabel(auth.Provider), auth.RegistrationEpoch, latest.RegistrationEpoch)
 		}
+		if !matchesCodexFileLifetime(auth, latest) {
+			return nil, errVerifyCredentialSuperseded
+		}
 		if opts.expectedEpoch != 0 && latest.RegistrationEpoch != opts.expectedEpoch {
 			return nil, errVerifyCredentialSuperseded
 		}
@@ -183,7 +186,7 @@ func (m *Manager) withExecutionAuthRefresh(ctx context.Context, opts executionAu
 
 		// A successful refresh may have rotated upstream tokens after caller cancellation.
 		// Commit with context values intact while preserving epoch and version checks.
-		saved, committed, baseSuperseded, errUpdate := m.updateRefreshedAuthWithStatus(context.WithoutCancel(callCtx), base, updated)
+		saved, committed, baseSuperseded, errUpdate := m.updateInternalWithStatus(context.WithoutCancel(callCtx), base, updated, updateModeRefresh, false, auth)
 		if errUpdate != nil {
 			log.WithFields(log.Fields{"auth_id": base.ID, "credential": base.ID, "provider": base.Provider}).Warnf("persist refreshed auth %s (%s) failed: %v", base.Provider, base.ID, errUpdate)
 			if strictVersion && strings.Contains(errUpdate.Error(), "stale registration epoch") {
@@ -196,6 +199,9 @@ func (m *Manager) withExecutionAuthRefresh(ctx context.Context, opts executionAu
 				return nil, errVerifyCredentialRemoved
 			}
 			return nil, fmt.Errorf("refresh %s auth: credential removed during refresh", prepareProviderLabel(base.Provider))
+		}
+		if !matchesCodexFileLifetime(auth, saved) {
+			return nil, errVerifyCredentialSuperseded
 		}
 		if strictVersion {
 			if !committed || baseSuperseded {

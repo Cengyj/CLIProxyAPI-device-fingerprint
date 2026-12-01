@@ -23,7 +23,13 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+type responsesWebsocketPriorFrame struct {
+	payload []byte
+	ack     chan error
+}
+
 type responsesWebsocketForwardOptions struct {
+	priorFrames              <-chan responsesWebsocketPriorFrame
 	preserveCompletionOutput func() bool
 	duplexStream             func() bool
 	toolPlan                 *responsesWebsocketToolPlan
@@ -55,6 +61,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 	// completion bookkeeping.
 	turnEnded := false
 	responseStarted := false
+	activeResponseID := ""
 	completedOutput := []byte("[]")
 	completedResponseID := ""
 	outputItemsByIndex := make(map[int64][]byte)
@@ -125,6 +132,15 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 
 	for {
 		select {
+		case frame := <-opts.priorFrames:
+			markAPIResponseTimestamp(c)
+			markDownstreamCommitted()
+			err := writeResponsesWebsocketPayload(writer, wsTimelineLog, frame.payload, time.Now())
+			frame.ack <- err
+			if err != nil {
+				cancel(err)
+				return completedOutput, completedResponseID, sortedStringSet(pendingToolCallIDs), nil, err
+			}
 		case interruptPayload := <-localFrames:
 			if turnEnded {
 				// The frame was claimed before the terminal payload landed, so
@@ -222,12 +238,29 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 			payloads := websocketJSONPayloadsFromChunk(chunk)
 			for i := range payloads {
 				eventType := ojson.GetBytesNoCopy(payloads[i], "type").String()
+				privateDuplex := false
+				switch eventType {
+				case "response.created", "response.in_progress", "response.queued", "response.completed", "response.done", "response.incomplete", "response.failed", wsEventTypeError, "response.output_item.done", "response.output_item.added":
+					if opts.toolPlan != nil && opts.duplexStream != nil && opts.duplexStream() {
+						if attempt := opts.toolPlan.active.Load(); attempt != nil {
+							privateDuplex = attempt.owner != ""
+							// The first request is prepared as a possible HTTP fallback.
+							// Native duplex owns tool continuation upstream and never
+							// commits this accumulator: forwarding lasts until socket
+							// close or error. Release it before collecting more responses.
+							attempt.turn = nil
+						}
+					}
+				}
 				if eventType == "response.subscription_usage" ||
 					(eventType == "response.metadata" && !isCodexResponsesClientRequest(c)) {
 					continue
 				}
 				if eventType == "response.created" {
 					responseStarted = true
+					if privateDuplex {
+						activeResponseID = strings.Clone(ojson.GetBytesNoCopy(payloads[i], "response.id").String())
+					}
 					markDownstreamCommitted()
 					completed = false
 					turnEnded = false
@@ -238,16 +271,38 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 					outputItemsFallback = nil
 					pendingToolCallIDs = make(map[string]struct{})
 				}
-				collectResponsesWebsocketOutputItem(payloads[i], outputItemsByIndex, &outputItemsFallback)
-				if isResponsesWebsocketCompletionEvent(eventType) && (opts.preserveCompletionOutput == nil || !opts.preserveCompletionOutput()) {
-					payloads[i] = restoreResponsesWebsocketCompletionOutput(payloads[i], outputItemsByIndex, outputItemsFallback)
-				}
-				if opts.toolPlan != nil {
-					if attempt := opts.toolPlan.active.Load(); attempt != nil {
-						attempt.turn.recordResponse(payloads[i])
+				staleResponseEvent := false
+				if privateDuplex && activeResponseID != "" && eventType != "response.created" {
+					id := ojson.GetBytesNoCopy(payloads[i], "response.id").String()
+					if id == "" {
+						id = ojson.GetBytesNoCopy(payloads[i], "response_id").String()
+					}
+					staleResponseEvent = id != "" && id != activeResponseID
+					if staleResponseEvent && eventType != "response.failed" && eventType != wsEventTypeError {
+						// The selected converged execution owns this response ledger.
+						// Preserve a late output/terminal without mixing its tools
+						// with the active response or closing its control window.
+						markAPIResponseTimestamp(c)
+						markDownstreamCommitted()
+						if errWrite := writeResponsesWebsocketPayload(writer, wsTimelineLog, payloads[i], time.Now()); errWrite != nil {
+							cancel(errWrite)
+							return completedOutput, completedResponseID, sortedStringSet(pendingToolCallIDs), nil, errWrite
+						}
+						continue
 					}
 				}
-				recordPendingToolCallIDsFromPayload(pendingToolCallIDs, payloads[i])
+				if !staleResponseEvent {
+					collectResponsesWebsocketOutputItem(payloads[i], outputItemsByIndex, &outputItemsFallback)
+					if isResponsesWebsocketCompletionEvent(eventType) && (opts.preserveCompletionOutput == nil || !opts.preserveCompletionOutput()) {
+						payloads[i] = restoreResponsesWebsocketCompletionOutput(payloads[i], outputItemsByIndex, outputItemsFallback)
+					}
+					if opts.toolPlan != nil {
+						if attempt := opts.toolPlan.active.Load(); attempt != nil {
+							attempt.turn.recordResponse(payloads[i])
+						}
+					}
+					recordPendingToolCallIDsFromPayload(pendingToolCallIDs, payloads[i])
+				}
 				var payloadErrMsg *interfaces.ErrorMessage
 				// In Codex duplex mode the executor owns connection termination:
 				// payload errors after response.created are recoverable events;
@@ -259,7 +314,9 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 					preserveErrorEvent := responseStarted && opts.duplexStream != nil && opts.duplexStream() &&
 						(errMsg == nil || !isResponsesWebsocketQuotaOrCooldownError(errMsg.Error))
 					if preserveErrorEvent {
-						turnEnded = true
+						if !staleResponseEvent {
+							turnEnded = true
+						}
 						if errMsg != nil && h != nil {
 							h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errMsg)
 						}
@@ -284,7 +341,9 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				} else if eventType == "response.failed" {
 					// A failed response ends the turn without a completion
 					// identity; only its local-interrupt window closes.
-					turnEnded = true
+					if !staleResponseEvent {
+						turnEnded = true
+					}
 				}
 				markAPIResponseTimestamp(c)
 				if payloadErrMsg != nil {

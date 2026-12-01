@@ -573,7 +573,7 @@ func TestCodexLocalSIWCIdentityLifecycle(t *testing.T) {
 					cold := homeGrantPersist(t, cfg, manager, store, path, base, updated, check)
 					cold.Attributes["base_url"] = upstream.URL
 					continuation := ojson.NewDocString(homeBusinessBody)
-					if errSet := continuation.Set("previous_response_id", "r0"); errSet != nil {
+					if errSet := continuation.Set("previous_response_id", first.responseID); errSet != nil {
 						t.Fatal(errSet)
 					}
 					errContinue := execute(cold, continuation.Bytes())

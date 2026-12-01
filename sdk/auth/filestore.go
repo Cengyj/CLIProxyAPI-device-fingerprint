@@ -255,6 +255,12 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 	if err = json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("unmarshal auth json: %w", err)
 	}
+	if provider, _ := metadata["type"].(string); strings.EqualFold(strings.TrimSpace(provider), "codex") {
+		metadata, err = codex.DecodeFileMetadata(data)
+		if err != nil {
+			return nil, fmt.Errorf("unmarshal Codex auth json: %w", err)
+		}
+	}
 	cliproxyauth.NormalizeCredentialMetadata(metadata)
 	if errWeight := cliproxyauth.ValidateAuthWeight(&cliproxyauth.Auth{Metadata: metadata}); errWeight != nil {
 		return nil, errWeight

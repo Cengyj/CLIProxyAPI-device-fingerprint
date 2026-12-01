@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps
+cpu: Apple M6
+BenchmarkCodexSessionCarriers 	     200	      5034 ns/op	    5344 B/op	      44 allocs/op
+BenchmarkCodexSessionCarriers 	     200	      4445 ns/op	    5344 B/op	      44 allocs/op
+BenchmarkCodexSessionCarriers 	     200	      4953 ns/op	    5344 B/op	      44 allocs/op
+BenchmarkCodexSessionCarriers 	     200	      4367 ns/op	    5344 B/op	      44 allocs/op
+BenchmarkCodexSessionCarriers 	     200	      4304 ns/op	    5344 B/op	      44 allocs/op
+PASS
+ok  	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps	0.298s

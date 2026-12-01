@@ -378,6 +378,9 @@ func (m *Manager) markRefreshPending(loop *authAutoRefreshLoop, id string, regis
 		pendingUntil:      now.Add(refreshPendingBackoff),
 		loop:              loop,
 	}
+	if auth.CodexFileCredentialDone() != nil {
+		job.fileSnapshot = auth.Clone()
+	}
 	if m.refreshJobs == nil {
 		m.refreshJobs = make(map[string]*authRefreshJob)
 	}
@@ -396,6 +399,9 @@ func (m *Manager) beginRefreshJob(ctx context.Context, job *authRefreshJob) bool
 	defer m.mu.Unlock()
 	auth := m.auths[job.id]
 	if ctx.Err() != nil || m.refreshJobs[job.id] != job || auth == nil || auth.RegistrationEpoch != job.registrationEpoch {
+		return false
+	}
+	if job.fileSnapshot != nil && (!matchesCodexFileLifetime(job.fileSnapshot, auth) || job.fileSnapshot.CredentialVersion != auth.CredentialVersion) {
 		return false
 	}
 	job.running = true
@@ -421,6 +427,9 @@ func (m *Manager) finishRefreshJob(job *authRefreshJob, retryAt time.Time, queue
 }
 
 type authRefreshLock struct {
+	// refs and retired are guarded by Manager.authSynchronizationMu.
+	refs    int
+	retired bool
 	gate    chan struct{}
 	waiters atomic.Int32
 }
@@ -431,12 +440,17 @@ func (m *Manager) lockRefreshContext(ctx context.Context, id string) (func(), er
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	lockValue, _ := m.refreshLocks.LoadOrStore(id, &authRefreshLock{gate: make(chan struct{}, 1)})
+	m.mu.RLock()
+	m.authSynchronizationMu.Lock()
+	lockValue, _ := m.refreshLocks.Load(id)
 	lock, ok := lockValue.(*authRefreshLock)
 	if !ok || lock == nil || lock.gate == nil {
-		lock = &authRefreshLock{gate: make(chan struct{}, 1)}
+		lock = &authRefreshLock{gate: make(chan struct{}, 1), retired: m.auths[id] == nil}
 		m.refreshLocks.Store(id, lock)
 	}
+	lock.refs++
+	m.authSynchronizationMu.Unlock()
+	m.mu.RUnlock()
 	select {
 	case lock.gate <- struct{}{}:
 	default:
@@ -446,10 +460,12 @@ func (m *Manager) lockRefreshContext(ctx context.Context, id string) (func(), er
 			lock.waiters.Add(-1)
 			if errCtx := ctx.Err(); errCtx != nil {
 				<-lock.gate
+				m.releaseAuthRefreshReference(id, lock)
 				return nil, errCtx
 			}
 		case <-ctx.Done():
 			lock.waiters.Add(-1)
+			m.releaseAuthRefreshReference(id, lock)
 			return nil, ctx.Err()
 		}
 	}
@@ -457,8 +473,18 @@ func (m *Manager) lockRefreshContext(ctx context.Context, id string) (func(), er
 	return func() {
 		once.Do(func() {
 			<-lock.gate
+			m.releaseAuthRefreshReference(id, lock)
 		})
 	}, nil
+}
+
+func (m *Manager) releaseAuthRefreshReference(id string, lock *authRefreshLock) {
+	m.authSynchronizationMu.Lock()
+	lock.refs--
+	if lock.retired && lock.refs == 0 {
+		m.refreshLocks.Delete(id)
+	}
+	m.authSynchronizationMu.Unlock()
 }
 
 func authOuterAccessToken(auth *Auth) string {
@@ -1458,15 +1484,18 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
 	id := schedulerAuthID(auth)
 	failedToken := authAccessTokenForRequest(ctx, auth, clientHeaders...)
 	if failedToken != "" {
-		m.markRejectedAccessTokenAtEpoch(auth.ID, failedToken, epoch)
+		m.markRejectedAccessTokenForFile(auth.ID, failedToken, epoch, auth)
 	}
 	if alreadyTried || !authHasRefreshCredential(auth) || hasUnauthorizedAuthFailure(auth) {
 		return auth, false
 	}
 	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
-	refreshed, errRefresh := m.refreshAuthForRequestAtEpoch(ctx, id, failedToken, epoch)
+	refreshed, errRefresh := m.refreshAuthForRequestAtFileVersion(ctx, id, failedToken, epoch, 0, auth)
 	if errRefresh != nil || refreshed == nil {
 		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
+		return auth, false
+	}
+	if !matchesCodexFileLifetime(auth, refreshed) {
 		return auth, false
 	}
 	if failedToken != "" && authAccessTokenForRequest(ctx, refreshed, clientHeaders...) == failedToken && (refreshed.RejectedAccessToken == failedToken || refreshed.RejectedSIWCAccessToken == failedToken) {
@@ -1529,13 +1558,17 @@ func isForceRefreshContext(ctx context.Context) bool {
 }
 
 func (m *Manager) markRejectedAccessTokenAtEpoch(id, failedAccessToken string, expectedEpoch uint64) {
+	m.markRejectedAccessTokenForFile(id, failedAccessToken, expectedEpoch, nil)
+}
+
+func (m *Manager) markRejectedAccessTokenForFile(id, failedAccessToken string, expectedEpoch uint64, expectedFile *Auth) {
 	if m == nil || id == "" || failedAccessToken == "" {
 		return
 	}
 	releaseMutation := m.lockAuthMutation(id)
 	defer releaseMutation()
 	m.mu.Lock()
-	if current := m.auths[id]; current != nil && (expectedEpoch == 0 || current.RegistrationEpoch == expectedEpoch) && recordRejectedTokenOnAuth(current, failedAccessToken) {
+	if current := m.auths[id]; current != nil && matchesCodexFileLifetime(expectedFile, current) && (expectedEpoch == 0 || current.RegistrationEpoch == expectedEpoch) && recordRejectedTokenOnAuth(current, failedAccessToken) {
 		current.Generation++
 		current.UpdatedAt = time.Now()
 		m.auths[id] = current
@@ -1557,6 +1590,10 @@ func (m *Manager) refreshAuthForRequestAtEpoch(ctx context.Context, id, failedAc
 }
 
 func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failedAccessToken string, registrationEpoch, credentialVersion uint64) (*Auth, error) {
+	return m.refreshAuthForRequestAtFileVersion(ctx, id, failedAccessToken, registrationEpoch, credentialVersion, nil)
+}
+
+func (m *Manager) refreshAuthForRequestAtFileVersion(ctx context.Context, id, failedAccessToken string, registrationEpoch, credentialVersion uint64, expectedFile *Auth) (*Auth, error) {
 	if m == nil {
 		return nil, errors.New("auth manager is nil")
 	}
@@ -1574,7 +1611,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		return nil, errors.New("auth id is empty")
 	}
 	if credentialVersion == 0 && failedAccessToken != "" {
-		m.markRejectedAccessTokenAtEpoch(id, failedAccessToken, registrationEpoch)
+		m.markRejectedAccessTokenForFile(id, failedAccessToken, registrationEpoch, expectedFile)
 	}
 
 	releaseRefresh, errLock := m.lockRefreshContext(ctx, id)
@@ -1602,6 +1639,14 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 	if exec == nil {
 		return nil, errors.New("auth or executor not found")
 	}
+	if expectedFile == nil && auth.CodexFileCredentialDone() != nil {
+		// Scheduled and operator refreshes have no request-selected snapshot.
+		// Their outcome still belongs to the file selected under this lock.
+		expectedFile = auth
+	}
+	if !matchesCodexFileLifetime(expectedFile, auth) {
+		return nil, errVerifyCredentialSuperseded
+	}
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
 		if resolver, okResolver := store.(interface {
 			RefreshJournalFor(*Auth) (codex.RefreshJournal, error)
@@ -1624,8 +1669,19 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 	if credentialVersion != 0 && auth.CredentialVersion != credentialVersion {
 		return nil, errVerifyCredentialSuperseded
 	}
+	if job, _ := ctx.Value(codexScheduledRefreshKey{}).(*authRefreshJob); job != nil {
+		// Waiting for the credential's refresh lock may outlive another renewal or
+		// a cooldown edit. The job's own pending marker is not a renewal deadline.
+		due := auth.Clone()
+		if due.NextRefreshAfter.Equal(job.pendingUntil) {
+			due.NextRefreshAfter = time.Time{}
+		}
+		if !m.shouldRefresh(due, time.Now()) {
+			return auth, nil
+		}
+	}
 	if credentialVersion != 0 && failedAccessToken != "" {
-		m.markRejectedAccessTokenAtEpoch(id, failedAccessToken, registrationEpoch)
+		m.markRejectedAccessTokenForFile(id, failedAccessToken, registrationEpoch, expectedFile)
 	}
 	if hasDisabledInvalidGrantFailure(auth) && !forceRefresh {
 		return nil, errors.New("auth is disabled with invalid grant")
@@ -1649,7 +1705,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 			shouldReschedule := false
 			shouldUnschedule := false
 			m.mu.Lock()
-			if current := m.auths[id]; current != nil &&
+			if current := m.auths[id]; current != nil && matchesCodexFileLifetime(expectedFile, current) &&
 				current.RegistrationEpoch == auth.RegistrationEpoch &&
 				current.CredentialVersion == auth.CredentialVersion &&
 				authHasUnchangedRejectedRefreshToken(current) {
@@ -1683,7 +1739,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		}
 		// Access token has expired (or was rejected by a 401) while refresh grant remains terminally rejected.
 		m.mu.Lock()
-		if current := m.auths[id]; current != nil &&
+		if current := m.auths[id]; current != nil && matchesCodexFileLifetime(expectedFile, current) &&
 			current.RegistrationEpoch == auth.RegistrationEpoch &&
 			current.CredentialVersion == auth.CredentialVersion &&
 			authHasUnchangedRejectedRefreshToken(current) {
@@ -1760,7 +1816,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		}
 		retryAfter := now.Add(backoff)
 		m.mu.Lock()
-		if current := m.auths[id]; current != nil {
+		if current := m.auths[id]; current != nil && matchesCodexFileLifetime(expectedFile, current) {
 			pendingJob := m.refreshJobs[id]
 			isJobPending := pendingJob != nil && current.NextRefreshAfter.Equal(pendingJob.pendingUntil)
 			if isJobPending || current.NextRefreshAfter.IsZero() || current.NextRefreshAfter.Before(retryAfter) {
@@ -1801,7 +1857,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		isDisabled := false
 		shouldUnschedule := false
 		m.mu.Lock()
-		if current := m.auths[id]; current != nil {
+		if current := m.auths[id]; current != nil && matchesCodexFileLifetime(expectedFile, current) {
 			if base != nil && (current.RegistrationEpoch != base.RegistrationEpoch || current.CredentialVersion != base.CredentialVersion || secretGrantChanged(base, current)) {
 				m.mu.Unlock()
 				if credentialVersion != 0 {
@@ -2061,7 +2117,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 	}
 	// A successful refresh may have rotated upstream tokens after cancellation.
 	// Commit its result with context values intact; keep epoch checks and save ordering.
-	saved, committed, baseSuperseded, errUpdate := m.updateRefreshedAuthWithStatus(context.WithoutCancel(ctx), base, updated)
+	saved, committed, baseSuperseded, errUpdate := m.updateInternalWithStatus(context.WithoutCancel(ctx), base, updated, updateModeRefresh, false, expectedFile)
 	if errUpdate != nil {
 		// Warn, not debug: a restart after a lost persist fails with invalid_grant.
 		log.WithFields(log.Fields{"auth_id": auth.ID, "credential": auth.ID, "provider": auth.Provider}).Warnf("persist refreshed auth %s (%s) failed: %v", auth.Provider, auth.ID, errUpdate)

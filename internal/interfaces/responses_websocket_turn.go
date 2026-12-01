@@ -19,3 +19,22 @@ func ResponsesWebsocketAttemptFromContext(ctx context.Context) ResponsesWebsocke
 	attempt, _ := ctx.Value(responsesWebsocketAttemptKey{}).(ResponsesWebsocketAttempt)
 	return attempt
 }
+
+// ResponsesWebsocketPriorFrame delivers an already classified old response frame
+// without exposing it to the current exchange's tool and terminal state. The
+// stream bridge calls it in delivery order, outside bootstrap preparation.
+type ResponsesWebsocketPriorFrame func([]byte) error
+
+type responsesWebsocketPriorFrameKey struct{}
+
+func WithResponsesWebsocketPriorFrame(ctx context.Context, deliver ResponsesWebsocketPriorFrame) context.Context {
+	return context.WithValue(ctx, responsesWebsocketPriorFrameKey{}, deliver)
+}
+
+func ResponsesWebsocketPriorFrameFromContext(ctx context.Context) ResponsesWebsocketPriorFrame {
+	if ctx == nil {
+		return nil
+	}
+	deliver, _ := ctx.Value(responsesWebsocketPriorFrameKey{}).(ResponsesWebsocketPriorFrame)
+	return deliver
+}

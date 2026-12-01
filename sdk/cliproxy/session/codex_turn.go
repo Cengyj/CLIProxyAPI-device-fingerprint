@@ -2,10 +2,12 @@ package session
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/google/uuid"
@@ -91,6 +93,19 @@ func (s *CodexTurnSource) Resolve(prepare func([]byte, http.Header, translator.F
 	return s.turn
 }
 
+// ReleaseInput drops raw evidence once an accepted duplex response has made
+// bootstrap retry/fallback impossible. Callers must not resolve new evidence
+// after this point; already frozen identities remain available. Ordinary HTTP
+// and pre-acceptance failures retain the input for all attempts.
+func (s *CodexTurnSource) ReleaseInput() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.body, s.headers = nil, nil
+	s.mu.Unlock()
+}
+
 // CodexResponsesTurn holds the public turn values and the original cache key
 // proven to be the body session. All three belong to the logical invocation.
 type CodexResponsesTurn struct {
@@ -144,27 +159,34 @@ func (s *CodexTurnSource) responsesCacheLocked() *codexResponsesCacheEvidence {
 
 func originalCodexCacheEvidence(body []byte) (e codexResponsesCacheEvidence) {
 	root := util.ParseGJSONBytesNoCopy(body)
-	cache := root.Get("prompt_cache_key")
-	if cache.Type != ojson.String || strings.TrimSpace(cache.Str) == "" {
+	if !root.IsObject() {
 		return e
 	}
+	// Preserve the cheap missing-cache path. Collect metadata while checking
+	// top-level ambiguity, avoiding another scan over a large input.
+	cache := root.Get("prompt_cache_key")
+	cacheKey, validCache := codexCacheEvidenceString(cache)
+	if !validCache || strings.TrimSpace(cacheKey) == "" {
+		return e
+	}
+	var meta ojson.Result
 	var caches, metadata int
-	root.ForEach(func(key, _ ojson.Result) bool {
+	root.ForEach(func(key, value ojson.Result) bool {
 		switch key.Str {
 		case "prompt_cache_key":
 			caches++
 		case "client_metadata":
 			metadata++
+			meta = value
 		}
 		return caches <= 1
 	})
-	if caches != 1 || !root.IsObject() || !ojson.ValidBytes(body) {
+	if caches != 1 || !ojson.ValidBytes(body) {
 		return e
 	}
-	e.normalizedKey = strings.TrimSpace(cache.Str)
-	meta := root.Get("client_metadata")
-	session := meta.Get("session_id")
-	if metadata != 1 || !meta.IsObject() || session.Type != ojson.String || cache.Str != session.Str {
+	e.normalizedKey = strings.TrimSpace(cacheKey)
+	sessionKey, validSession := codexCacheEvidenceString(meta.Get("session_id"))
+	if metadata != 1 || !meta.IsObject() || !validSession || cacheKey != sessionKey {
 		return e
 	}
 	var sessions int
@@ -175,9 +197,26 @@ func originalCodexCacheEvidence(body []byte) (e codexResponsesCacheEvidence) {
 		return sessions <= 1
 	})
 	if sessions == 1 {
-		e.sessionCacheKey = cache.Str
+		e.sessionCacheKey = cacheKey
 	}
 	return e
+}
+
+// Most keys are plain strings and need no decoding or allocation. Escaped
+// carriers use the standard JSON string decoder: identity evidence must not
+// depend on the fast parser's recovery from malformed Unicode escapes.
+func codexCacheEvidenceString(value ojson.Result) (string, bool) {
+	if value.Type != ojson.String || !utf8.ValidString(value.Str) {
+		return "", false
+	}
+	if !strings.Contains(value.Raw, `\`) {
+		return value.Str, true
+	}
+	var decoded string
+	if err := json.Unmarshal([]byte(value.Raw), &decoded); err != nil {
+		return "", false
+	}
+	return decoded, true
 }
 
 // ResolvedRoot is zero when the completed call did not use convergence.

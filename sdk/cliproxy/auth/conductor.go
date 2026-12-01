@@ -135,6 +135,9 @@ type Result struct {
 	// cooldown. Zero means unknown (direct MarkResult callers) and is exempt
 	// from the ordering guard.
 	ExecutionSeq uint64
+	// codexFileDone binds managed results to the file lifetime that dispatched
+	// them. Direct MarkResult callers without a selected file retain legacy rules.
+	codexFileDone <-chan struct{}
 }
 
 // Selector chooses an auth candidate for execution.
@@ -295,6 +298,9 @@ type Manager struct {
 	// persistLocks serializes disk persistence per auth ID and guards against out-of-order writes.
 	persistLocks sync.Map
 	// authMutationLocks coordinate credential mutations without blocking unrelated readers.
+	// authSynchronizationMu guards references and retirement of per-ID gates.
+	// When both are needed, take m.mu before authSynchronizationMu.
+	authSynchronizationMu  sync.Mutex
 	authMutationLocks      sync.Map
 	metadataPersistCancels sync.Map
 	metadataSaveGate       sync.Map

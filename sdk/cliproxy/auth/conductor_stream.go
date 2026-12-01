@@ -300,24 +300,26 @@ func (m *Manager) wrapStreamResultWithCancel(ctx context.Context, auth *Auth, pr
 					return true
 				}
 			}
-			if chunk.Incomplete {
+			if !chunk.PriorResponse && chunk.Incomplete {
 				sawIncomplete = true
 			}
 			if len(chunk.Payload) == 0 {
 				return true
 			}
-			completedChunk, incompleteChunk := streamPayloadCompletionFlags(chunk.Payload)
-			if completedChunk {
-				sawCompleted = true
+			if !chunk.PriorResponse {
+				completedChunk, incompleteChunk := streamPayloadCompletionFlags(chunk.Payload)
+				if completedChunk {
+					sawCompleted = true
+				}
+				if incompleteChunk {
+					sawIncomplete = true
+				}
+				payload := rewriteForceMappedStreamChunk(rewriter, chunk.Payload)
+				if len(payload) == 0 {
+					return true
+				}
+				chunk.Payload = payload
 			}
-			if incompleteChunk {
-				sawIncomplete = true
-			}
-			payload := rewriteForceMappedStreamChunk(rewriter, chunk.Payload)
-			if len(payload) == 0 {
-				return true
-			}
-			chunk.Payload = payload
 			if ctx == nil {
 				out <- chunk
 				return true

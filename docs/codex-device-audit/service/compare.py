@@ -212,6 +212,7 @@ def projected(rows):
 
 def compare_device(projected_rows):
     detail = {}
+    ordinary_cache_ids = {}
     for case, observed in projected_rows.items():
         if case.startswith("rollback/"):
             control = projected_rows["off/" + case.split("/", 1)[1]]
@@ -242,6 +243,24 @@ def compare_device(projected_rows):
                 value["content"]["installation_id"] = dev
             if not h[TURN]:
                 del h[TURN]
+        # Current ordinary native Responses HTTP projects these headers after
+        # installation convergence. This fixture always has an authenticated
+        # caller, a reliable selected member and one nonblank original cache.
+        # Compact, WS and administrator-rule cases retain their own contracts.
+        if not expected["ws"] and expected["path"] == "/backend-api/codex/responses":
+            cache = control["input"].get("prompt_cache_key")
+            assert isinstance(cache, str) and cache.strip()
+            projected_session = observed["header"].get("session_id")
+            assert isinstance(projected_session, list) and len(projected_session) == 1
+            digest = projected_session[0]
+            assert re.fullmatch(r"[0-9a-f]{64}", digest), (case, projected_session)
+            previous = ordinary_cache_ids.setdefault(cache, digest)
+            assert previous == digest, ("ordinary cache changed conversation", cache)
+            assert len(set(ordinary_cache_ids.values())) == len(ordinary_cache_ids)
+            for name in ("session-id", "session_id", "conversation_id", "thread-id", "x-client-request-id"):
+                h.pop(name, None)
+            h["session_id"] = [digest]
+            h["conversation_id"] = [digest]
         mismatch = differences(expected, observed)
         assert not mismatch, (case, mismatch)
         detail[case] = differences(control, observed)

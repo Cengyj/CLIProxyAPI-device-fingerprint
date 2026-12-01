@@ -1,10 +1,38 @@
 package codex
 
 import (
+	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/MoeForge/moego/json"
 )
+
+func TestCodexCredentialRefreshPatchRetainsIndependentPartition(t *testing.T) {
+	before := map[string]any{"access_token": "outer", "refresh_token": "outer-grant", "siwc": map[string]any{"access_token": "nested", "refresh_token": "nested-grant"}}
+	after := map[string]any{"access_token": "new-outer", "refresh_token": "new-outer-grant", "siwc": map[string]any{"access_token": "new-nested", "refresh_token": "new-nested-grant"}}
+	path := filepath.Join(t.TempDir(), "source.json")
+	patch := NewCredentialRefreshPatchWithDiskBaseline(before, before, after, true, true).WithSourceFile(path)
+	patch.SetPartitionErrors(errors.New("outer"), errors.New("nested"))
+	for _, outer := range []bool{false, true} {
+		filtered := patch.RetainPartitions(outer, !outer)
+		got := filtered.Apply(before)
+		if filtered.RefreshedOuter() != outer || filtered.RefreshedSIWC() == outer || !filtered.RequiresExistingFile(path) {
+			t.Fatal("filter changed partition or source provenance")
+		}
+		if outer {
+			if got["access_token"] != "new-outer" || got["siwc"].(map[string]any)["access_token"] != "nested" || filtered.SIWCError() != nil || filtered.OuterError() == nil {
+				t.Fatal("outer filter retained nested updates or lost its outcome")
+			}
+		} else if got["access_token"] != "outer" || got["siwc"].(map[string]any)["access_token"] != "new-nested" || filtered.OuterError() != nil || filtered.SIWCError() == nil {
+			t.Fatal("nested filter retained outer updates or lost its outcome")
+		}
+		filtered.SetPartitionErrors(nil, nil)
+		if !patch.RefreshedOuter() || !patch.RefreshedSIWC() || patch.OuterError() == nil || patch.SIWCError() == nil {
+			t.Fatal("filter mutated the shared original patch")
+		}
+	}
+}
 
 func TestCredentialDiskSnapshotComparisonIgnoresRepresentationAndSettings(t *testing.T) {
 	before := map[string]any{

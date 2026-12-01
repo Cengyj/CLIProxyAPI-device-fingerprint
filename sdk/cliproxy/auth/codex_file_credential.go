@@ -5,6 +5,9 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
 
 // BindCodexFileSource records a Codex OAuth file observed by the credential
@@ -119,6 +122,24 @@ func (a *Auth) CodexFileCredentialDone() <-chan struct{} {
 	return a.codexFileDone
 }
 
+// CodexFileCredentialScope identifies one published file lifetime for private
+// cache ownership. It is never persisted or used as a public fingerprint.
+func (a *Auth) CodexFileCredentialScope() string {
+	if a == nil || !a.codexFileSource {
+		return ""
+	}
+	return a.codexFileScope
+}
+
+// CodexFileCredentialRegistrationScope namespaces installation hint recovery
+// across Managers while allowing partial updates within one registration.
+func (a *Auth) CodexFileCredentialRegistrationScope() string {
+	if a == nil || !a.codexFileSource || a.codexFileRegistration == nil {
+		return ""
+	}
+	return *a.codexFileRegistration
+}
+
 // IsRetiredCodexFileCredential reports that a manager withdrew this snapshot.
 func (a *Auth) IsRetiredCodexFileCredential() bool {
 	return a != nil && a.codexFileSource && a.codexFileRetired() && a.codexFileOAuth()
@@ -133,20 +154,85 @@ func (a *Auth) codexFileRetired() bool {
 	}
 }
 
+// A refresh belongs to the file lifetime that selected it. Callers without a
+// published file snapshot retain their previous behavior.
+func matchesCodexFileLifetime(expected, current *Auth) bool {
+	return expected == nil || !expected.codexFileSource || expected.codexFileDone == nil ||
+		current != nil && current.codexFileDone == expected.codexFileDone && !expected.codexFileRetired()
+}
+
+func isStaleCodexFileResult(result Result, current *Auth) bool {
+	return result.codexFileDone != nil && current != nil &&
+		(result.codexFileDone != current.CodexFileCredentialDone() || current.codexFileRetired())
+}
+
 func codexFileSettingsChanged(previous, next *Auth) bool {
 	if !previous.codexFileSource || !next.codexFileSource {
 		return false
 	}
-	if previous.CredentialVersion != next.CredentialVersion {
+	if previous.CredentialVersion != next.CredentialVersion || codexFileIdentityChanged(previous, next) {
 		return true
 	}
-	for _, key := range [...]string{"codex_device_fingerprint", "codex_installation_id", "account_id", "chatgpt_user_id", "plan_type", "chatgpt_plan_type", "plan_type_defaulted", "use_siwc"} {
+	return codexFileFieldsChanged(previous, next, "codex_device_fingerprint", "codex_installation_id")
+}
+
+func codexFileIdentityChanged(previous, next *Auth) bool {
+	return codexFileFieldsChanged(previous, next, "account_id", "chatgpt_user_id", "plan_type", "chatgpt_plan_type", "plan_type_defaulted", "use_siwc")
+}
+
+func codexFileFieldsChanged(previous, next *Auth, keys ...string) bool {
+	for _, key := range keys {
 		if !reflect.DeepEqual(previous.Metadata[key], next.Metadata[key]) ||
 			codexFileAttributeOverride(previous, key) != codexFileAttributeOverride(next, key) {
 			return true
 		}
 	}
 	return false
+}
+
+// A completed token rotation must survive a concurrent mode or disabled-state
+// edit. It may merge only while the registration and selected grant identity
+// still match; this does not authorize retrying the retired request.
+func canMergeCodexFileRefresh(expected, current *Auth) bool {
+	return sameCodexFileRegistration(expected, current) &&
+		expected.CredentialVersion == current.CredentialVersion && !CredentialsChanged(expected, current) &&
+		!codexFileIdentityChanged(expected, current)
+}
+
+func sameCodexFileRegistration(expected, current *Auth) bool {
+	return expected != nil && current != nil && expected.codexFileRegistration != nil &&
+		expected.codexFileRegistration == current.codexFileRegistration && current.codexFileSource &&
+		current.codexFileOAuth() && !current.codexFileRetired()
+}
+
+// Retain independently valid token rotations after the other partition changed.
+// The old refresh's other state (including errors, disabled status and runtime
+// data) cannot be copied to the replacement identity. The filtered patch also
+// travels through the file store so a later save cannot reapply dropped fields.
+func mergeableCodexFileRefresh(expected, current, updated *Auth) *Auth {
+	if !sameCodexFileRegistration(expected, current) || updated == nil || updated.CodexRefreshPatch == nil {
+		return nil
+	}
+	patch := updated.CodexRefreshPatch
+	outerIdentityMatches := !codexFileFieldsChanged(expected, current, "account_id", "chatgpt_user_id", "plan_type", "chatgpt_plan_type", "plan_type_defaulted")
+	outer := outerIdentityMatches && patch.CanApplyOuterTo(current.Metadata)
+	siwc := patch.CanApplySIWCTo(current.Metadata)
+	if !outer && !siwc {
+		return nil
+	}
+	expectedSIWC, _ := expected.Metadata["siwc"].(map[string]any)
+	currentSIWC, _ := current.Metadata["siwc"].(map[string]any)
+	// A failed partition is still meaningful only if its complete original
+	// credential identity remains current, even when token text is unchanged.
+	retainOuter := outer || outerIdentityMatches && codex.SameOuterCredentialSnapshot(expected.Metadata, current.Metadata)
+	retainSIWC := siwc || codex.SameSIWCCredentialSnapshot(expectedSIWC, currentSIWC)
+	filtered := current.Clone()
+	filtered.CodexRefreshPatch = patch.RetainPartitions(retainOuter, retainSIWC)
+	filtered.Metadata = filtered.CodexRefreshPatch.Apply(current.Metadata)
+	if updated.LastRefreshedAt.After(filtered.LastRefreshedAt) {
+		filtered.LastRefreshedAt = updated.LastRefreshedAt
+	}
+	return filtered
 }
 
 // The file-store reader, post-save synchronization and watcher project
@@ -192,11 +278,13 @@ func (a *Auth) retireCodexFileCredential() {
 
 // publishCodexFileCredential attaches a fresh lifetime for a new registration
 // or replacement. A retired snapshot cannot establish a new lifetime.
-func (a *Auth) publishCodexFileCredential(previous *Auth, replace bool) {
+func (a *Auth) publishCodexFileCredential(previous *Auth, replace, register bool) {
 	if !a.codexFileSource || !a.codexFileOAuth() {
 		previous.retireCodexFileCredential()
 		a.codexFileSource = false
 		a.codexFileDone = nil
+		a.codexFileRegistration = nil
+		a.codexFileScope = ""
 		// An API key can replace file OAuth without advancing the epoch.
 		// Retain the old closed handle solely for scoped socket cleanup.
 		// Execution eligibility and CodexFileCredentialDone exclude it.
@@ -212,8 +300,64 @@ func (a *Auth) publishCodexFileCredential(previous *Auth, replace bool) {
 	if !replace && previous != nil && previous.codexFileDone != nil && !previous.codexFileRetired() &&
 		previous.IsActiveCodexFileCredential() == a.IsActiveCodexFileCredential() {
 		a.codexFileDone = previous.codexFileDone
+		a.codexFileRegistration = previous.codexFileRegistration
+		a.codexFileScope = previous.codexFileScope
 		return
 	}
 	previous.retireCodexFileCredential()
 	a.codexFileDone = make(chan struct{})
+	a.codexFileScope = uuid.NewString()
+	if register || previous == nil || previous.codexFileRegistration == nil {
+		scope := a.codexFileScope
+		a.codexFileRegistration = &scope
+	} else {
+		a.codexFileRegistration = previous.codexFileRegistration
+	}
+}
+
+// CodexDeviceFingerprintMode resolves the shared runtime policy before projection
+// or lifetime invalidation. Invalid values remain inactive without rewriting them.
+func CodexDeviceFingerprintMode(cfg *config.Config, a *Auth) (string, bool) {
+	const key = "codex_device_fingerprint"
+	raw := ""
+	if a != nil {
+		raw = strings.TrimSpace(a.Attributes[key])
+		if raw == "" {
+			if value, present := a.Metadata[key]; present && value != nil {
+				mode, ok := value.(string)
+				if !ok {
+					return "off", false
+				}
+				raw = strings.TrimSpace(mode)
+			}
+		}
+	}
+	if raw == "" && cfg != nil {
+		raw = cfg.Codex.DeviceFingerprintMode
+	}
+	return config.ParseCodexDeviceFingerprintMode(raw)
+}
+
+// Called with the whole-store mutation barrier and m.mu held. Mode edits revoke
+// dispatch rights, but preserve registration and grant versions for late saves.
+func (m *Manager) renewCodexConfigLifetimesLocked(before, after *config.Config) {
+	for id, current := range m.auths {
+		if !current.IsActiveCodexFileCredential() {
+			continue
+		}
+		oldMode, _ := CodexDeviceFingerprintMode(before, current)
+		newMode, _ := CodexDeviceFingerprintMode(after, current)
+		if oldMode == newMode {
+			continue
+		}
+		next := current.Clone()
+		next.codexFileDone = nil
+		next.publishCodexFileCredential(current, true, false)
+		next.Generation++
+		m.auths[id] = next
+		m.notifyAuthChangeLocked(id)
+		if m.scheduler != nil {
+			m.scheduler.upsertAuth(next.Clone())
+		}
+	}
 }

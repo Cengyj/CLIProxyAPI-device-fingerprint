@@ -22,6 +22,21 @@ sh "$svc/run.sh" "$PWD" "$out/callers" callers
 sh "$svc/run.sh" "$PWD" "$out/providers" scope
 ```
 
+## 当前独立入口和四模式矩阵
+
+`native-scope` 使用真实服务的直接 Claude Messages、Gemini `generateContent` / `streamGenerateContent`、xAI Responses SSE / WS 入口，并另测公共 Responses 转 Gemini / xAI。每个 off → device → session → full → off 阶段都先用实际文件 Codex 请求验证安装、公开 S/T 和头投影，配置 reload marker 仅负责等待。公共 Responses 转换还核对 400、工具关联、真实发送次数与连接复用。`compare_native.py` 同时比较单版模式和前后同模式的完整捕获；只在验证格式及关联关系后归一化动态 trace、日期、WS nonce 和 xAI 自动会话 ID，正文、事件顺序、状态、头值及连接拓扑仍比较。
+
+`convergence` 对同一个已启动服务热切换全部四模式并切回 off，执行 HTTP 完整历史、WS 真实 parent 与仅 tool output 续接、compact、多事件 SSE、缺失/错误类型 metadata，以及 Chat/Messages 的 JSON 和 SSE 转换入口。每阶段有实际生效的 Codex 正向对照。另验证下游 WS 回退 HTTP 时，客户端仅提交实际签发的 parent/call ID 与 output，由代理恢复唯一且匹配的工具调用和参数。这个模式不含负载测试，不能从耗时推导容量。
+
+```sh
+sh docs/codex-device-audit/service/run.sh "$baseline" "$out/before-native" native-scope
+sh docs/codex-device-audit/service/run.sh "$candidate" "$out/after-native" native-scope
+python3 docs/codex-device-audit/service/compare_native.py "$out/before-native" "$out/after-native"
+sh docs/codex-device-audit/service/run.sh "$candidate" "$out/convergence" convergence
+```
+
+这些探针由 `linux && codexdeviceaudit` build tag 控制，macOS 下普通 `go test ./...` 不会执行它们。`run.sh` 按本地镜像架构构建 Linux server/probe，输出两个二进制 SHA-256、镜像 ID、run.txt 中的实际 selector/build tag/构建参数，以及 container.id，随后在 `--network none` 容器内运行指定 selector。每个 selector 的 `test.log` 必须包含对应 `=== RUN` 和 `PASS`，不能把没有选到用例的成功退出当作通过。
+
 ## 历史实验
 
 下面的捕获、三种模式和命令对应双开关版本。重放历史记录前，请在独立目录还原当时的代码、探针和比较器，再从该目录执行本节命令。
@@ -56,7 +71,7 @@ done
 PYTHONDONTWRITEBYTECODE=1 python3 "$svc/test_compare.py" "$svc/after-wire.jsonl.gz" -v
 ```
 
-测试会复制真实记录，在内存中依次制造 11 种变异。覆盖 turn 从 JSON 字符串变为对象、大整数丢失最低位、重复 JSON 键、增加同名 header 的值、客户端 usage 被改、上游事件错序、下游 WS 丢事件、下游 WS 状态被改、使用其他对话签发的 parent、使用其他对话签发的 call ID，以及凭证 SHA-256 被改。每种都必须被拒绝，原始归档可继续比对。[变异回归](test_compare.py)
+测试会复制真实记录，在内存中依次制造 15 种变异。覆盖 turn 从 JSON 字符串变为对象、大整数丢失最低位、重复 JSON 键、增加同名 header 的值、客户端 usage 被改、上游事件错序、下游 WS 丢事件、下游 WS 状态被改、使用其他对话签发的 parent、使用其他对话签发的 call ID，以及凭证 SHA-256 被改。另验证普通 HTTP 双会话头冲突、同一缓存键的标识变化、投影误用 compact 和原缓存键变化。每种都必须被拒绝，原始归档可继续比对。[变异回归](test_compare.py)
 
 ## 从源码重跑
 

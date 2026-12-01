@@ -20,6 +20,9 @@ func (m *Manager) lockAuthMutation(id string) func() {
 }
 
 type metadataPersistPreemptState struct {
+	// refs and retired are guarded by Manager.authSynchronizationMu.
+	refs     int
+	retired  bool
 	mu       sync.Mutex
 	waiters  int
 	fgActive int
@@ -40,11 +43,6 @@ func isMetadataPersistContext(ctx context.Context) bool {
 	}
 	v, _ := ctx.Value(metadataPersistContextKey{}).(bool)
 	return v
-}
-
-func (m *Manager) metadataPersistPreempt(id string) *metadataPersistPreemptState {
-	val, _ := m.metadataPersistCancels.LoadOrStore(id, &metadataPersistPreemptState{})
-	return val.(*metadataPersistPreemptState)
 }
 
 func (m *Manager) globalMetadataSaveState() *metadataPersistPreemptState {
@@ -167,9 +165,23 @@ func (m *Manager) lockAuthMutationWithPersistCancel(ctx context.Context, id stri
 	if errAcquire := m.authLoadGate.Acquire(ctx, 1); errAcquire != nil {
 		return nil, errAcquire
 	}
-	value, _ := m.authMutationLocks.LoadOrStore(id, make(chan struct{}, 1))
+	m.mu.RLock()
+	m.authSynchronizationMu.Lock()
+	value, foundGate := m.authMutationLocks.Load(id)
+	if !foundGate {
+		value = make(chan struct{}, 1)
+		m.authMutationLocks.Store(id, value)
+	}
 	gate := value.(chan struct{})
-	state := m.metadataPersistPreempt(id)
+	stateValue, foundState := m.metadataPersistCancels.Load(id)
+	if !foundState {
+		stateValue = &metadataPersistPreemptState{retired: m.auths[id] == nil}
+		m.metadataPersistCancels.Store(id, stateValue)
+	}
+	state := stateValue.(*metadataPersistPreemptState)
+	state.refs++
+	m.authSynchronizationMu.Unlock()
+	m.mu.RUnlock()
 	if persistCancel == nil {
 		state.mu.Lock()
 		state.waiters++
@@ -189,10 +201,12 @@ func (m *Manager) lockAuthMutationWithPersistCancel(ctx context.Context, id stri
 		// Cancellation may race with the gate becoming available.
 		if errContext := ctx.Err(); errContext != nil {
 			<-gate
+			m.releaseAuthMutationReference(id, state)
 			m.authLoadGate.Release(1)
 			return nil, errContext
 		}
 	case <-ctx.Done():
+		m.releaseAuthMutationReference(id, state)
 		m.authLoadGate.Release(1)
 		return nil, ctx.Err()
 	}
@@ -215,9 +229,44 @@ func (m *Manager) lockAuthMutationWithPersistCancel(ctx context.Context, id stri
 				state.mu.Unlock()
 			}
 			<-gate
+			m.releaseAuthMutationReference(id, state)
 			m.authLoadGate.Release(1)
 		})
 	}, nil
+}
+
+func (m *Manager) releaseAuthMutationReference(id string, state *metadataPersistPreemptState) {
+	m.authSynchronizationMu.Lock()
+	state.refs--
+	if state.retired && state.refs == 0 {
+		m.authMutationLocks.Delete(id)
+		m.metadataPersistCancels.Delete(id)
+	}
+	m.authSynchronizationMu.Unlock()
+}
+
+// setAuthSynchronizationRetiredLocked is called under m.mu when an auth is
+// published or withdrawn. Waiting operations retain the same gates across a
+// remove/register cycle; only a retired gate with no users can be discarded.
+// Persistence versions and scheduler/registration tombstones are independent.
+func (m *Manager) setAuthSynchronizationRetiredLocked(id string, retired bool) {
+	m.authSynchronizationMu.Lock()
+	defer m.authSynchronizationMu.Unlock()
+	if value, ok := m.metadataPersistCancels.Load(id); ok {
+		state := value.(*metadataPersistPreemptState)
+		state.retired = retired
+		if retired && state.refs == 0 {
+			m.authMutationLocks.Delete(id)
+			m.metadataPersistCancels.Delete(id)
+		}
+	}
+	if value, ok := m.refreshLocks.Load(id); ok {
+		state := value.(*authRefreshLock)
+		state.retired = retired
+		if retired && state.refs == 0 {
+			m.refreshLocks.Delete(id)
+		}
+	}
 }
 
 // persistLocked requires m.mu and the credential mutation gate. Never pass a

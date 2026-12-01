@@ -33,7 +33,7 @@ func (r *CodexDeviceResolver) publicSessionAccount(auth *cliproxyauth.Auth, idTo
 	// The installation reader intentionally recovers missing account/member/plan
 	// from the ID token. Keep those hints out of the public principal here: claims
 	// are merged separately, after checking whether the member was cleared.
-	identity := r.accountIdentity(auth, "", memberCleared)
+	identity := r.accountIdentity(auth, nil, memberCleared)
 	plan := strings.ToLower(codexDeviceMetadataString(auth, "plan_type"))
 	_, planPresent := auth.Metadata["plan_type"]
 	_, tokenPresent := auth.Metadata["id_token"]
@@ -52,15 +52,10 @@ func (r *CodexDeviceResolver) publicSessionAccount(auth *cliproxyauth.Auth, idTo
 	return identity, consistent
 }
 
-func (r *CodexDeviceResolver) stablePrincipal(auth *cliproxyauth.Auth, subjects [2]codexauth.JWTSubject, memberCleared, useSIWC bool, siwc map[string]any, bearer, idToken string) [sha256.Size]byte {
+func (r *CodexDeviceResolver) stablePrincipal(auth *cliproxyauth.Auth, subjects [2]codexauth.JWTSubject, memberCleared, useSIWC bool, tokens *codexDeviceTokens) [sha256.Size]byte {
 	var identity codexDeviceAccount
-	if useSIWC {
-		// Nested credentials can represent a different principal from the outer
-		// OAuth file. Opaque nested tokens provide no public continuity proof.
-		bearer = codexauth.SIWCAccessToken(siwc)
-		idToken, _ = siwc["id_token"].(string)
-		subjects, _ = codexSocketTokenSubjects(bearer, idToken)
-	} else {
+	idToken := tokens[1].raw
+	if !useSIWC {
 		var consistent bool
 		identity, consistent = r.publicSessionAccount(auth, idToken, memberCleared)
 		if !consistent {
@@ -87,7 +82,7 @@ func (r *CodexDeviceResolver) stablePrincipal(auth *cliproxyauth.Auth, subjects 
 	// can carry its only explicit plan in the access token.
 	identity.plan = strings.ToLower(strings.TrimSpace(identity.plan))
 	var issuer, sub string
-	for index, token := range [...]string{bearer, idToken} {
+	for index := range tokens {
 		claims := subjects[index]
 		if !codexMergeClaim(&identity.account, claims.Account) ||
 			!codexMergeClaim(&identity.user, claims.User) ||
@@ -96,10 +91,10 @@ func (r *CodexDeviceResolver) stablePrincipal(auth *cliproxyauth.Auth, subjects 
 			r.warn(codexWarnSessionConflict, "session-conflicting-identity")
 			return [sha256.Size]byte{}
 		}
-		if !strings.Contains(token, ".") {
+		if index == 1 && idToken == "" || !strings.Contains(tokens[index].raw, ".") {
 			continue
 		}
-		tokenClaims, err := codexauth.ParseJWTToken(token)
+		tokenClaims, err := tokens[index].claims()
 		if err != nil || tokenClaims == nil || strings.TrimSpace(tokenClaims.CodexAuthInfo.ChatgptAccountID) == "" {
 			continue
 		}
@@ -143,8 +138,10 @@ func (r *CodexDeviceResolver) PrepareResponsesHeaders(p *CodexDevicePolicy, auth
 	if p.Mode == CodexDeviceModeDevice {
 		bearer := codexDeviceMetadataString(auth, "access_token")
 		idToken, memberCleared := codexDeviceGrantIdentity(auth)
-		subjects, _ := codexSocketTokenSubjects(bearer, idToken)
-		principal = r.stablePrincipal(auth, subjects, memberCleared, false, nil, bearer, idToken)
+		tokens := codexDeviceGrantTokens(bearer, idToken)
+		tokens.parseClaims()
+		subjects, _ := tokens.socketSubjects()
+		principal = r.stablePrincipal(auth, subjects, memberCleared, false, &tokens)
 	}
 	if principal != ([sha256.Size]byte{}) {
 		digest := codexSessionDigest("responses-conversation", caller, hex.EncodeToString(principal[:]), cacheKey)
@@ -341,7 +338,8 @@ func (p CodexDevicePolicy) SessionIDs(turn CodexLogicalTurn) CodexDeviceSessionI
 // original caller/root, selected grant and execution. It never uses a wire ID.
 func (p CodexDevicePolicy) WebsocketToolOwner(auth *cliproxyauth.Auth, root CodexSessionRoot, execution, route string) string {
 	digest := codexSessionDigest("websocket-tools", string(root[:]), string(p.credentialSubject[:]), auth.ID,
-		strconv.FormatUint(auth.RegistrationEpoch, 10), strconv.Itoa(int(p.Mode)), strconv.FormatBool(p.SIWC), execution, route)
+		strconv.FormatUint(auth.RegistrationEpoch, 10), strconv.Itoa(int(p.Mode)), strconv.FormatBool(p.SIWC), execution, route,
+		auth.CodexFileCredentialScope())
 	return hex.EncodeToString(digest[:])
 }
 

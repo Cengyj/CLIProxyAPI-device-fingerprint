@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,7 @@ func TestCodexDeviceFingerprintAutoTransportIdentityHints(t *testing.T) {
 	for _, firstWS := range []bool{false, true} {
 		t.Run(map[bool]string{false: "HTTP-to-WS", true: "WS-to-HTTP"}[firstWS], func(t *testing.T) {
 			captures := make(chan []byte, 4)
+			var responses atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if websocket.IsWebSocketUpgrade(r) {
 					conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
@@ -42,7 +44,7 @@ func TestCodexDeviceFingerprintAutoTransportIdentityHints(t *testing.T) {
 							return
 						}
 						captures <- raw
-						if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(codexCompletedEventBody)); errWrite != nil {
+						if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(strings.Replace(codexCompletedEventBody, `"resp_1"`, fmt.Sprintf("%q", fmt.Sprintf("resp_auto_%d", responses.Add(1))), 1))); errWrite != nil {
 							return
 						}
 					}

@@ -103,6 +103,16 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 		}
 		return nil, false, nil
 	}
+	if provider, _ := metadata["type"].(string); strings.EqualFold(strings.TrimSpace(provider), "codex") {
+		var errDecode error
+		metadata, errDecode = codex.DecodeFileMetadata(data)
+		if errDecode != nil {
+			if ctx.StrictFileParsing {
+				return nil, false, fmt.Errorf("parse Codex auth file: %w", errDecode)
+			}
+			return nil, false, nil
+		}
+	}
 	coreauth.NormalizeCredentialMetadata(metadata)
 	if errWeight := coreauth.ValidateAuthWeight(&coreauth.Auth{Metadata: metadata}); errWeight != nil {
 		return nil, false, fmt.Errorf("invalid weight in %s: %w", filepath.Base(fullPath), errWeight)

@@ -1,5 +1,7 @@
 # Codex device 第二轮商用审查
 
+> 本页下面的测量和通过数量属于历史第二轮，不能代表当前源码。当前 `verify.sh` 的 feature/race selector 已包含所有 `Codex` 测试及公共 Responses WebSocket、interrupt、steer、attempt 工具回归，并纳入 `sdk/cliproxy/session` 与 `internal/cache`。实际选择器保存到每次输出的 `selectors.txt`；实际执行名称以 `device.jsonl` 和 `race.jsonl` 的 `Action=run` 为准。`linux && codexdeviceaudit` 的独立服务探针不在原生全仓测试中自动运行；必须另跑 `service/run.sh` 的 `native-scope`、`convergence` 等模式。
+
 本页保留第二轮的基线、改动及实测。当前交付在该版本上进一步修复凭证身份与 WebSocket 写入，并验证多账号并发与性能。[第三轮报告](../round3/README.md)
 
 本轮以第一轮交付时尚未提交的工作树为基线。先保存该版本的源码，再沿实际请求、凭证持久化和物理连接三个方向分别复现问题。随后将候选与这份基线、第一轮修改前的历史版本放在同一台机器上回放。三者使用相同模型、凭证、前端 key、工具历史、上游响应、构建参数及资源配额。

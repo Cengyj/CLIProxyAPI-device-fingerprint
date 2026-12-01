@@ -16,16 +16,41 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-var codexFileLocks sync.Map
+// Entries are retained only while a transaction holds or waits for its lock.
+// Credential paths may be short lived, so a process-wide cache would retain
+// every deleted credential for the lifetime of the process.
+var codexFileLocks = struct {
+	sync.Mutex
+	entries map[string]*codexFileLock
+}{entries: make(map[string]*codexFileLock)}
 
-func lockForFilePath(authFilePath string) *sync.Mutex {
+type codexFileLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func lockForFilePath(authFilePath string) func() {
 	cleaned := canonicalLockPath(authFilePath)
-	if actual, ok := codexFileLocks.Load(cleaned); ok {
-		return actual.(*sync.Mutex)
+	codexFileLocks.Lock()
+	entry := codexFileLocks.entries[cleaned]
+	if entry == nil {
+		entry = &codexFileLock{}
+		codexFileLocks.entries[cleaned] = entry
 	}
-	mu := &sync.Mutex{}
-	actual, _ := codexFileLocks.LoadOrStore(cleaned, mu)
-	return actual.(*sync.Mutex)
+	// Count waiting callers before releasing the table lock. The final release
+	// cannot remove an entry which a caller has found but not yet locked.
+	entry.refs++
+	codexFileLocks.Unlock()
+	entry.mu.Lock()
+	return func() {
+		codexFileLocks.Lock()
+		entry.mu.Unlock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(codexFileLocks.entries, cleaned)
+		}
+		codexFileLocks.Unlock()
+	}
 }
 
 func canonicalLockPath(authFilePath string) string {
@@ -43,9 +68,8 @@ func canonicalLockPath(authFilePath string) string {
 
 // WithFileLock executes fn while holding both an in-process mutex and an inter-process lockfile for authFilePath.
 func WithFileLock(authFilePath string, fn func() error) error {
-	mu := lockForFilePath(authFilePath)
-	mu.Lock()
-	defer mu.Unlock()
+	release := lockForFilePath(authFilePath)
+	defer release()
 
 	if errDir := os.MkdirAll(filepath.Dir(authFilePath), 0o700); errDir != nil {
 		return fmt.Errorf("failed to create credential directory: %w", errDir)
@@ -459,9 +483,16 @@ func (ts *CodexTokenStorage) SaveTokenToFile(authFilePath string) error {
 
 	return WithFileLock(authFilePath, func() error {
 		requireExisting := ts.ExistingFilePath != "" && canonicalLockPath(ts.ExistingFilePath) == canonicalLockPath(authFilePath)
-		data, errMerge := misc.MergeMetadata(ts, ts.Metadata)
-		if errMerge != nil {
-			return fmt.Errorf("failed to merge metadata: %w", errMerge)
+		encoded, errEncode := json.Marshal(ts)
+		if errEncode != nil {
+			return fmt.Errorf("failed to encode credential metadata: %w", errEncode)
+		}
+		data, errDecode := DecodeFileMetadata(encoded)
+		if errDecode != nil {
+			return fmt.Errorf("failed to decode credential metadata: %w", errDecode)
+		}
+		for key, value := range ts.Metadata {
+			data[key] = value
 		}
 
 		existingBytes, errRead := os.ReadFile(authFilePath)
@@ -472,8 +503,8 @@ func (ts *CodexTokenStorage) SaveTokenToFile(authFilePath string) error {
 			return fmt.Errorf("credential source removed: %w", errRead)
 		}
 		if errRead == nil {
-			var diskMap map[string]any
-			if errUnmarshal := json.Unmarshal(existingBytes, &diskMap); errUnmarshal != nil || diskMap == nil {
+			diskMap, errUnmarshal := DecodeFileMetadata(existingBytes)
+			if errUnmarshal != nil || diskMap == nil {
 				return fmt.Errorf("invalid existing credential JSON")
 			}
 			if requireExisting && len(diskMap) == 0 {

@@ -1,0 +1,39 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexSessionHTTPReceiver/off/plain-2         	     200	    236151 ns/op	       200.0 attempts	         1.000 connections	       185.0 p50-us	       417.1 p95-us	       853.7 p99-us	  132898 B/op	     298 allocs/op
+BenchmarkCodexSessionHTTPReceiver/off/fallback-2      	     200	   1746972 ns/op	       400.0 attempts	         1.000 connections	       937.2 p50-us	      7673 p95-us	     17746 p99-us	 3128964 B/op	     475 allocs/op
+BenchmarkCodexSessionHTTPReceiver/device/plain-2      	     200	    643529 ns/op	       200.0 attempts	         1.000 connections	       267.0 p50-us	      1811 p95-us	      5144 p99-us	  135412 B/op	     318 allocs/op
+BenchmarkCodexSessionHTTPReceiver/device/fallback-2   	     200	   1688916 ns/op	       400.0 attempts	         1.000 connections	      1168 p50-us	      4614 p95-us	     11704 p99-us	 3133664 B/op	     502 allocs/op
+BenchmarkCodexSessionHTTPReceiver/session/plain-2     	     200	    378808 ns/op	       200.0 attempts	         1.000 connections	       249.2 p50-us	       608.5 p95-us	      1735 p99-us	  154133 B/op	     343 allocs/op
+BenchmarkCodexSessionHTTPReceiver/session/fallback-2  	     200	   1898810 ns/op	       400.0 attempts	         1.000 connections	      1291 p50-us	      5867 p95-us	     17796 p99-us	 3153289 B/op	     534 allocs/op
+BenchmarkCodexSessionHTTPReceiver/full/plain-2        	     200	    238270 ns/op	       200.0 attempts	         1.000 connections	       194.4 p50-us	       560.9 p95-us	       654.9 p99-us	  154904 B/op	     350 allocs/op
+BenchmarkCodexSessionHTTPReceiver/full/fallback-2     	     200	    713692 ns/op	       400.0 attempts	         1.000 connections	       620.1 p50-us	      1417 p95-us	      1687 p99-us	 3161738 B/op	     551 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexSessionHTTPReceiver/off/plain-2         	     200	    257398 ns/op	       200.0 attempts	         1.000 connections	       210.7 p50-us	       469.3 p95-us	      1207 p99-us	  132744 B/op	     298 allocs/op
+BenchmarkCodexSessionHTTPReceiver/off/fallback-2      	     200	    667873 ns/op	       400.0 attempts	         1.000 connections	       638.3 p50-us	      1284 p95-us	      1574 p99-us	 3131123 B/op	     475 allocs/op
+BenchmarkCodexSessionHTTPReceiver/device/plain-2      	     200	    155500 ns/op	       200.0 attempts	         1.000 connections	       141.0 p50-us	       269.8 p95-us	       386.7 p99-us	  135428 B/op	     319 allocs/op
+BenchmarkCodexSessionHTTPReceiver/device/fallback-2   	     200	    591473 ns/op	       400.0 attempts	         1.000 connections	       478.0 p50-us	      1028 p95-us	      1173 p99-us	 3134067 B/op	     502 allocs/op
+BenchmarkCodexSessionHTTPReceiver/session/plain-2     	     200	    230474 ns/op	       200.0 attempts	         1.000 connections	       199.1 p50-us	       430.7 p95-us	       674.8 p99-us	  153960 B/op	     343 allocs/op
+BenchmarkCodexSessionHTTPReceiver/session/fallback-2  	     200	    676968 ns/op	       400.0 attempts	         1.000 connections	       610.9 p50-us	      1255 p95-us	      1844 p99-us	 3154364 B/op	     534 allocs/op
+BenchmarkCodexSessionHTTPReceiver/full/plain-2        	     200	    212761 ns/op	       200.0 attempts	         1.000 connections	       171.6 p50-us	       376.5 p95-us	       496.8 p99-us	  154820 B/op	     350 allocs/op
+BenchmarkCodexSessionHTTPReceiver/full/fallback-2     	     200	    577911 ns/op	       400.0 attempts	         1.000 connections	       600.7 p50-us	       968.5 p95-us	      2830 p99-us	 3164960 B/op	     552 allocs/op
+PASS
+goos: darwin
+goarch: arm64
+pkg: github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor
+cpu: Apple M6
+BenchmarkCodexSessionHTTPReceiver/off/plain-2         	     200	    186472 ns/op	       200.0 attempts	         1.000 connections	       159.0 p50-us	       313.6 p95-us	       468.1 p99-us	  132712 B/op	     298 allocs/op
+BenchmarkCodexSessionHTTPReceiver/off/fallback-2      	     200	    534792 ns/op	       400.0 attempts	         1.000 connections	       537.1 p50-us	       968.9 p95-us	      3307 p99-us	 3130657 B/op	     475 allocs/op
+BenchmarkCodexSessionHTTPReceiver/device/plain-2      	     200	    151033 ns/op	       200.0 attempts	         1.000 connections	       133.6 p50-us	       282.0 p95-us	       373.1 p99-us	  135201 B/op	     319 allocs/op
+BenchmarkCodexSessionHTTPReceiver/device/fallback-2   	     200	    485346 ns/op	       400.0 attempts	         1.000 connections	       582.8 p50-us	       882.8 p95-us	      1078 p99-us	 3134933 B/op	     502 allocs/op
+BenchmarkCodexSessionHTTPReceiver/session/plain-2     	     200	    156647 ns/op	       200.0 attempts	         1.000 connections	       143.5 p50-us	       254.0 p95-us	       366.1 p99-us	  154079 B/op	     343 allocs/op
+BenchmarkCodexSessionHTTPReceiver/session/fallback-2  	     200	    735140 ns/op	       400.0 attempts	         1.000 connections	       631.8 p50-us	      1483 p95-us	      2847 p99-us	 3154675 B/op	     534 allocs/op
+BenchmarkCodexSessionHTTPReceiver/full/plain-2        	     200	    383097 ns/op	       200.0 attempts	         1.000 connections	       277.5 p50-us	      1024 p95-us	      1703 p99-us	  155046 B/op	     350 allocs/op
+BenchmarkCodexSessionHTTPReceiver/full/fallback-2     	     200	    887379 ns/op	       400.0 attempts	         1.000 connections	       745.5 p50-us	      2217 p95-us	      4002 p99-us	 3160390 B/op	     551 allocs/op
+PASS

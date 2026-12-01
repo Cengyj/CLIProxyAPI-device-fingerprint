@@ -10,8 +10,12 @@ status() {
   printf '%s\t%s\n' "$1" "$code" >> "$out/status.tsv"
   if [ "$code" -ne 0 ]; then failed=1; fi
 }
-feature_packages='./internal/config ./internal/api/handlers/management ./internal/watcher ./internal/watcher/diff ./internal/watcher/synthesizer ./internal/auth/codex ./internal/runtime/executor/helps ./internal/runtime/executor ./sdk/api/handlers/openai ./sdk/auth ./sdk/cliproxy ./sdk/cliproxy/auth'
-feature='Codex(DeviceFingerprint|FileCredential|FingerprintIneligibleWire|FingerprintCredentialScope|FingerprintMalformedCredentialMode|FingerprintSourceIDBoundaries|RetiredFile|WebsocketModeSwitch|ReplayOwnerUses|OAuthReplayBelongs)'
+feature_packages='./internal/config ./internal/api/handlers/management ./internal/watcher ./internal/watcher/diff ./internal/watcher/synthesizer ./internal/auth/codex ./internal/runtime/executor/helps ./internal/runtime/executor ./sdk/api/handlers/openai ./sdk/auth ./sdk/cliproxy ./sdk/cliproxy/auth ./sdk/cliproxy/session ./internal/cache'
+# Include the session/full, original-turn, response-control and per-attempt tool
+# tests as well as device-era tests. Matching Codex also includes the selected
+# SIWC, refresh and replay regressions, whose names do not mention fingerprints.
+feature='Codex|Responses(Websocket|.*Interrupt|Steer)|PrepareRequestAfterAuthPreservesOriginalRequestSession'
+printf '%s\n' "packages=$feature_packages" "feature=$feature" > "$out/selectors.txt"
 barriers='^(TestPayloadRulesMatchFinalBodyAndTrackPaths|TestFinalizePayloadDocCrossMethodPipeline|TestCodexSessionInstructionsHTTP|TestCodexSessionInstructionsWebsocket|TestCodexDuplexSteerPayloadBarrier)$'
 ws='ManagerRemove_ClosesOnlyRemovedAuthWebsocketSessions|WebsocketCompressionRoundTrip|CodexWebsocketUpgradeRequiredDoesNotFallbackToHTTPWithLifecycle|CodexWebsocketsExecutor_CloseAllReleasesSessions|InterruptExecutionSessionCompletesDuringAuthCheck|CodexWebsocketWriteLoss'
 race="$feature|$ws|CodexRefresh|MergeRefreshed|FileTokenStoreCodex|CredentialRefreshPatch|RefreshReceiptFollows|MergeExistingAuthMetadata|ConfigReload|GitTokenStoreCorruptionRecovery"

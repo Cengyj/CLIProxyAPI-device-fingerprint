@@ -194,7 +194,7 @@ func TestCodexDeviceFingerprintHomeSIWCWebsocketSubject(t *testing.T) {
 				check("reload", loaded[0])
 				loaded[0].Attributes["base_url"] = server.URL
 				continuation := ojson.NewDocString(homeBusinessBody)
-				if errSet := continuation.Set("previous_response_id", "r0"); errSet != nil {
+				if errSet := continuation.Set("previous_response_id", first.responseID); errSet != nil {
 					t.Fatal(errSet)
 				}
 				errContinue := execute(loaded[0], continuation.Bytes())
@@ -218,7 +218,7 @@ func TestCodexDeviceFingerprintHomeSIWCWebsocketSubject(t *testing.T) {
 					}
 					frame := <-frames
 					assertHomeWire(t, frame, device, account, firstBearer)
-					if frame.connection != 1 || ojson.GetBytes(frame.body, "previous_response_id").String() != "r0" {
+					if frame.connection != 1 || ojson.GetBytes(frame.body, "previous_response_id").String() != first.responseID {
 						t.Fatal("continuation did not reuse its original physical handshake")
 					}
 				}
@@ -246,6 +246,7 @@ func TestCodexDeviceFingerprintHomeSIWCWebsocketSubject(t *testing.T) {
 						for range result.Chunks {
 						}
 					}()
+					var controlParent string
 					for _, kind := range []string{"", "response.append", "response.steer"} {
 						if kind != "" {
 							control := ojson.NewDocString(homeBusinessBody)
@@ -253,7 +254,7 @@ func TestCodexDeviceFingerprintHomeSIWCWebsocketSubject(t *testing.T) {
 								t.Fatal(errSet)
 							}
 							if kind == "response.steer" {
-								if errSet := control.Set("previous_response_id", "r0"); errSet != nil {
+								if errSet := control.Set("previous_response_id", controlParent); errSet != nil {
 									t.Fatal(errSet)
 								}
 							}
@@ -271,6 +272,10 @@ func TestCodexDeviceFingerprintHomeSIWCWebsocketSubject(t *testing.T) {
 								case "error":
 									t.Fatalf("frozen renewal %s returned an error", kind)
 								case "response.completed":
+									controlParent = ojson.GetBytes(body, "response.id").String()
+									if controlParent == "" {
+										t.Fatal("completed response has no receipt ID")
+									}
 									completed = true
 								}
 							}

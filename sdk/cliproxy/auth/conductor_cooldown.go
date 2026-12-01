@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -162,6 +163,11 @@ func (m *Manager) SetConfigSnapshot(cfg *internalconfig.Config) bool {
 }
 
 func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
+	changed, _ := m.setConfigSnapshotContextLocked(context.Background(), cfg)
+	return changed
+}
+
+func (m *Manager) setConfigSnapshotContextLocked(ctx context.Context, cfg *internalconfig.Config) (bool, bool) {
 	if cfg == nil {
 		cfg = &internalconfig.Config{}
 	} else {
@@ -171,10 +177,25 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	oldCooldownStore := m.cooldownStore
 	m.mu.RUnlock()
 	previousCfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
+	oldMode, _ := CodexDeviceFingerprintMode(previousCfg, nil)
+	newMode, _ := CodexDeviceFingerprintMode(cfg, nil)
+	if oldMode != newMode {
+		// Serialize with complete Save/publication transactions, as Load does.
+		// No I/O runs inside this barrier or m.mu.
+		if err := m.authLoadGate.Acquire(ctx, math.MaxInt64); err != nil {
+			return false, false
+		}
+		m.mu.Lock()
+		m.runtimeConfig.Store(cfg)
+		m.renewCodexConfigLifetimesLocked(previousCfg, cfg)
+		m.mu.Unlock()
+		m.authLoadGate.Release(math.MaxInt64)
+	} else {
+		m.runtimeConfig.Store(cfg)
+	}
 	if homeSessionAliasTTL(previousCfg) != homeSessionAliasTTL(cfg) {
 		m.homeSessionAliases.clear()
 	}
-	m.runtimeConfig.Store(cfg)
 	clearedCooldowns := m.clearDisabledCooldownStates(cfg)
 	if clearedCooldowns && oldCooldownStore != nil {
 		m.mu.Lock()
@@ -187,7 +208,7 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 		m.clearHomeRuntimeAuths()
 	}
 	m.rebuildAPIKeyModelAliasFromRuntimeConfig()
-	return clearedCooldowns
+	return clearedCooldowns, true
 }
 
 // ApplyConfigWithCooldownStateStore serializes a config update with its cooldown
@@ -209,7 +230,9 @@ func (m *Manager) ApplyConfigWithCooldownStateStore(ctx context.Context, cfg *in
 	m.mu.RLock()
 	oldStore := m.cooldownStore
 	m.mu.RUnlock()
-	m.setConfigSnapshotLocked(cfg)
+	if _, applied := m.setConfigSnapshotContextLocked(ctx, cfg); !applied {
+		return false
+	}
 	if oldStore != nil && !m.persistCooldownStatesToLocked(ctx, oldStore) {
 		return false
 	}
@@ -1589,6 +1612,9 @@ func isStaleExecutionResult(result Result, current *Auth) bool {
 	if current == nil {
 		return false
 	}
+	if isStaleCodexFileResult(result, current) {
+		return true
+	}
 	staleEpoch := result.RegistrationEpoch > 0 && result.RegistrationEpoch < current.RegistrationEpoch
 	if staleEpoch {
 		return true
@@ -1647,6 +1673,7 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 	if routedModel != "" {
 		result.Model = routedModel
 	}
+	fileLifetime := result.codexFileDone
 	if m != nil {
 		if policy := m.ResultPolicy(); policy != nil {
 			result = policy.ApplyResultPolicy(ctx, result)
@@ -1655,6 +1682,9 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 			}
 		}
 	}
+	// A policy may rebuild Result, but it cannot reassign a selected file's
+	// result to a different registration by dropping its private ownership.
+	result.codexFileDone = fileLifetime
 	modelKey := canonicalModelKey(result.Model)
 
 	var authSnapshot *Auth
@@ -1670,7 +1700,7 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 	if auth, ok := m.auths[result.AuthID]; ok && auth != nil {
 		if isStaleExecutionResult(result, auth) {
 			staleEpoch := result.RegistrationEpoch > 0 && result.RegistrationEpoch < auth.RegistrationEpoch
-			if !staleEpoch && rejectsToken && result.AccessToken != "" {
+			if !staleEpoch && !isStaleCodexFileResult(result, auth) && rejectsToken && result.AccessToken != "" {
 				if recordRejectedTokenOnAuth(auth, result.AccessToken) {
 					auth.Generation++
 					auth.UpdatedAt = now
@@ -2441,6 +2471,7 @@ func (m *Manager) updateSessionAffinity(result Result) {
 
 func (m *Manager) recordExecutionResult(ctx context.Context, result Result, auth *Auth, ephemeral bool) {
 	if auth != nil {
+		result.codexFileDone = auth.CodexFileCredentialDone()
 		if result.CredentialVersion == 0 {
 			result.CredentialVersion = auth.CredentialVersion
 		}

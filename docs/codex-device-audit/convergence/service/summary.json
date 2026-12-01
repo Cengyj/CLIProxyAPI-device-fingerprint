@@ -1,0 +1,245 @@
+{
+  "baseline": {
+    "caller_ownership": {
+      "device": {
+        "flat_body_session_and_thread": {
+          "caller-1": [
+            null,
+            null
+          ],
+          "caller-2": [
+            null,
+            null
+          ],
+          "caller-3": [
+            null,
+            null
+          ],
+          "caller-4": [
+            null,
+            null
+          ]
+        },
+        "owner_interrupts": 4,
+        "sockets": {
+          "caller-1": 3,
+          "caller-2": 4,
+          "caller-3": 1,
+          "caller-4": 2
+        }
+      },
+      "full": {
+        "flat_body_session_and_thread": {
+          "caller-1": [
+            "7566f3c4-8374-4d66-9b7a-63ae819f1872",
+            "a15640b0-2f1e-49db-962a-f6c9b54a56dc"
+          ],
+          "caller-2": [
+            "7566f3c4-8374-4d66-9b7a-63ae819f1872",
+            "a15640b0-2f1e-49db-962a-f6c9b54a56dc"
+          ],
+          "caller-3": [
+            "7566f3c4-8374-4d66-9b7a-63ae819f1872",
+            "a15640b0-2f1e-49db-962a-f6c9b54a56dc"
+          ],
+          "caller-4": [
+            "7566f3c4-8374-4d66-9b7a-63ae819f1872",
+            "a15640b0-2f1e-49db-962a-f6c9b54a56dc"
+          ]
+        },
+        "owner_interrupts": 4,
+        "sockets": {
+          "caller-1": 3,
+          "caller-2": 1,
+          "caller-3": 4,
+          "caller-4": 2
+        }
+      },
+      "off": {
+        "flat_body_session_and_thread": {
+          "caller-1": [
+            null,
+            null
+          ],
+          "caller-2": [
+            null,
+            null
+          ],
+          "caller-3": [
+            null,
+            null
+          ],
+          "caller-4": [
+            null,
+            null
+          ]
+        },
+        "owner_interrupts": 4,
+        "sockets": {
+          "caller-1": 2,
+          "caller-2": 4,
+          "caller-3": 1,
+          "caller-4": 3
+        }
+      },
+      "session": {
+        "flat_body_session_and_thread": {
+          "caller-1": [
+            "7566f3c4-8374-4d66-9b7a-63ae819f1872",
+            null
+          ],
+          "caller-2": [
+            "7566f3c4-8374-4d66-9b7a-63ae819f1872",
+            null
+          ],
+          "caller-3": [
+            "7566f3c4-8374-4d66-9b7a-63ae819f1872",
+            null
+          ],
+          "caller-4": [
+            "7566f3c4-8374-4d66-9b7a-63ae819f1872",
+            null
+          ]
+        },
+        "owner_interrupts": 4,
+        "sockets": {
+          "caller-1": 4,
+          "caller-2": 3,
+          "caller-3": 2,
+          "caller-4": 1
+        }
+      }
+    },
+    "rows": {
+      "caller-ownership": 48,
+      "caller-wire": 24,
+      "compatible-scope": 5,
+      "credential-lifecycle": 5,
+      "isolation": 1360,
+      "scope": 15,
+      "wire": 3
+    }
+  },
+  "candidate": {
+    "caller_ownership": {
+      "device": {
+        "flat_body_session_and_thread": {
+          "caller-1": [
+            null,
+            null
+          ],
+          "caller-2": [
+            null,
+            null
+          ],
+          "caller-3": [
+            null,
+            null
+          ],
+          "caller-4": [
+            null,
+            null
+          ]
+        },
+        "owner_interrupts": 4,
+        "sockets": {
+          "caller-1": 1,
+          "caller-2": 4,
+          "caller-3": 2,
+          "caller-4": 3
+        }
+      },
+      "full": {
+        "flat_body_session_and_thread": {
+          "caller-1": [
+            "e1770744-1576-40b5-a417-24ae2a3b8df6",
+            "e1770744-1576-40b5-a417-24ae2a3b8df6"
+          ],
+          "caller-2": [
+            "e1770744-1576-40b5-a417-24ae2a3b8df6",
+            "e1770744-1576-40b5-a417-24ae2a3b8df6"
+          ],
+          "caller-3": [
+            "e1770744-1576-40b5-a417-24ae2a3b8df6",
+            "e1770744-1576-40b5-a417-24ae2a3b8df6"
+          ],
+          "caller-4": [
+            "e1770744-1576-40b5-a417-24ae2a3b8df6",
+            "e1770744-1576-40b5-a417-24ae2a3b8df6"
+          ]
+        },
+        "owner_interrupts": 4,
+        "sockets": {
+          "caller-1": 3,
+          "caller-2": 1,
+          "caller-3": 4,
+          "caller-4": 2
+        }
+      },
+      "off": {
+        "flat_body_session_and_thread": {
+          "caller-1": [
+            null,
+            null
+          ],
+          "caller-2": [
+            null,
+            null
+          ],
+          "caller-3": [
+            null,
+            null
+          ],
+          "caller-4": [
+            null,
+            null
+          ]
+        },
+        "owner_interrupts": 4,
+        "sockets": {
+          "caller-1": 4,
+          "caller-2": 1,
+          "caller-3": 2,
+          "caller-4": 3
+        }
+      },
+      "session": {
+        "flat_body_session_and_thread": {
+          "caller-1": [
+            "e1770744-1576-40b5-a417-24ae2a3b8df6",
+            "f896b177-b0de-4db4-852a-624544cc2786"
+          ],
+          "caller-2": [
+            "e1770744-1576-40b5-a417-24ae2a3b8df6",
+            "f896b177-b0de-4db4-852a-624544cc2786"
+          ],
+          "caller-3": [
+            "e1770744-1576-40b5-a417-24ae2a3b8df6",
+            "d589da89-5de0-444c-a59e-9ac634a6f16b"
+          ],
+          "caller-4": [
+            "e1770744-1576-40b5-a417-24ae2a3b8df6",
+            "d589da89-5de0-444c-a59e-9ac634a6f16b"
+          ]
+        },
+        "owner_interrupts": 4,
+        "sockets": {
+          "caller-1": 1,
+          "caller-2": 3,
+          "caller-3": 2,
+          "caller-4": 4
+        }
+      }
+    },
+    "rows": {
+      "caller-ownership": 48,
+      "caller-wire": 24,
+      "compatible-scope": 5,
+      "credential-lifecycle": 5,
+      "isolation": 1360,
+      "scope": 15,
+      "wire": 3
+    }
+  },
+  "paired_provider_requests_and_responses": 20
+}

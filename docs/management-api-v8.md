@@ -64,6 +64,20 @@ stale conditional write returns `412 Precondition Failed`; an unconditional
 write whose file snapshot changes during processing returns `409 Conflict`.
 Re-read the configuration before retrying either response.
 
+An authenticated configuration YAML GET advertises `off,device,session,full`
+in `X-CPA-Codex-Fingerprint-Modes`. The header describes values the editor
+can save. On an eligible Codex OAuth file, `session` fixes the upstream
+session for a proven principal and scopes its thread to the caller's original
+conversation. `full` uses the same upstream session UUID for its thread.
+A nonblank file-level mode overrides the global mode. An unrelated edit keeps
+a historical unknown value. A new invalid mode returns HTTP 422.
+The capability header does not assert that an individual file has enough
+identity evidence for convergence: ambiguous or cleared principal data without
+current proof retains device behavior. Changing the authenticated downstream credential
+may change the thread in `session`; `full` still isolates internal executions.
+See the [working-tree acceptance report](codex-device-audit/revalidation/README.md)
+for conditional writes, historical values and observed per-file effects.
+
 JSON writes accept the value directly, without a `{ "value": ... }` envelope.
 PUT replaces its target. PATCH merges objects and replaces lists and scalars.
 Scalar field updates retain existing comments; complete replacements use the submitted document.

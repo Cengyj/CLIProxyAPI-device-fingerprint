@@ -27,6 +27,10 @@ import (
 // Auth/quota failures from the initial handshake retain the normal policy.
 type codexDuplexConnectionError struct{ cause error }
 
+// Accepted steers may wait for tool input indefinitely. Limit only new
+// submissions so the writer remains free to deliver that input or interrupt.
+const codexMaxOutstandingSteers = 64
+
 func (e *codexDuplexConnectionError) Error() string         { return e.cause.Error() }
 func (e *codexDuplexConnectionError) Unwrap() error         { return e.cause }
 func (e *codexDuplexConnectionError) IsRequestScoped() bool { return true }
@@ -54,6 +58,14 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 		preparedCopy.device.codexWebsocketRegistration = initial.device.codexWebsocketRegistration
 		initial = &preparedCopy
 	}
+	// The connection template must not pin the first request's conversation.
+	// Pending/current responses own their bodies only until their terminal event.
+	initialResponse := initial
+	initialModel := strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(initial.originalPayload, "model").String()))
+	connection := *initial
+	connection.originalPayload, connection.clientBody, connection.wsHeaders = nil, nil, nil
+	initial = &connection
+	req.Payload, opts.OriginalRequest = nil, nil
 	streamCtx, cancel := context.WithCancel(ctx)
 	// Duplex successors bypass dispatch, including automatic steering responses.
 	// Reader usage reporting uses ctx so post-cancel failure publishing still has
@@ -78,7 +90,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 	// Explicit creates have their own request settings. Automatic successors
 	// inherit the preceding response settings, just as they do upstream.
 	var metadataMu sync.Mutex
-	pending := []*codexWebsocketPrepared{initial}
+	pending := []*codexWebsocketPrepared{initialResponse}
 	// Serialize explicit creates against steering continuations. A response.created
 	// alone does not identify whether upstream created it automatically.
 	type codexSteerSubmission struct{ parent, eventID string }
@@ -87,7 +99,8 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 	type codexAcceptedSteer struct{ parent, eventID, successorID string }
 	var unacknowledgedSteers []codexSteerSubmission
 	acceptedSteers := make(map[string]codexAcceptedSteer)
-	current := initial
+	current := initialResponse
+	initialResponse = nil
 	var currentSessionReceipt helps.CodexInstructionReceipt
 	responseID := ""
 	latestTurnResponseID := ""
@@ -128,6 +141,13 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 		parent := acceptedSteers[id].parent
 		delete(acceptedSteers, id)
 		releaseSteeringSettings(parent)
+	}
+	finishResponseSteersLocked := func(id string) {
+		for steerID, accepted := range acceptedSteers {
+			if id != "" && accepted.successorID == id {
+				removeAcceptedSteer(steerID)
+			}
+		}
 	}
 	waitingParent := ""
 	automaticActive := false
@@ -245,10 +265,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				return settings != nil || len(pending) == 0
 			})
 			return settings, ready
-		}
-		initialModel := ""
-		if initial != nil {
-			initialModel = strings.TrimSpace(ojson.GetBytesNoCopy(initial.originalPayload, "model").String())
 		}
 		boundModel := helps.PayloadRequestedModel(opts, initialModel)
 		if boundModel == "" {
@@ -884,6 +900,17 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						fail(fmt.Errorf("websocket credential is no longer enabled"))
 						return
 					}
+					if controlPolicy.Enabled {
+						metadataMu.Lock()
+						atLimit := len(unacknowledgedSteers)+len(acceptedSteers) >= codexMaxOutstandingSteers
+						metadataMu.Unlock()
+						if atLimit {
+							if !emitDuplexError(http.StatusBadRequest, "invalid_request_error", "too_many_pending_steers", "", "Too many outstanding steering submissions; complete or resolve existing submissions before sending another", steerEventID) {
+								return
+							}
+							continue
+						}
+					}
 					helps.RecordAPIWebsocketRequest(streamCtx, e.cfg, helps.UpstreamRequestLog{
 						URL: initial.wsURL, Method: "WEBSOCKET", Body: payload, Provider: e.Identifier(), AuthID: auth.ID,
 					})
@@ -956,7 +983,8 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 		// A business rejection followed by EOF with nothing outstanding stays terminal.
 		terminalBusinessRejection := false
 		for {
-			kind, payload, errRead := readCodexWebsocketMessage(streamCtx, sess, conn, readCh)
+			readEvent := readCodexWebsocketEvent(streamCtx, sess, conn, readCh)
+			kind, payload, errRead := readEvent.msgType, readEvent.payload, readEvent.err()
 			if errRead != nil {
 				preserveClassification := false
 				select {
@@ -988,7 +1016,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 							}
 						}
 						for _, prepared := range pending {
-							if !(firstResponse && prepared == initial) { // the initial create owns the turn error
+							if !(firstResponse && prepared == current) { // the initial create owns the turn error
 								abandon(prepared.originalPayload, false)
 							}
 						}
@@ -1046,10 +1074,14 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				_ = doc.Set("type", eventType)
 				payload = doc.Bytes()
 			}
+			// A repeated creation receipt for an already completed response must
+			// remain visible without replacing the active response's ownership.
+			// Unknown creations still follow the normal successor/pending path.
+			priorCreated := initial.device.policy.Enabled && eventType == "response.created" && readEvent.previouslyTerminal()
 			metadataMu.Lock()
-			establishing := firstResponse && eventType == "response.created"
+			establishing := firstResponse && eventType == "response.created" && !priorCreated
 			metadataMu.Unlock()
-			if eventType == "response.created" {
+			if eventType == "response.created" && !priorCreated {
 				metadataMu.Lock()
 				parent := strings.Clone(ojson.GetBytesNoCopy(payload, "response.previous_response_id").String())
 				if parent == "" {
@@ -1084,7 +1116,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				}
 				automaticActive = !firstResponse && len(pending) == 0
 				if len(pending) > 0 {
-					current, pending = pending[0], pending[1:]
+					current = pending[0]
+					pending[0] = nil
+					pending = pending[1:]
 				}
 				responseID = createdResponseID
 				latestTurnResponseID = createdResponseID
@@ -1122,7 +1156,51 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				outputItems = make(map[int64][]byte)
 				outputFallback = nil
 			}
-			observeCodexTokenEvent(reporter, payload)
+			// An event explicitly owned by an earlier response is still delivered,
+			// but cannot alter the active response's output, timing or model.
+			// Converged sessions retain exact response ownership independently of
+			// their shared public session/thread identity.
+			staleResponseEvent := priorCreated
+			var unattributedFailure bool
+			var completedSettings *codexWebsocketPrepared
+			terminalEvent := isCodexTerminalEventType(eventType)
+			if initial.device.policy.Enabled && eventType != "response.created" && !strings.HasPrefix(eventType, "response.steer.") {
+				endedID := ojson.GetBytesNoCopy(payload, "response.id").String()
+				if endedID == "" {
+					endedID = ojson.GetBytesNoCopy(payload, "response_id").String()
+				}
+				if endedID == "" && readEvent.historyIncomplete() && (eventType == "error" || eventType == "response.failed") {
+					metadataMu.Lock()
+					unattributedFailure = firstResponse || responseActive || len(pending) != 0 || len(unacknowledgedSteers) != 0 || len(acceptedSteers) != 0
+					staleResponseEvent = !unattributedFailure
+					metadataMu.Unlock()
+				}
+				// Only this reader assigns responseID. Current-response deltas do
+				// not need the metadata lock or a retained-settings lookup.
+				if endedID != "" && endedID != responseID {
+					metadataMu.Lock()
+					completedSettings = responseSettings[endedID]
+					// An unknown failed ID can be a queued create rejected before
+					// response.created. The read-time terminal receipt outlives the
+					// settings window; looking at the current ledger here would also
+					// count this failure's own write or a later queued event.
+					failure := eventType == "error" || eventType == "response.failed"
+					staleResponseEvent = !failure || completedSettings != nil || readEvent.previouslyTerminal()
+					if failure && !staleResponseEvent && readEvent.historyIncomplete() {
+						// After eviction a miss cannot distinguish an old failure
+						// from a rejected pending create or an automatic successor.
+						unattributedFailure = firstResponse || len(pending) != 0 || len(unacknowledgedSteers) != 0 || len(acceptedSteers) != 0
+						staleResponseEvent = !unattributedFailure
+					}
+					if staleResponseEvent && terminalEvent {
+						finishResponseSteersLocked(endedID)
+					}
+					metadataMu.Unlock()
+				}
+			}
+			if !staleResponseEvent && !unattributedFailure {
+				observeCodexTokenEvent(reporter, payload)
+			}
 			helps.AppendCodexAPIWebsocketResponse(ctx, e.cfg, payload)
 			helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, payload)
 			// Steering acknowledgements, pending notifications and failures are opaque:
@@ -1134,18 +1212,29 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				if parent == "" {
 					parent = responseID
 				}
-				consumeSubmission := func() codexSteerSubmission {
+				consumeSubmission := func() (codexSteerSubmission, bool) {
 					for i, target := range unacknowledgedSteers {
 						if target.parent == parent || target.parent == "" {
 							unacknowledgedSteers = append(unacknowledgedSteers[:i], unacknowledgedSteers[i+1:]...)
-							return target
+							return target, true
 						}
 					}
-					return codexSteerSubmission{}
+					return codexSteerSubmission{}, false
 				}
 				switch eventType {
 				case "response.steer.accepted":
-					acceptedSteers[id] = codexAcceptedSteer{parent: parent, eventID: consumeSubmission().eventID}
+					if _, duplicate := acceptedSteers[id]; initial.device.policy.Enabled && duplicate {
+						// A repeated receipt cannot reset the successor that already
+						// owns this steer, or consume a different pending submission.
+						break
+					}
+					submission, submitted := consumeSubmission()
+					if initial.device.policy.Enabled && !submitted {
+						// Late or unsolicited receipts remain visible on the wire,
+						// but cannot resurrect a completed steering operation.
+						break
+					}
+					acceptedSteers[id] = codexAcceptedSteer{parent: parent, eventID: submission.eventID}
 				case "response.steer.failed":
 					if _, accepted := acceptedSteers[id]; accepted {
 						removeAcceptedSteer(id)
@@ -1168,7 +1257,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			metadataMu.Lock()
 			isInitialResponse := firstResponse
 			metadataMu.Unlock()
-			if !isInitialResponse && (eventType == "error" || eventType == "response.failed") {
+			if (!isInitialResponse || staleResponseEvent || unattributedFailure) && (eventType == "error" || eventType == "response.failed") {
 				var credentialErr error
 				if wsErr, ok := parseCodexWebsocketErrorWithCooling(payload, e.modelLevelCooling()); ok {
 					credentialErr = wsErr
@@ -1187,6 +1276,39 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					return
 				}
 			}
+			if unattributedFailure {
+				connectionErr := &codexDuplexConnectionError{cause: fmt.Errorf("cannot associate websocket failure after response history expired")}
+				reporter.PublishFailure(ctx, connectionErr)
+				if send(cliproxyexecutor.StreamChunk{Payload: payload}) {
+					send(cliproxyexecutor.StreamChunk{Err: connectionErr})
+				}
+				return
+			}
+			if staleResponseEvent {
+				if completedSettings != nil {
+					payload = helps.RestoreCodexMultiAgentV2Response(payload, completedSettings.optimizeMultiAgentV2 && !completedSettings.multiAgentV2Conflict)
+				}
+				if completedSettings != nil && (eventType == "error" || eventType == "response.failed") {
+					var replayErr error
+					if _, ok := parseCodexWebsocketErrorWithCooling(payload, e.modelLevelCooling()); ok {
+						replayErr = clearCodexReasoningReplayOnWebsocketError(ctx, completedSettings.replayScope, payload)
+					} else if streamErr, body, ok := codexTerminalFailureErrWithCooling(payload, e.modelLevelCooling()); ok {
+						replayErr = clearCodexReasoningReplayOnInvalidSignature(ctx, completedSettings.replayScope, streamErr.StatusCode(), body)
+					}
+					if replayErr != nil {
+						send(cliproxyexecutor.StreamChunk{Err: replayErr})
+						return
+					}
+				}
+				if terminalEvent {
+					wakeWriter()
+				}
+				payload = normalizeCodexWebsocketCompletion(payload)
+				if !send(cliproxyexecutor.StreamChunk{Payload: helps.EnsureResponsesUsageDetails(payload), PriorResponse: true}) {
+					return
+				}
+				continue
+			}
 			eventPrepared, eventReporter := current, reporter
 			if !isInitialResponse && (eventType == "response.failed" || eventType == "error") {
 				failedID := ojson.GetBytesNoCopy(payload, "response.id").String()
@@ -1200,7 +1322,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				currentFailure := failedID != "" && failedID == responseID
 				ambiguous := failedID == "" && ((len(pending) > 0 && responseActive) || len(unacknowledgedSteers) > 0)
 				if len(pending) > 0 && !currentFailure && !ambiguous {
-					eventPrepared, pending = pending[0], pending[1:]
+					eventPrepared = pending[0]
+					pending[0] = nil
+					pending = pending[1:]
 					eventReporter = helps.NewExecutorUsageReporter(followupCtx, e, req.Model, auth)
 					eventReporter.SetTranslatedReasoningEffort(eventPrepared.clientBody, eventPrepared.to.String())
 					terminalDeliveryPending = true
@@ -1269,11 +1393,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					endedID = responseID
 				}
 				// A steer is complete once the response that consumed it has ended.
-				for id, accepted := range acceptedSteers {
-					if endedID != "" && accepted.successorID == endedID {
-						removeAcceptedSteer(id)
-					}
-				}
+				finishResponseSteersLocked(endedID)
 				metadataMu.Unlock()
 			}
 			if eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete" {
@@ -1306,10 +1426,16 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			if isCodexTerminalEventType(eventType) {
 				metadataMu.Lock()
 				terminalDeliveryPending = false
+				if snapshot := responseSettings[responseID]; snapshot != nil && !responseActive {
+					current = snapshot
+				}
 				metadataMu.Unlock()
 				wakeWriter()
 			}
 			if establishing {
+				if initial.device.policy.Enabled {
+					cliproxyauth.CodexTurnSourceFromContext(ctx).ReleaseInput()
+				}
 				// Deliver response.created before any locally generated error so the
 				// downstream handler also observes successful bootstrap first.
 				close(inputReady)

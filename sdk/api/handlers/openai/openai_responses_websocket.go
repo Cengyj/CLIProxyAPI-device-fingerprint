@@ -1099,6 +1099,22 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			var cliCancel handlers.APIHandlerCancelFunc
 			cliCtx, cliCancel = h.GetContextWithCancel(h, c, turnExecutionParent)
 			cliCtx = cliproxyexecutor.WithDownstreamWebsocket(cliCtx)
+			priorFrames := make(chan responsesWebsocketPriorFrame)
+			priorCtx := cliCtx
+			cliCtx = interfaces.WithResponsesWebsocketPriorFrame(cliCtx, func(payload []byte) error {
+				frame := responsesWebsocketPriorFrame{payload: payload, ack: make(chan error, 1)}
+				select {
+				case <-priorCtx.Done():
+					return priorCtx.Err()
+				case priorFrames <- frame:
+				}
+				select {
+				case <-priorCtx.Done():
+					return priorCtx.Err()
+				case err := <-frame.ack:
+					return err
+				}
+			})
 			cliCtx = interfaces.WithResponsesWebsocketAttempt(cliCtx, toolPlan.prepare)
 			if !nativeWebsocketPassthrough && !ojson.GetBytesNoCopy(payload, "instructions").Exists() {
 				if inherited := ojson.GetBytesNoCopy(requestJSON, "instructions"); inherited.Exists() {
@@ -1233,6 +1249,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				wsTimelineLog,
 				passthroughSessionID,
 				responsesWebsocketForwardOptions{
+					priorFrames:              priorFrames,
 					preserveCompletionOutput: preserveNativeOutput.Load,
 					duplexStream: func() bool {
 						return codexDuplexStream.Load() && !cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)

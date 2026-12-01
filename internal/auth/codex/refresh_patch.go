@@ -230,6 +230,27 @@ func (p *CredentialRefreshPatch) RefreshedSIWC() bool {
 	return p != nil && p.siwcAfter != nil
 }
 
+// RetainPartitions returns an independent patch containing only the selected
+// credential partitions and their outcomes. File provenance and disk baselines
+// remain attached; dropping a partition must not make its old error applicable
+// to a replacement grant.
+func (p *CredentialRefreshPatch) RetainPartitions(outer, siwc bool) *CredentialRefreshPatch {
+	if p == nil {
+		return nil
+	}
+	filtered := *p
+	if !outer {
+		filtered.outerBefore, filtered.outerDiskBefore, filtered.outerAfter = nil, nil, nil
+		filtered.outerErr, filtered.baselineOuterRefresh = nil, ""
+	}
+	if !siwc {
+		filtered.siwcBefore, filtered.siwcDiskBefore, filtered.siwcAfter = nil, nil, nil
+		filtered.siwcErr, filtered.baselineSIWCRefresh = nil, ""
+		filtered.siwcRemoved = false
+	}
+	return &filtered
+}
+
 // SetUpstreamRefreshed records whether an upstream OAuth token refresh actually succeeded
 // (as opposed to only adopting rotated credentials already present on disk).
 func (p *CredentialRefreshPatch) SetUpstreamRefreshed(refreshed bool) {

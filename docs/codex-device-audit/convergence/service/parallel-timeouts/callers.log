@@ -1,0 +1,23 @@
+=== RUN   TestRunningServiceConcurrentCallers
+=== RUN   TestRunningServiceConcurrentCallers/off
+=== RUN   TestRunningServiceConcurrentCallers/device
+=== RUN   TestRunningServiceConcurrentCallers/rollback
+--- PASS: TestRunningServiceConcurrentCallers (16.68s)
+    --- PASS: TestRunningServiceConcurrentCallers/off (2.47s)
+    --- PASS: TestRunningServiceConcurrentCallers/device (2.99s)
+    --- PASS: TestRunningServiceConcurrentCallers/rollback (0.55s)
+=== RUN   TestRunningServiceCallerOwnership
+=== RUN   TestRunningServiceCallerOwnership/off
+    service_test.go:110: model registration timed out; see server.log
+=== RUN   TestRunningServiceCallerOwnership/device
+    service_test.go:110: model registration timed out; see server.log
+=== RUN   TestRunningServiceCallerOwnership/session
+    service_test.go:110: model registration timed out; see server.log
+=== RUN   TestRunningServiceCallerOwnership/full
+    service_test.go:110: model registration timed out; see server.log
+--- FAIL: TestRunningServiceCallerOwnership (55.78s)
+    --- FAIL: TestRunningServiceCallerOwnership/off (12.23s)
+    --- FAIL: TestRunningServiceCallerOwnership/device (13.11s)
+    --- FAIL: TestRunningServiceCallerOwnership/session (15.75s)
+    --- FAIL: TestRunningServiceCallerOwnership/full (14.64s)
+FAIL

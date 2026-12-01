@@ -2220,7 +2220,7 @@ func TestConfigureXAIWebsocketConnResetsTerminalErrorOnReplacement(t *testing.T)
 	readCh := sess.activate(newConn)
 	select {
 	case event, ok := <-readCh:
-		if !ok || event.conn != newConn || !errors.Is(event.err, newErr) {
+		if !ok || event.conn != newConn || !errors.Is(event.err(), newErr) {
 			t.Fatalf("replacement terminal event = %#v, want replacement connection error", event)
 		}
 	default:

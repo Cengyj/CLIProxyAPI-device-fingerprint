@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"compress/flate"
 	"context"
 	"errors"
@@ -271,35 +272,42 @@ func frameCodexWebsocketRequestBody(body []byte) []byte {
 }
 
 func readCodexWebsocketMessage(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, readCh chan codexWebsocketRead) (int, []byte, error) {
+	event := readCodexWebsocketEvent(ctx, sess, conn, readCh)
+	return event.msgType, event.payload, event.err()
+}
+
+// Duplex consumes the reader's immutable ownership observation alongside the
+// wire payload. Other protocols retain the existing message-only contract.
+func readCodexWebsocketEvent(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, readCh chan codexWebsocketRead) codexWebsocketRead {
+	if conn == nil {
+		return websocketReadError(nil, fmt.Errorf("codex websockets executor: websocket conn is nil"))
+	}
 	if sess == nil {
-		if conn == nil {
-			return 0, nil, fmt.Errorf("codex websockets executor: websocket conn is nil")
-		}
 		_ = conn.SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
 		msgType, payload, errRead := conn.ReadMessage()
-		return msgType, payload, errRead
-	}
-	if conn == nil {
-		return 0, nil, fmt.Errorf("codex websockets executor: websocket conn is nil")
+		event := websocketReadError(conn, errRead)
+		event.msgType, event.payload = msgType, payload
+		return event
 	}
 	if readCh == nil {
-		return 0, nil, fmt.Errorf("codex websockets executor: session read channel is nil")
+		return websocketReadError(nil, fmt.Errorf("codex websockets executor: session read channel is nil"))
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			return 0, nil, ctx.Err()
+			return websocketReadError(nil, ctx.Err())
 		case ev, ok := <-readCh:
 			if !ok {
-				return 0, nil, fmt.Errorf("codex websockets executor: session read channel closed")
+				return websocketReadError(nil, fmt.Errorf("codex websockets executor: session read channel closed"))
 			}
+			if ev.outcome != nil {
+				ev.outcome.budget.release(cap(ev.payload))
+			}
+			ev.payload = bytes.TrimSpace(ev.payload)
 			if ev.conn != conn {
 				continue
 			}
-			if ev.err != nil {
-				return 0, nil, ev.err
-			}
-			return ev.msgType, ev.payload, nil
+			return ev
 		}
 	}
 }

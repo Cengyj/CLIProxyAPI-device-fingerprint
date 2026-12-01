@@ -178,6 +178,11 @@ type Auth struct {
 	// channel belongs to one manager and is never serialized with the credential.
 	codexFileSource bool
 	codexFileDone   chan struct{}
+	// The first lifetime's scope identifies a registration without retaining its
+	// Manager. Later setting changes replace done, but valid refreshes and sparse
+	// installation hints still belong to this registration.
+	codexFileRegistration *string
+	codexFileScope        string
 }
 
 var readAuthSnapshotFileFunc = os.ReadFile

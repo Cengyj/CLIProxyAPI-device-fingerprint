@@ -43,9 +43,19 @@ type audit struct {
 	rules        bool
 	panel        bool
 	clientEvents []json.RawMessage
+	reloadOffset int64
 }
 
 func (a *audit) config(mode string, extraAPIKeys ...string) {
+	// A newly accepted API key precedes executor replacement during reload.
+	// Remember the log position so waitScopeReload can also observe the end
+	// of this particular reload, without retrying any measured request.
+	a.reloadOffset = 0
+	if info, err := os.Stat("/evidence/server.log"); err == nil {
+		a.reloadOffset = info.Size()
+	} else if !os.IsNotExist(err) {
+		check(a.t, err)
+	}
 	a.mode = mode
 	management := "disable-control-panel: true"
 	if a.panel {

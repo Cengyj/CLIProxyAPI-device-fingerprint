@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
@@ -21,7 +22,8 @@ func TestCodexDeviceFingerprintUnsentCreateDoesNotBind(t *testing.T) {
 	for _, warm := range []bool{false, true} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("warm=%t/stream=%t", warm, stream), func(t *testing.T) {
-				server, frames, connections := newCodexDeviceWSServer(t)
+				handshakeReady := make(chan struct{}, 2)
+				server, frames, connections := newCodexDeviceWSServer(t, handshakeReady)
 				cfg := &config.Config{Codex: config.CodexConfig{DeviceFingerprintMode: "device"}}
 				exec := NewCodexWebsocketsExecutor(cfg)
 				exec.store = &codexWebsocketSessionStore{}
@@ -51,6 +53,13 @@ func TestCodexDeviceFingerprintUnsentCreateDoesNotBind(t *testing.T) {
 				canceled.ExecutionLifecycle = &cancelOnCodexDeviceBind{cancel: cancel}
 				err := runCodexDeviceWSTurn(t, exec, ctx, auth, canceled, body, stream)
 				cancel()
+				// The client's 101 read can beat the peer's post-Upgrade counter.
+				// Wait for the peer observation before asserting the exact count.
+				select {
+				case <-handshakeReady:
+				case <-time.After(3 * time.Second):
+					t.Fatal("peer did not observe handshake")
+				}
 				if !errors.Is(err, context.Canceled) || len(frames) != 0 || connections.Load() != 1 {
 					t.Fatalf("intermediate create: err=%v queued_frames=%d handshakes=%d", err, len(frames), connections.Load())
 				}
@@ -140,8 +149,8 @@ func TestCodexDeviceFingerprintWithdrawnControlAtWriter(t *testing.T) {
 					}
 					close(finishParent)
 					event := <-ch
-					if event.err != nil || ojson.GetBytes(event.payload, "type").String() != "response.completed" {
-						t.Errorf("terminal event: %v", event.err)
+					if event.err() != nil || ojson.GetBytes(event.payload, "type").String() != "response.completed" {
+						t.Errorf("terminal event: %v", event.err())
 					}
 				}
 				err = exec.InterruptExecutionSession(ctx, t.Name(), []byte(`{"type":"response.interrupt","response_id":"r-first","client_metadata":{"x-codex-installation-id":"incoming"}}`))

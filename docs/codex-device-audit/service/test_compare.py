@@ -57,6 +57,10 @@ class WireComparisonTest(unittest.TestCase):
             other = self.rows["off/ws-first"]["wire"]["Events"][-1]["response"]["output"][0]["call_id"]
             body_change(row, lambda body: body["input"][-1].update(call_id=other))
 
+        def changed_conversation(row):
+            row["wire"]["Header"]["Session_id"] = ["0" * 64]
+            row["wire"]["Header"]["Conversation_id"] = ["0" * 64]
+
         probes = [
             ("outer-string-to-object", first, direct_object),
             ("lost-integer-bit", first, lose_precision),
@@ -69,6 +73,10 @@ class WireComparisonTest(unittest.TestCase):
             ("foreign-parent", ws, wrong_parent),
             ("foreign-call", ws, wrong_call),
             ("changed-credential-version", first, lambda r: r.update(credential_sha256="0" * 64)),
+            ("split-conversation-headers", first, lambda r: r["wire"]["Header"].update(Conversation_id=["0" * 64])),
+            ("changed-same-cache-conversation", history, changed_conversation),
+            ("ordinary-projection-leaked-to-compact", "device/compact", changed_conversation),
+            ("changed-original-cache", first, lambda r: body_change(r, lambda b: b.update(prompt_cache_key="changed-cache"))),
         ]
         for label, case, mutate in probes:
             with self.subTest(label=label):

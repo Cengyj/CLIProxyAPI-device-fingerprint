@@ -265,9 +265,10 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 		}
 	}
 	auth.ClearFileSnapshot()
-	auth.publishCodexFileCredential(m.auths[auth.ID], true)
+	auth.publishCodexFileCredential(m.auths[auth.ID], true, true)
 	authClone := auth.Clone()
 	m.auths[auth.ID] = authClone
+	m.setAuthSynchronizationRetiredLocked(auth.ID, false)
 	m.notifyAuthChangeLocked(auth.ID)
 	// Snapshot before unlocking: MarkResult mutates the published auth in place.
 	var schedulerSnapshot *Auth
@@ -306,7 +307,7 @@ func (m *Manager) UpdatePreparedAuth(ctx context.Context, base, updated *Auth) (
 }
 
 func (m *Manager) updatePreparedAuthStrict(ctx context.Context, base, updated *Auth) (*Auth, bool, bool, error) {
-	return m.updateInternalWithStatus(ctx, base, updated, updateModePrepare, true)
+	return m.updateInternalWithStatus(ctx, base, updated, updateModePrepare, true, nil)
 }
 
 // UpdateRefreshedAuth atomically merges refresh results into the latest runtime auth
@@ -316,7 +317,7 @@ func (m *Manager) UpdateRefreshedAuth(ctx context.Context, base, updated *Auth) 
 }
 
 func (m *Manager) updateRefreshedAuthWithStatus(ctx context.Context, base, updated *Auth) (*Auth, bool, bool, error) {
-	return m.updateInternalWithStatus(ctx, base, updated, updateModeRefresh, false)
+	return m.updateInternalWithStatus(ctx, base, updated, updateModeRefresh, false, nil)
 }
 
 // Update replaces an existing auth entry and notifies hooks.
@@ -372,11 +373,11 @@ func (m *Manager) Modify(ctx context.Context, id string, expectedEpoch uint64, e
 }
 
 func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode updateAuthMode) (*Auth, error) {
-	committedAuth, _, _, err := m.updateInternalWithStatus(ctx, base, auth, mode, false)
+	committedAuth, _, _, err := m.updateInternalWithStatus(ctx, base, auth, mode, false, nil)
 	return committedAuth, err
 }
 
-func (m *Manager) updateInternalWithStatus(ctx context.Context, base, auth *Auth, mode updateAuthMode, strictPrepareVersion bool) (*Auth, bool, bool, error) {
+func (m *Manager) updateInternalWithStatus(ctx context.Context, base, auth *Auth, mode updateAuthMode, strictPrepareVersion bool, expectedFile *Auth) (*Auth, bool, bool, error) {
 	if auth == nil || auth.ID == "" {
 		return nil, false, false, nil
 	}
@@ -384,7 +385,7 @@ func (m *Manager) updateInternalWithStatus(ctx context.Context, base, auth *Auth
 	if errMutation != nil {
 		return nil, false, false, errMutation
 	}
-	committedAuth, didCommit, baseSuperseded, persistCooldown, err := m.updateInternalLockedWithOptions(ctx, base, auth, mode, strictPrepareVersion)
+	committedAuth, didCommit, baseSuperseded, persistCooldown, err := m.updateInternalLockedWithOptions(ctx, base, auth, mode, strictPrepareVersion, expectedFile)
 	releaseMutation()
 	if err == nil && didCommit && committedAuth != nil {
 		m.finishAuthUpdate(ctx, committedAuth, persistCooldown)
@@ -422,11 +423,11 @@ func (m *Manager) finishAuthUpdate(ctx context.Context, committed *Auth, persist
 // state (versus returning the current snapshot for a discarded stale
 // update); only real commits may run post-commit side effects.
 func (m *Manager) updateInternalLocked(ctx context.Context, base, auth *Auth, mode updateAuthMode) (committedAuth *Auth, committed bool, persistCooldown bool, err error) {
-	committedAuth, committed, _, persistCooldown, err = m.updateInternalLockedWithOptions(ctx, base, auth, mode, false)
+	committedAuth, committed, _, persistCooldown, err = m.updateInternalLockedWithOptions(ctx, base, auth, mode, false, nil)
 	return committedAuth, committed, persistCooldown, err
 }
 
-func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, auth *Auth, mode updateAuthMode, strictPrepareVersion bool) (committedAuth *Auth, committed bool, baseSuperseded bool, persistCooldown bool, err error) {
+func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, auth *Auth, mode updateAuthMode, strictPrepareVersion bool, expectedFile *Auth) (committedAuth *Auth, committed bool, baseSuperseded bool, persistCooldown bool, err error) {
 	if auth == nil || auth.ID == "" {
 		return nil, false, false, false, nil
 	}
@@ -456,6 +457,57 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 	if !ok || existing == nil {
 		m.mu.Unlock()
 		return nil, false, false, false, nil
+	}
+	// Validate both original inputs before a partial refresh is reduced to a
+	// current-state snapshot. Manager-local epochs can coincide.
+	if mode != updateModeReplace {
+		for _, source := range []*Auth{base, auth} {
+			if source != nil && source.codexFileRegistration != nil && source.codexFileRegistration != existing.codexFileRegistration {
+				m.mu.Unlock()
+				return nil, false, true, false, fmt.Errorf("update auth %s: foreign Codex file registration", auth.ID)
+			}
+		}
+	}
+	if expectedFile == nil && mode != updateModeReplace {
+		// Direct SDK commits have no dispatch argument. Published provenance
+		// on either input still binds them to that observed file lifetime.
+		if base.CodexFileCredentialDone() != nil {
+			expectedFile = base
+		} else if auth.CodexFileCredentialDone() != nil {
+			expectedFile = auth
+		}
+	}
+	if !matchesCodexFileLifetime(expectedFile, existing) {
+		var accepted *Auth
+		if mode == updateModeRefresh && base.CodexFileCredentialDone() != nil {
+			if canMergeCodexFileRefresh(expectedFile, existing) {
+				accepted = auth
+			} else {
+				accepted = mergeableCodexFileRefresh(expectedFile, existing, auth)
+				if accepted == nil && sameCodexFileRegistration(expectedFile, existing) && base.RegistrationEpoch == existing.RegistrationEpoch &&
+					auth.CodexRefreshPatch != nil && !auth.CodexRefreshPatch.CanApplyTo(existing.Metadata) {
+					// Preserve the existing SDK discard result when every refreshed
+					// partition was superseded. No commit or post-update hooks run.
+					current := existing.Clone()
+					m.mu.Unlock()
+					return current, false, true, false, nil
+				}
+			}
+		}
+		if accepted == nil {
+			m.mu.Unlock()
+			return nil, false, true, false, errVerifyCredentialSuperseded
+		}
+		auth = accepted
+	}
+	// A full SDK replacement derived from a published file must still own
+	// that lifetime. Disabling or replacing the file can keep the epoch, and
+	// another Manager can issue the same epoch. Fresh file observations have
+	// no published lifetime and follow the disk freshness check above.
+	if mode == updateModeReplace && auth.codexFileSource && auth.codexFileDone != nil &&
+		(auth.codexFileDone != existing.CodexFileCredentialDone() || auth.codexFileRetired()) {
+		m.mu.Unlock()
+		return nil, false, true, false, fmt.Errorf("update auth %s: stale Codex file registration", auth.ID)
 	}
 	if m.authEpochs == nil {
 		m.authEpochs = make(map[string]uint64)
@@ -746,6 +798,13 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 	} else if m.cooldownDisabledForAuth(auth) {
 		cooldownStateChanged = clearDisabledCooldownStateForAuth(auth, now) || cooldownStateChanged
 	}
+	reenablingCodexFile := (existing.Disabled || existing.Status == StatusDisabled) && auth.IsActiveCodexFileCredential()
+	if reenablingCodexFile {
+		// Disabling an already-used file marks its aggregate unavailable and
+		// removes its model states. Re-enabling must recompute that aggregate
+		// even when the later registry reconciliation has no states to change.
+		updateAggregatedAvailability(auth, now)
+	}
 	if existing.Metadata != nil {
 		if persistedHints, hasHints := existing.Metadata["antigravity_capability_hints"]; hasHints {
 			if auth.Metadata == nil {
@@ -774,6 +833,10 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		return nil, false, true, false, fmt.Errorf("auth %s changed registration during persistence", auth.ID)
 	}
 	mergeAuthSaveDelta(auth, existingBeforeSave, existing, false)
+	if reenablingCodexFile {
+		// Save may have allowed results from the disabled lifetime to settle.
+		updateAggregatedAvailability(auth, now)
+	}
 	if m.migrateAuthAliasModelStatesLocked(auth, nil, now, false) {
 		cooldownStateChanged = true
 		updateAggregatedAvailability(auth, now)
@@ -822,7 +885,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		auth.Generation = existing.Generation + 1
 	}
 	auth.ClearFileSnapshot()
-	auth.publishCodexFileCredential(existing, mode == updateModeReplace && codexFileSettingsChanged(existing, auth))
+	auth.publishCodexFileCredential(existing, mode == updateModeReplace && codexFileSettingsChanged(existing, auth), false)
 	authClone := auth.Clone()
 	m.auths[auth.ID] = authClone
 	m.notifyAuthChangeLocked(auth.ID)
@@ -907,6 +970,7 @@ func (m *Manager) RemoveExactIf(ctx context.Context, id string, predicate func(*
 	}
 	existing.retireCodexFileCredential()
 	delete(m.auths, id)
+	m.setAuthSynchronizationRetiredLocked(id, true)
 	m.notifyAuthChangeLocked(id)
 	if m.modelPoolOffsets != nil {
 		delete(m.modelPoolOffsets, id)
@@ -1100,8 +1164,9 @@ func (m *Manager) Load(ctx context.Context) error {
 		if auth.CredentialVersion == 0 {
 			auth.CredentialVersion = 1
 		}
-		auth.publishCodexFileCredential(m.auths[auth.ID], true)
+		auth.publishCodexFileCredential(m.auths[auth.ID], true, true)
 		m.auths[auth.ID] = auth.Clone()
+		m.setAuthSynchronizationRetiredLocked(auth.ID, false)
 	}
 
 	type removalTombstone struct {
@@ -1112,6 +1177,7 @@ func (m *Manager) Load(ctx context.Context) error {
 	for prevID, previous := range previousAuths {
 		previous.retireCodexFileCredential()
 		if _, exists := m.auths[prevID]; !exists {
+			m.setAuthSynchronizationRetiredLocked(prevID, true)
 			m.authEpochs[prevID]++
 			removedTombstones = append(removedTombstones, removalTombstone{
 				id:    prevID,

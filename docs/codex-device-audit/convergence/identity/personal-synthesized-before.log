@@ -1,0 +1,76 @@
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire/off
+    codex_session_bearer_plan_test.go:73: selected=metadata session=original installation=
+    codex_session_bearer_plan_test.go:74: selected=bearer-only session=original installation=
+    codex_session_bearer_plan_test.go:75: selected=other-account session=original installation=
+    codex_session_bearer_plan_test.go:76: selected=account-conflict session=original installation=
+    codex_session_bearer_plan_test.go:77: selected=plan-conflict session=original installation=
+    codex_session_bearer_plan_test.go:78: selected=stale-id-after-clear session=original installation=
+    codex_session_bearer_plan_test.go:80: selected=stale-id-same-account session=original installation=
+    codex_session_bearer_plan_test.go:82: selected=stale-id-no-account session=original installation=
+    codex_session_bearer_plan_test.go:84: selected=current-workspace-member session=original installation=
+    codex_session_bearer_plan_test.go:86: selected=cleared-hint-current-member session=original installation=
+    codex_session_bearer_plan_test.go:88: selected=plan-alias-conflict session=original installation=
+    codex_session_bearer_plan_test.go:90: selected=cleared-plan-retained-id session=original installation=
+    codex_session_bearer_plan_test.go:92: selected=id-plan-on-cold-synthesis session=original installation=
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire/device
+    codex_session_bearer_plan_test.go:73: selected=metadata session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:37:52+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+    codex_session_bearer_plan_test.go:74: selected=bearer-only session=original installation=7f5a7a18-a5be-4ccb-9992-091a898abd6d
+    codex_session_bearer_plan_test.go:75: selected=other-account session=original installation=9980f960-70db-4d90-85cd-c127354683d0
+    codex_session_bearer_plan_test.go:76: selected=account-conflict session=original installation=d82894a4-d212-4a69-8383-b5c2b16b5457
+    codex_session_bearer_plan_test.go:77: selected=plan-conflict session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+    codex_session_bearer_plan_test.go:78: selected=stale-id-after-clear session=original installation=36ee5f3b-fb3c-4f11-9c83-56051e4b9615
+    codex_session_bearer_plan_test.go:80: selected=stale-id-same-account session=original installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:82: selected=stale-id-no-account session=original installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:84: selected=current-workspace-member session=original installation=92ed7ef5-ba5a-4790-95b3-804c305834c1
+    codex_session_bearer_plan_test.go:86: selected=cleared-hint-current-member session=original installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:88: selected=plan-alias-conflict session=original installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:90: selected=cleared-plan-retained-id session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+    codex_session_bearer_plan_test.go:92: selected=id-plan-on-cold-synthesis session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire/session
+    codex_session_bearer_plan_test.go:73: selected=metadata session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:37:52+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+    codex_session_bearer_plan_test.go:74: selected=bearer-only session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=7f5a7a18-a5be-4ccb-9992-091a898abd6d
+    codex_session_bearer_plan_test.go:75: selected=other-account session=4c42fb28-f977-4d7b-8d47-8c897697e220 installation=9980f960-70db-4d90-85cd-c127354683d0
+time="2026-11-30T18:37:52+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-conflicting-identity
+    codex_session_bearer_plan_test.go:76: selected=account-conflict session=original installation=d82894a4-d212-4a69-8383-b5c2b16b5457
+    codex_session_bearer_plan_test.go:77: selected=plan-conflict session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:37:52+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+    codex_session_bearer_plan_test.go:78: selected=stale-id-after-clear session=original installation=36ee5f3b-fb3c-4f11-9c83-56051e4b9615
+    codex_session_bearer_plan_test.go:80: selected=stale-id-same-account session=ab04b5d2-7c15-4e85-a86b-ef7d392f6c6b installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:82: selected=stale-id-no-account session=ab04b5d2-7c15-4e85-a86b-ef7d392f6c6b installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:84: selected=current-workspace-member session=a20a569d-d6f3-4255-8831-0aa9641dae71 installation=92ed7ef5-ba5a-4790-95b3-804c305834c1
+    codex_session_bearer_plan_test.go:86: selected=cleared-hint-current-member session=original installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:88: selected=plan-alias-conflict session=ab04b5d2-7c15-4e85-a86b-ef7d392f6c6b installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:90: selected=cleared-plan-retained-id session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+    codex_session_bearer_plan_test.go:92: selected=id-plan-on-cold-synthesis session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=0e811189-9083-470f-8e24-67abfa76884a
+    codex_session_bearer_plan_test.go:100: conflicting identity evidence asserted a public session
+    codex_session_bearer_plan_test.go:103: current bearer failed to prove the selected workspace member
+=== RUN   TestCodexSessionPersonalBearerPlanOnWire/full
+    codex_session_bearer_plan_test.go:73: selected=metadata session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:37:52+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=auth-id-fallback
+    codex_session_bearer_plan_test.go:74: selected=bearer-only session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=7f5a7a18-a5be-4ccb-9992-091a898abd6d
+    codex_session_bearer_plan_test.go:75: selected=other-account session=4c42fb28-f977-4d7b-8d47-8c897697e220 installation=9980f960-70db-4d90-85cd-c127354683d0
+time="2026-11-30T18:37:52+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-conflicting-identity
+    codex_session_bearer_plan_test.go:76: selected=account-conflict session=original installation=d82894a4-d212-4a69-8383-b5c2b16b5457
+    codex_session_bearer_plan_test.go:77: selected=plan-conflict session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+time="2026-11-30T18:37:52+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+    codex_session_bearer_plan_test.go:78: selected=stale-id-after-clear session=original installation=36ee5f3b-fb3c-4f11-9c83-56051e4b9615
+    codex_session_bearer_plan_test.go:80: selected=stale-id-same-account session=ab04b5d2-7c15-4e85-a86b-ef7d392f6c6b installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:82: selected=stale-id-no-account session=ab04b5d2-7c15-4e85-a86b-ef7d392f6c6b installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:84: selected=current-workspace-member session=a20a569d-d6f3-4255-8831-0aa9641dae71 installation=92ed7ef5-ba5a-4790-95b3-804c305834c1
+    codex_session_bearer_plan_test.go:86: selected=cleared-hint-current-member session=original installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:88: selected=plan-alias-conflict session=ab04b5d2-7c15-4e85-a86b-ef7d392f6c6b installation=bced43a8-d122-44cd-beec-424d0d828ea3
+    codex_session_bearer_plan_test.go:90: selected=cleared-plan-retained-id session=original installation=0e811189-9083-470f-8e24-67abfa76884a
+    codex_session_bearer_plan_test.go:92: selected=id-plan-on-cold-synthesis session=f9addce7-7236-4a59-8fea-bbc23c428816 installation=0e811189-9083-470f-8e24-67abfa76884a
+    codex_session_bearer_plan_test.go:100: conflicting identity evidence asserted a public session
+    codex_session_bearer_plan_test.go:103: current bearer failed to prove the selected workspace member
+--- FAIL: TestCodexSessionPersonalBearerPlanOnWire (0.01s)
+    --- PASS: TestCodexSessionPersonalBearerPlanOnWire/off (0.00s)
+    --- PASS: TestCodexSessionPersonalBearerPlanOnWire/device (0.00s)
+    --- FAIL: TestCodexSessionPersonalBearerPlanOnWire/session (0.00s)
+    --- FAIL: TestCodexSessionPersonalBearerPlanOnWire/full (0.00s)
+FAIL
+FAIL	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor	0.618s
+FAIL

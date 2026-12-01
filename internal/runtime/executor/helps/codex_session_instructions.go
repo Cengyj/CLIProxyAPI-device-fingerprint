@@ -123,13 +123,14 @@ type CodexInstructionOwner struct {
 	subject           [32]byte
 	authID            string
 	registrationEpoch uint64
+	registrationScope string
 }
 
 func (p CodexDevicePolicy) InstructionOwner(auth *cliproxyauth.Auth, root CodexSessionRoot) CodexInstructionOwner {
 	if auth == nil || !p.SessionMode() {
 		return CodexInstructionOwner{}
 	}
-	return CodexInstructionOwner{root: root, subject: p.CredentialSubject(), authID: auth.ID, registrationEpoch: auth.RegistrationEpoch}
+	return CodexInstructionOwner{root: root, subject: p.CredentialSubject(), authID: auth.ID, registrationEpoch: auth.RegistrationEpoch, registrationScope: auth.CodexFileCredentialScope()}
 }
 
 func codexInstructionKey(req cliproxyexecutor.Request, opts cliproxyexecutor.Options, owner CodexInstructionOwner) string {
@@ -177,7 +178,7 @@ func codexInstructionKey(req cliproxyexecutor.Request, opts cliproxyexecutor.Opt
 	}
 	digest := codexSessionDigest("instruction-owner", caller, sessionID, hex.EncodeToString(owner.root[:]), hex.EncodeToString(owner.subject[:]),
 		owner.authID, strconv.FormatUint(owner.registrationEpoch, 10),
-		provenance(cliproxyexecutor.ExecutionSessionMetadataKey), canonical, parent)
+		provenance(cliproxyexecutor.ExecutionSessionMetadataKey), canonical, parent, owner.registrationScope)
 	return "cpa:codex:session-instructions:v2:" + hex.EncodeToString(digest[:])
 }
 

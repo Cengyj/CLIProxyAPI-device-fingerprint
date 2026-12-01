@@ -129,7 +129,7 @@ func (o *CodexAuth) journal(ctx context.Context) RefreshJournal {
 
 // journalRefresh returns a saved successful receipt to late callers. An incomplete
 // claim is deliberately not reclaimed, even after a crash or a storage timeout.
-func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID, grant string, run func() (T, error), decode func(ojson.Result) (T, error)) (T, error) {
+func journalRefreshLocal[T any](ctx context.Context, journal RefreshJournal, clientID, grant string, run func() (T, error), decode func(ojson.Result) (T, error)) (T, error) {
 	var zero T
 	key := refreshGrantKey(clientID, grant)
 	claimed, errClaim := journal.RefreshClaim(ctx, key)
@@ -139,6 +139,7 @@ func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID
 	if !claimed {
 		var value T
 		var expires string
+		expectedIdentity := refreshIdentityFromContext(ctx)
 		seen := make(map[string]bool)
 		for len(seen) < 1024 {
 			if seen[key] {
@@ -159,6 +160,17 @@ func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID
 				return zero, &RefreshOutcomeUnknownError{Stage: "pending"}
 			}
 			doc := ojson.ParseBytes(receipt)
+			kind, kindValid := decodeRefreshTokenKind(doc)
+			if !kindValid || kind != "" && kind != refreshTokenKind[T]() {
+				return zero, &RefreshOutcomeUnknownError{Stage: "receipt-partition-mismatch"}
+			}
+			recordedIdentity, errIdentity := decodeRefreshIdentity(doc)
+			if errIdentity != nil {
+				return zero, &RefreshOutcomeUnknownError{Stage: "receipt-identity-invalid", Cause: errIdentity}
+			}
+			if !refreshIdentityCompatible(expectedIdentity, recordedIdentity) {
+				return zero, &RefreshOutcomeUnknownError{Stage: "receipt-identity-mismatch"}
+			}
 			if stage := doc.Get("stage").String(); stage != "" {
 				return zero, &RefreshOutcomeUnknownError{Stage: stage}
 			}
@@ -171,6 +183,9 @@ func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID
 				return zero, &RefreshOutcomeUnknownError{Stage: "receipt-decode", Cause: errDecode}
 			}
 			expires = doc.Get("value.expired").String()
+			if metadata, err := DecodeFileMetadata([]byte(doc.Get("value").Raw)); err == nil {
+				expectedIdentity = advanceRefreshIdentity(expectedIdentity, metadata)
+			}
 			nextGrant := doc.Get("value.refresh_token").String()
 			if nextGrant == "" || refreshGrantKey(clientID, nextGrant) == key {
 				return usableRefreshReceipt(value, expires)
@@ -183,6 +198,9 @@ func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID
 	value, errRun := run()
 	completeCtx, cancelComplete := context.WithTimeout(context.WithoutCancel(ctx), codexRefreshTimeout)
 	defer cancelComplete()
+	if phase, ok := journal.(interface{ refreshCompletionPhase(context.Context) }); ok {
+		phase.refreshCompletionPhase(completeCtx)
+	}
 	if errRun != nil && IsRefreshPreSendError(errRun) {
 		if errRelease := journal.RefreshRelease(completeCtx, key); errRelease != nil {
 			return zero, errors.Join(errRun, &RefreshOutcomeUnknownError{Stage: "claim-release", Cause: errRelease})
@@ -201,6 +219,12 @@ func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID
 			errSet = doc.Set("rejected", refreshRejectionCode(errRun))
 		}
 	}
+	if errSet == nil && len(refreshIdentityFromContext(ctx)) > 0 {
+		errSet = doc.Set("request_identity", refreshIdentityFromContext(ctx))
+	}
+	if errSet == nil && refreshTokenKind[T]() != "" {
+		errSet = doc.Set("token_kind", refreshTokenKind[T]())
+	}
 	if errSet != nil {
 		return zero, &RefreshOutcomeUnknownError{Stage: "receipt-encode", Cause: errSet}
 	}
@@ -210,6 +234,66 @@ func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID
 		return zero, errors.Join(errRun, &RefreshOutcomeUnknownError{Stage: "receipt-write", Cause: errComplete})
 	}
 	return value, errRun
+}
+
+func decodeRefreshTokenKind(doc ojson.Result) (string, bool) {
+	kind, seen, valid := "", false, true
+	doc.ForEach(func(key, value ojson.Result) bool {
+		if key.Str != "token_kind" {
+			return true
+		}
+		if seen || value.Type != ojson.String || value.Str != "oauth" && value.Str != "siwc" {
+			valid = false
+			return false
+		}
+		seen, kind = true, value.Str
+		return true
+	})
+	return kind, valid
+}
+
+// Only absence denotes a legacy receipt. A damaged binding must not silently
+// become an unbound receipt, even if its surrounding JSON remains valid.
+func decodeRefreshIdentity(doc ojson.Result) (map[string]string, error) {
+	var identity map[string]string
+	seen, valid := false, true
+	doc.ForEach(func(key, value ojson.Result) bool {
+		if key.Str != "request_identity" {
+			return true
+		}
+		if seen || !value.IsObject() {
+			valid = false
+			return false
+		}
+		seen = true
+		identity = make(map[string]string)
+		value.ForEach(func(dimension, digest ojson.Result) bool {
+			switch dimension.Str {
+			case "issuer", "subject", "account_id", "chatgpt_user_id", "id_token_state":
+			default:
+				valid = false
+				return false
+			}
+			if _, duplicate := identity[dimension.Str]; duplicate || digest.Type != ojson.String || len(digest.Str) != sha256.Size*2 {
+				valid = false
+				return false
+			}
+			for _, char := range digest.Str {
+				if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
+					valid = false
+					return false
+				}
+			}
+			identity[dimension.Str] = digest.Str
+			return true
+		})
+		valid = valid && len(identity) > 0
+		return valid
+	})
+	if !valid {
+		return nil, errors.New("invalid refresh receipt identity binding")
+	}
+	return identity, nil
 }
 
 func usableRefreshReceipt[T any](value T, expires string) (T, error) {

@@ -2,6 +2,7 @@ package helps_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,7 @@ const homeExplicit = "11111111-2222-4333-8444-555555555555"
 const homeBusinessBody = `{"model":"gpt-5.4","input":[],"prompt_cache_key":"keep-cache","client_metadata":{"x-codex-installation-id":"client","x-codex-turn-metadata":"{\"installation_id\":\"client\",\"turn_id\":\"keep-turn\"}"}}`
 
 type homeWireCapture struct {
+	responseID string
 	body       []byte
 	headers    http.Header
 	connection int32
@@ -56,6 +58,7 @@ func homeWireServer(t *testing.T) (*httptest.Server, <-chan homeWireCapture, *at
 	t.Helper()
 	captures := make(chan homeWireCapture, 32)
 	connections := new(atomic.Int32)
+	var responseSequence atomic.Uint64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if websocket.IsWebSocketUpgrade(r) {
 			conn, errUpgrade := (&websocket.Upgrader{}).Upgrade(w, r, nil)
@@ -70,9 +73,14 @@ func homeWireServer(t *testing.T) (*httptest.Server, <-chan homeWireCapture, *at
 				if errRead != nil {
 					return
 				}
-				captures <- homeWireCapture{body, r.Header.Clone(), id}
+				responseID := fmt.Sprintf("home-response-%d", responseSequence.Add(1))
+				captures <- homeWireCapture{body: body, headers: r.Header.Clone(), connection: id, responseID: responseID}
 				for _, kind := range []string{"response.created", "response.completed"} {
-					response := ojson.NewDocString(`{"response":{"id":"r0","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)
+					response := ojson.NewDocString(`{"response":{"status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`)
+					if errSet := response.Set("response.id", responseID); errSet != nil {
+						t.Error(errSet)
+						return
+					}
 					if errSet := response.Set("type", kind); errSet != nil {
 						t.Error(errSet)
 						return
@@ -101,9 +109,10 @@ func homeWireServer(t *testing.T) (*httptest.Server, <-chan homeWireCapture, *at
 				return
 			}
 		}
-		captures <- homeWireCapture{body, r.Header.Clone(), 0}
+		responseID := fmt.Sprintf("home-response-%d", responseSequence.Add(1))
+		captures <- homeWireCapture{body: body, headers: r.Header.Clone(), responseID: responseID}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: "+`{"type":"response.completed","response":{"id":"r0","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`+"\n\n")
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":%q,\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n", responseID)
 	}))
 	t.Cleanup(server.Close)
 	return server, captures, connections
@@ -218,11 +227,16 @@ func TestCodexDeviceFingerprintHomeRefreshToWire(t *testing.T) {
 			if tc.explicit {
 				oldID = homeExplicit
 			}
+			var websocketParent string
 			for _, ws := range []bool{false, true} {
 				if errExecute := execute(ws, homeBusinessBody); errExecute != nil {
 					t.Fatal(errExecute)
 				}
-				assertHomeWire(t, <-captures, oldID, "acc-team-1", "old-access")
+				wire := <-captures
+				assertHomeWire(t, wire, oldID, "acc-team-1", "old-access")
+				if ws {
+					websocketParent = wire.responseID
+				}
 			}
 			if connections.Load() != 1 {
 				t.Fatal("initial physical connection was not established")
@@ -278,7 +292,7 @@ func TestCodexDeviceFingerprintHomeRefreshToWire(t *testing.T) {
 			}
 			assertHomeWire(t, <-captures, tc.want, tc.account, "home-access")
 			continuation := ojson.NewDocString(homeBusinessBody)
-			if errSet := continuation.Set("previous_response_id", "r0"); errSet != nil {
+			if errSet := continuation.Set("previous_response_id", websocketParent); errSet != nil {
 				t.Fatal(errSet)
 			}
 			errContinuation := execute(true, continuation.String())

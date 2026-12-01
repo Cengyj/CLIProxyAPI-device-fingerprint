@@ -1,0 +1,38 @@
+{
+  "off": {
+    "identical_upstream_fields": 100,
+    "rounds": 100,
+    "input_pairs_equal": 100,
+    "original_session_values": 20,
+    "original_thread_values": 20,
+    "original_head_body_session_equal": 50,
+    "original_head_body_thread_equal": 50
+  },
+  "device": {
+    "identical_upstream_fields": 100,
+    "rounds": 100,
+    "input_pairs_equal": 100,
+    "original_session_values": 20,
+    "original_thread_values": 20,
+    "original_head_body_session_equal": 50,
+    "original_head_body_thread_equal": 50
+  },
+  "session": {
+    "identical_upstream_fields": 0,
+    "rounds": 100,
+    "input_pairs_equal": 100,
+    "original_session_values": 20,
+    "original_thread_values": 20,
+    "original_head_body_session_equal": 0,
+    "original_head_body_thread_equal": 50
+  },
+  "full": {
+    "identical_upstream_fields": 0,
+    "rounds": 100,
+    "input_pairs_equal": 100,
+    "original_session_values": 20,
+    "original_thread_values": 20,
+    "original_head_body_session_equal": 0,
+    "original_head_body_thread_equal": 0
+  }
+}

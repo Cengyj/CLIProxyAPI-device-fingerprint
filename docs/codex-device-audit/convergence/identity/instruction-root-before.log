@@ -1,0 +1,41 @@
+=== RUN   TestCodexConvergedInstructionOwnersOnWire
+=== RUN   TestCodexConvergedInstructionOwnersOnWire/session
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution=exec-a flat_root=a file=device-http.json epoch=3 prefix="first"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution=exec-b flat_root=a file=device-http.json epoch=3 prefix="second"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-b execution=exec-a flat_root=a file=device-http.json epoch=3 prefix="third"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution=exec-a flat_root=a file=device-http.json.second epoch=3 prefix="other file"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution=exec-a flat_root=a file=device-http.json epoch=4 prefix="rebuilt"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution= flat_root=a file=device-http.json epoch=3 prefix="plain HTTP"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution= flat_root=b file=device-http.json epoch=3 prefix="plain HTTP"
+    codex_session_instruction_owner_test.go:58: start source="caller-a/" expected prefix="another flat root", received="plain HTTP"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution=exec-a flat_root=a file=device-http.json epoch=3 prefix="first"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution=exec-b flat_root=a file=device-http.json epoch=3 prefix="second"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-b execution=exec-a flat_root=a file=device-http.json epoch=3 prefix="third"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution=exec-a flat_root=a file=device-http.json.second epoch=3 prefix="other file"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution=exec-a flat_root=a file=device-http.json epoch=4 prefix="rebuilt"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution= flat_root=a file=device-http.json epoch=3 prefix="plain HTTP"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution= flat_root=b file=device-http.json epoch=3 prefix="plain HTTP"
+    codex_session_instruction_owner_test.go:58: reuse source="caller-a/" expected prefix="another flat root", received="plain HTTP"
+=== RUN   TestCodexConvergedInstructionOwnersOnWire/full
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution=exec-a flat_root=a file=device-http.json epoch=3 prefix="first"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution=exec-b flat_root=a file=device-http.json epoch=3 prefix="second"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-b execution=exec-a flat_root=a file=device-http.json epoch=3 prefix="third"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution=exec-a flat_root=a file=device-http.json.second epoch=3 prefix="other file"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution=exec-a flat_root=a file=device-http.json epoch=4 prefix="rebuilt"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution= flat_root=a file=device-http.json epoch=3 prefix="plain HTTP"
+    codex_session_instruction_owner_test.go:56: marker=start caller=caller-a execution= flat_root=b file=device-http.json epoch=3 prefix="plain HTTP"
+    codex_session_instruction_owner_test.go:58: start source="caller-a/" expected prefix="another flat root", received="plain HTTP"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution=exec-a flat_root=a file=device-http.json epoch=3 prefix="first"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution=exec-b flat_root=a file=device-http.json epoch=3 prefix="second"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-b execution=exec-a flat_root=a file=device-http.json epoch=3 prefix="third"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution=exec-a flat_root=a file=device-http.json.second epoch=3 prefix="other file"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution=exec-a flat_root=a file=device-http.json epoch=4 prefix="rebuilt"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution= flat_root=a file=device-http.json epoch=3 prefix="plain HTTP"
+    codex_session_instruction_owner_test.go:56: marker=reuse caller=caller-a execution= flat_root=b file=device-http.json epoch=3 prefix="plain HTTP"
+    codex_session_instruction_owner_test.go:58: reuse source="caller-a/" expected prefix="another flat root", received="plain HTTP"
+--- FAIL: TestCodexConvergedInstructionOwnersOnWire (0.01s)
+    --- FAIL: TestCodexConvergedInstructionOwnersOnWire/session (0.00s)
+    --- FAIL: TestCodexConvergedInstructionOwnersOnWire/full (0.00s)
+FAIL
+FAIL	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor	0.588s
+FAIL

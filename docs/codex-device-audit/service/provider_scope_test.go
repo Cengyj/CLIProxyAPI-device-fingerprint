@@ -59,12 +59,15 @@ func scopeSink(captures chan<- scopeCapture) http.HandlerFunc {
 			`{"type":"message_stop"}`,
 		} {
 			fmt.Fprint(w, "data: "+event+"\n\n")
+			w.(http.Flusher).Flush()
 		}
 	}
 }
 
-// The phase-specific downstream key provides a reload barrier independent of
-// which upstream credential is selected. All measured calls use the same key.
+// The phase-specific key identifies the new configuration, but server access
+// keys are updated before executor replacement. The watcher completion logged
+// after the config callback supplies the second half of the reload barrier.
+// All measured calls still use the same key and are never retried here.
 func waitScopeReload(t *testing.T, a *audit, marker string) {
 	t.Helper()
 	end := time.Now().Add(8 * time.Second)
@@ -77,12 +80,20 @@ func waitScopeReload(t *testing.T, a *audit, marker string) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return
+				data, err := os.ReadFile("/evidence/server.log")
+				check(t, err)
+				if int64(len(data)) >= a.reloadOffset {
+					tail := data[a.reloadOffset:]
+					const begin = "config successfully reloaded, triggering client reload"
+					if at := bytes.Index(tail, []byte(begin)); at >= 0 && bytes.Contains(tail[at+len(begin):], []byte("full client load complete -")) {
+						return
+					}
+				}
 			}
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
-	t.Fatalf("configuration did not accept its reload marker %q", marker)
+	t.Fatalf("configuration did not accept marker %q and finish the corresponding client reload", marker)
 }
 
 func TestRunningServiceProviderScope(t *testing.T) {
@@ -123,7 +134,7 @@ api-keys:
       models: [{name: compat-model, alias: scope-compatible-key}]
       keys: [{api-key: scope-compatible-upstream}]
 `, custom.URL, custom.URL, custom.URL)
-	a.config("off", "scope-ready-0")
+	a.config("off", "scope-initial")
 	a.start()
 	t.Cleanup(a.stop)
 	baselines := map[string]scopeCapture{}
@@ -134,22 +145,8 @@ api-keys:
 		marker := fmt.Sprintf("scope-ready-%d", phase)
 		a.config(mode, marker)
 		waitScopeReload(t, a, marker)
-		// The route with the actual Codex file is a positive control for a CPA key.
-		b := payload("scope-original-session")
-		a.peer.Lock()
-		before := len(a.peer.records)
-		a.peer.Unlock()
-		_, err := a.http("/v1/responses", b)
-		check(t, err)
-		a.peer.Lock()
-		records := append([]trace(nil), a.peer.records[before:]...)
-		a.peer.Unlock()
-		if len(records) != 1 || records[0].Header.Get("Authorization") != "alias:one" || records[0].Rejection != "" {
-			t.Fatalf("CPA key did not execute with the selected Codex file")
-		}
-		if mode == "off" || mode == "device" {
-			a.checkMode(records[0])
-		}
+		// Verify actual session/full projection, not only the reload marker.
+		checkScopeCodexControl(t, a)
 		for _, route := range []struct{ model, credential string }{
 			{"scope-codex-key", "scope-codex-upstream"},
 			{"scope-claude-key", "scope-claude-upstream"},

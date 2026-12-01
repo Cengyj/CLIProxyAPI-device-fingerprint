@@ -63,6 +63,7 @@ type serviceDeviceHarness struct {
 	revision                                     int
 	updates                                      <-chan *coreauth.Auth
 	captures                                     <-chan serviceDeviceCapture
+	closedConnections                            chan int32
 	connections                                  atomic.Int32
 	nextHTTPStatus                               atomic.Int32
 }
@@ -72,7 +73,7 @@ type serviceDeviceHarness struct {
 // Only the upstream route is attached after synthesis to keep all traffic local.
 func newServiceDeviceHarness(t *testing.T, legacy bool, mode string) *serviceDeviceHarness {
 	t.Helper()
-	h := &serviceDeviceHarness{t: t, sessionID: t.Name()}
+	h := &serviceDeviceHarness{t: t, sessionID: t.Name(), closedConnections: make(chan int32, 64)}
 	captures := make(chan serviceDeviceCapture, 64)
 	h.captures = captures
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +94,7 @@ func newServiceDeviceHarness(t *testing.T, legacy bool, mode string) *serviceDev
 				}
 			}()
 			connection := h.connections.Add(1)
+			defer func() { h.closedConnections <- connection }()
 			for turn := 0; ; turn++ {
 				_, body, errRead := conn.ReadMessage()
 				if errRead != nil {
@@ -405,60 +407,106 @@ func TestCodexDeviceFingerprintServiceWebsocketConfigBoundary(t *testing.T) {
 }
 
 func TestCodexDeviceFingerprintServiceActiveDuplexConfigSnapshot(t *testing.T) {
-	h := newServiceDeviceHarness(t, false, "device")
-	h.loadAuth(serviceDeviceAuth())
-	input := make(chan coreexecutor.WebsocketInput, 4)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	ctx = coreexecutor.WithWebsocketInput(coreexecutor.WithDownstreamWebsocket(ctx), input)
-	body := `{"input":[],"client_metadata":{"x-codex-installation-id":"client-device"}}`
-	result, errExecute := h.stream(ctx, body)
-	if errExecute != nil {
-		t.Fatal(errExecute)
-	}
-	defer func() {
-		cancel()
-		for range result.Chunks {
-		}
-	}()
-	readTurn := func() serviceDeviceCapture {
-		t.Helper()
-		for chunk := range result.Chunks {
-			if chunk.Err != nil {
-				t.Fatal(chunk.Err)
+	for _, fixedOverride := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fixed-override=%t", fixedOverride), func(t *testing.T) {
+			h := newServiceDeviceHarness(t, false, "device")
+			doc := serviceDeviceAuth()
+			if fixedOverride {
+				if err := doc.Set("codex_device_fingerprint", "device"); err != nil {
+					t.Fatal(err)
+				}
 			}
-			payload := strings.TrimSpace(string(chunk.Payload))
-			payload = strings.TrimPrefix(payload, "data: ")
-			if ojson.Get(payload, "type").String() == "response.completed" {
-				return h.capture()
+			h.loadAuth(doc)
+			input := make(chan coreexecutor.WebsocketInput, 4)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx = coreexecutor.WithWebsocketInput(coreexecutor.WithDownstreamWebsocket(ctx), input)
+			body := `{"input":[],"client_metadata":{"x-codex-installation-id":"client-device"}}`
+			result, errExecute := h.stream(ctx, body)
+			if errExecute != nil {
+				t.Fatal(errExecute)
 			}
-		}
-		t.Fatal("duplex closed before the response completed")
-		return serviceDeviceCapture{}
-	}
-	first := readTurn()
-	assertServiceDevice(t, first, serviceDeviceID, serviceDeviceID)
-	h.reload("off")
-	assertServiceDevice(t, h.run(t.Context(), body), "client-device", "client-device")
-	for _, frame := range []string{
-		`{"type":"response.create","input":[],"client_metadata":{"x-codex-installation-id":"client-device"}}`,
-		`{"type":"response.append","input":[]}`,
-	} {
-		input <- coreexecutor.WebsocketInput{Payload: []byte(frame)}
-		capture := readTurn()
-		assertServiceDevice(t, capture, serviceDeviceID, serviceDeviceID)
-		if capture.connection != first.connection {
-			t.Fatal("config replacement moved the active duplex to a new socket")
-		}
-	}
-	cancel()
-	for range result.Chunks {
-	}
-	h.service.coreManager.CloseExecutionSession(h.sessionID)
-	final := h.run(coreexecutor.WithDownstreamWebsocket(t.Context()), body)
-	assertServiceDevice(t, final, "client-device", "client-device")
-	if final.connection == first.connection {
-		t.Fatal("new websocket did not adopt the reloaded disabled policy")
+			defer func() {
+				cancel()
+				for range result.Chunks {
+				}
+			}()
+			readTurn := func() serviceDeviceCapture {
+				t.Helper()
+				for chunk := range result.Chunks {
+					if chunk.Err != nil {
+						t.Fatal(chunk.Err)
+					}
+					payload := strings.TrimSpace(string(chunk.Payload))
+					payload = strings.TrimPrefix(payload, "data: ")
+					if ojson.Get(payload, "type").String() == "response.completed" {
+						return h.capture()
+					}
+				}
+				t.Fatal("duplex closed before the response completed")
+				return serviceDeviceCapture{}
+			}
+			first := readTurn()
+			assertServiceDevice(t, first, serviceDeviceID, serviceDeviceID)
+			selectedBefore, _ := h.service.coreManager.GetByID(h.authID)
+			h.reload("off")
+			wantID := "client-device"
+			if fixedOverride {
+				wantID = serviceDeviceID
+			}
+			assertServiceDevice(t, h.run(t.Context(), body), wantID, wantID)
+			if !fixedOverride {
+				if !selectedBefore.IsRetiredCodexFileCredential() {
+					t.Fatal("effective mode change did not revoke old lifetime")
+				}
+				input <- coreexecutor.WebsocketInput{Payload: []byte(`{"type":"response.create","input":[]}`)}
+				var terminal error
+				for chunk := range result.Chunks {
+					if chunk.Err != nil {
+						terminal = chunk.Err
+					}
+				}
+				if !coreexecutor.IsUpstreamWebsocketReplayRequired(terminal) {
+					t.Fatalf("old duplex did not require replay after mode change: %v", terminal)
+				}
+				select {
+				case closed := <-h.closedConnections:
+					if closed != first.connection {
+						t.Fatalf("closed connection %d, want %d", closed, first.connection)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("retired upstream peer did not exit")
+				}
+				if len(h.captures) != 0 {
+					t.Fatal("retired duplex sent a new business frame")
+				}
+			} else {
+				if selectedBefore.IsRetiredCodexFileCredential() {
+					t.Fatal("unchanged file override revoked lifetime")
+				}
+				for _, frame := range []string{
+					`{"type":"response.create","input":[],"client_metadata":{"x-codex-installation-id":"client-device"}}`,
+					`{"type":"response.append","input":[]}`,
+				} {
+					input <- coreexecutor.WebsocketInput{Payload: []byte(frame)}
+					capture := readTurn()
+					assertServiceDevice(t, capture, serviceDeviceID, serviceDeviceID)
+					if capture.connection != first.connection {
+						t.Fatal("config replacement moved the active duplex to a new socket")
+					}
+				}
+			}
+			cancel()
+			for range result.Chunks {
+			}
+			h.service.coreManager.CloseExecutionSession(h.sessionID)
+			final := h.run(coreexecutor.WithDownstreamWebsocket(t.Context()), body)
+			assertServiceDevice(t, final, wantID, wantID)
+			if final.connection == first.connection {
+				t.Fatal("new websocket did not adopt the current effective policy")
+			}
+
+		})
 	}
 }
 

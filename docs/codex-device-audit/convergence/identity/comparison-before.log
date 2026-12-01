@@ -1,0 +1,25 @@
+=== RUN   TestCodexSessionFullComparison
+=== RUN   TestCodexSessionFullComparison/session
+    codex_device_fingerprint_comparison_test.go:38: session source alpha => S=7b02ef89-d7d5-4cdb-8ee2-220b5b4ef02c T=8fa6f96b-89f2-43da-9c2c-5b22b0e30c12 header.turn={"session_id":"header","thread_id":"header","turn_id":"header-turn","installation_id":"5c818961-7dea-48df-b429-e43095826880"} body.turn={"session_id":"7b02ef89-d7d5-4cdb-8ee2-220b5b4ef02c","thread_id":"inner-child","turn_id":"client-turn","installation_id":"5c818961-7dea-48df-b429-e43095826880"}
+    codex_device_fingerprint_comparison_test.go:40: nested carriers disagree with resolved session or thread
+    codex_device_fingerprint_comparison_test.go:43: turn carriers split
+    codex_device_fingerprint_comparison_test.go:38: session source beta => S=6e0338b5-6e4d-4202-86ea-c4aa7c290b2f T=c69f3992-7da6-4e71-bdcd-0933f2df2092 header.turn={"session_id":"header","thread_id":"header","turn_id":"header-turn","installation_id":"5c818961-7dea-48df-b429-e43095826880"} body.turn={"session_id":"6e0338b5-6e4d-4202-86ea-c4aa7c290b2f","thread_id":"inner-child","turn_id":"client-turn","installation_id":"5c818961-7dea-48df-b429-e43095826880"}
+    codex_device_fingerprint_comparison_test.go:40: nested carriers disagree with resolved session or thread
+    codex_device_fingerprint_comparison_test.go:43: turn carriers split
+    codex_device_fingerprint_comparison_test.go:46: one credential yielded multiple sessions
+=== RUN   TestCodexSessionFullComparison/full
+    codex_device_fingerprint_comparison_test.go:38: session source alpha => S=7b02ef89-d7d5-4cdb-8ee2-220b5b4ef02c T=8fa6f96b-89f2-43da-9c2c-5b22b0e30c12 header.turn={"session_id":"header","thread_id":"header","turn_id":"header-turn","installation_id":"5c818961-7dea-48df-b429-e43095826880"} body.turn={"session_id":"7b02ef89-d7d5-4cdb-8ee2-220b5b4ef02c","thread_id":"8fa6f96b-89f2-43da-9c2c-5b22b0e30c12","turn_id":"client-turn","installation_id":"5c818961-7dea-48df-b429-e43095826880"}
+    codex_device_fingerprint_comparison_test.go:40: nested carriers disagree with resolved session or thread
+    codex_device_fingerprint_comparison_test.go:43: turn carriers split
+    codex_device_fingerprint_comparison_test.go:49: full thread differs from public session
+    codex_device_fingerprint_comparison_test.go:38: session source beta => S=6e0338b5-6e4d-4202-86ea-c4aa7c290b2f T=c69f3992-7da6-4e71-bdcd-0933f2df2092 header.turn={"session_id":"header","thread_id":"header","turn_id":"header-turn","installation_id":"5c818961-7dea-48df-b429-e43095826880"} body.turn={"session_id":"6e0338b5-6e4d-4202-86ea-c4aa7c290b2f","thread_id":"c69f3992-7da6-4e71-bdcd-0933f2df2092","turn_id":"client-turn","installation_id":"5c818961-7dea-48df-b429-e43095826880"}
+    codex_device_fingerprint_comparison_test.go:40: nested carriers disagree with resolved session or thread
+    codex_device_fingerprint_comparison_test.go:43: turn carriers split
+    codex_device_fingerprint_comparison_test.go:46: one credential yielded multiple sessions
+    codex_device_fingerprint_comparison_test.go:49: full thread differs from public session
+--- FAIL: TestCodexSessionFullComparison (0.00s)
+    --- FAIL: TestCodexSessionFullComparison/session (0.00s)
+    --- FAIL: TestCodexSessionFullComparison/full (0.00s)
+FAIL
+FAIL	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps	0.918s
+FAIL

@@ -1,0 +1,170 @@
+=== RUN   TestCodexDeviceFingerprintWebsocketSessionInstructions
+=== RUN   TestCodexDeviceFingerprintWebsocketSessionInstructions/false/identity
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/false/identity auth=device-ws-test url=ws://127.0.0.1:57471/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/false/identity auth=device-ws-test url=ws://127.0.0.1:57471/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/false/identity auth=device-ws-test url=ws://127.0.0.1:57471/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/false/identity auth=device-ws-test url=ws://127.0.0.1:57471/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexDeviceFingerprintWebsocketSessionInstructions/false/off
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/false/off auth=device-ws-test url=ws://127.0.0.1:57474/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/false/off auth=device-ws-test url=ws://127.0.0.1:57474/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/false/off auth=device-ws-test url=ws://127.0.0.1:57474/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/false/off auth=device-ws-test url=ws://127.0.0.1:57474/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexDeviceFingerprintWebsocketSessionInstructions/true/identity
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/true/identity auth=device-ws-test url=ws://127.0.0.1:57477/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/true/identity auth=device-ws-test url=ws://127.0.0.1:57477/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/true/identity auth=device-ws-test url=ws://127.0.0.1:57477/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/true/identity auth=device-ws-test url=ws://127.0.0.1:57477/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexDeviceFingerprintWebsocketSessionInstructions/true/off
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/true/off auth=device-ws-test url=ws://127.0.0.1:57480/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/true/off auth=device-ws-test url=ws://127.0.0.1:57480/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/true/off auth=device-ws-test url=ws://127.0.0.1:57480/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDeviceFingerprintWebsocketSessionInstructions/true/off auth=device-ws-test url=ws://127.0.0.1:57480/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+--- PASS: TestCodexDeviceFingerprintWebsocketSessionInstructions (0.01s)
+    --- PASS: TestCodexDeviceFingerprintWebsocketSessionInstructions/false/identity (0.00s)
+    --- PASS: TestCodexDeviceFingerprintWebsocketSessionInstructions/false/off (0.00s)
+    --- PASS: TestCodexDeviceFingerprintWebsocketSessionInstructions/true/identity (0.00s)
+    --- PASS: TestCodexDeviceFingerprintWebsocketSessionInstructions/true/off (0.00s)
+=== RUN   TestCodexReplayOwnerUsesOriginalThreadHierarchy
+--- PASS: TestCodexReplayOwnerUsesOriginalThreadHierarchy (0.00s)
+=== RUN   TestCodexWebsocketModeSwitchRequiresFreshHandshake
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=warning msg="codex device fingerprint: identity fallback (further warnings of this kind suppressed for this executor)" reason=session-member-unproved
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reason=target_changed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reused=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57490/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketModeSwitchRequiresFreshHandshake auth=device-ws-test url=ws://127.0.0.1:57483/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
+--- PASS: TestCodexWebsocketModeSwitchRequiresFreshHandshake (0.00s)
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/device
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/device/caller
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/device/member
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57496/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57496/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/device/registration
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57496/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57496/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/device/record
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/device/session-agent-boundary
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/device/missing-caller
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/device/refresh
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57496/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57496/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/session
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/session/caller
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/session/member
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57501/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57501/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/session/registration
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57501/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57501/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/session/record
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/session/session-agent-boundary
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/session/missing-caller
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/session/refresh
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57501/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57501/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/full
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/full/caller
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/full/member
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57506/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57506/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/full/registration
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57506/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57506/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/full/record
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/full/session-agent-boundary
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/full/missing-caller
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/full/refresh
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57506/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57506/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/off
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/off/caller
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/off/member
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57511/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57511/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/off/registration
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57511/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57511/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/off/record
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/off/session-agent-boundary
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/off/missing-caller
+=== RUN   TestCodexOAuthReplayBelongsToCallerAndCredential/off/refresh
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session= auth=device-http.json url=ws://127.0.0.1:57511/responses session_object=ephemeral reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session= auth=device-http.json url=ws://127.0.0.1:57511/responses session_object=ephemeral reason=completed last_event=response.completed is_terminal=true"
+--- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential (0.01s)
+    --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/device (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/device/caller (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/device/member (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/device/registration (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/device/record (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/device/session-agent-boundary (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/device/missing-caller (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/device/refresh (0.00s)
+    --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/session (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/session/caller (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/session/member (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/session/registration (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/session/record (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/session/session-agent-boundary (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/session/missing-caller (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/session/refresh (0.00s)
+    --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/full (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/full/caller (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/full/member (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/full/registration (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/full/record (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/full/session-agent-boundary (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/full/missing-caller (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/full/refresh (0.00s)
+    --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/off (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/off/caller (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/off/member (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/off/registration (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/off/record (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/off/session-agent-boundary (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/off/missing-caller (0.00s)
+        --- PASS: TestCodexOAuthReplayBelongsToCallerAndCredential/off/refresh (0.00s)
+=== RUN   TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped
+=== RUN   TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject url=ws://127.0.0.1:57516/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: request forwarded session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject url=ws://127.0.0.1:57516/responses event=response.create"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: request forwarded session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject url=ws://127.0.0.1:57516/responses event=response.create"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: request forwarded session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject url=ws://127.0.0.1:57516/responses event=response.create"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject url=ws://127.0.0.1:57516/responses session_object=persistent reason=duplex_closed last_event=response.completed is_terminal=true"
+=== RUN   TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream connected session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter url=ws://127.0.0.1:57518/responses session_object=persistent reused=false"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: request forwarded session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter url=ws://127.0.0.1:57518/responses event=response.create"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: request forwarded session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter url=ws://127.0.0.1:57518/responses event=response.create"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: request forwarded session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter url=ws://127.0.0.1:57518/responses event=response.create"
+time="2026-11-30T18:11:32+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter auth=TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter url=ws://127.0.0.1:57518/responses session_object=persistent reason=duplex_closed last_event=response.completed is_terminal=true"
+--- PASS: TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped (0.00s)
+    --- PASS: TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/inject (0.00s)
+    --- PASS: TestCodexDuplexPayloadInjectedAndFilteredInstructionsStayTurnScoped/filter (0.00s)
+PASS
+ok  	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor	0.604s

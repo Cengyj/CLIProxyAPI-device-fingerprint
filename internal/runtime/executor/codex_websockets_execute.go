@@ -395,11 +395,13 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	outputItemsByIndex := make(map[int64][]byte)
 	var outputItemsFallback [][]byte
 	sawOutputDelta := false
+	responseOwner := codexWebsocketResponseOwner{enabled: devicePolicy.Enabled}
 	for {
 		if ctx != nil && ctx.Err() != nil {
 			return resp, ctx.Err()
 		}
-		msgType, payload, errRead := readCodexWebsocketMessage(ctx, sess, conn, readCh)
+		readEvent := readCodexWebsocketEvent(ctx, sess, conn, readCh)
+		msgType, payload, errRead := readEvent.msgType, readEvent.payload, readEvent.err()
 		if errRead != nil {
 			mappedErr := mapCodexWebsocketReadError(errRead)
 			helps.RecordAPIWebsocketError(ctx, e.cfg, "read", mappedErr)
@@ -421,10 +423,21 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		if len(payload) == 0 {
 			continue
 		}
-		observeCodexTokenEvent(reporter, payload)
 		helps.AppendCodexAPIWebsocketResponse(ctx, e.cfg, payload)
-		helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, payload)
-		payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
+		disposition := responseOwner.observe(readEvent)
+		if disposition != codexCurrentResponse && !codexWebsocketCredentialFailure(payload, e.modelLevelCooling()) {
+			if disposition == codexPriorResponse {
+				continue
+			}
+			err := codexUnattributedWebsocketResponse()
+			e.invalidateUpstreamConn(sess, conn, "unattributed_response", err)
+			return resp, err
+		}
+		if disposition == codexCurrentResponse {
+			observeCodexTokenEvent(reporter, payload)
+			helps.EmitWebSocketResponseEvent(ctx, opts, auth, e.Identifier(), req.Model, payload)
+			payload = helps.RestoreCodexMultiAgentV2Response(payload, restoreMultiAgentV2)
+		}
 
 		if wsErr, ok := parseCodexWebsocketErrorWithCooling(payload, e.modelLevelCooling()); ok {
 			if sess != nil {

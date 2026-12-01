@@ -297,6 +297,10 @@ type StreamChunk struct {
 	// Incomplete reports that the upstream stream ended in an incomplete terminal state
 	// (e.g., response.incomplete) even if protocol translation mapped it to a normal chunk.
 	Incomplete bool
+	// PriorResponse marks a raw event owned by an earlier exchange on the same
+	// downstream WebSocket. It must bypass current-turn translation/accounting.
+	// HTTP executors and ordinary payloads leave this false.
+	PriorResponse bool
 	// Err reports any terminal error encountered while producing chunks.
 	Err error
 }
