@@ -78,6 +78,8 @@ jobs:
           fixture="$(mktemp -d)"
           trap 'docker rm -f codex-image-smoke >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
           mkdir -p "$fixture/auths"
+          mkdir -p "$fixture/static"
+          echo '<html>stale cached panel</html>' > "$fixture/static/management.html"
           cat > "$fixture/config.yaml" <<'EOF'
           config-version: 8
           server:
@@ -86,7 +88,8 @@ jobs:
             kv-store:
               disabled: true
           management:
-            disable-control-panel: true
+            allow-remote: true
+            secret-key: synthetic-ci-panel-key
           access:
             api-keys: ["synthetic-ci-image-smoke-key"]
           oauth:
@@ -109,6 +112,19 @@ jobs:
           done
           docker logs codex-image-smoke > image-startup.log 2>&1
           test "$ready" = true
+          # Check actual served bytes with the existing/default panel repository.
+          # A stale mounted static/management.html must not mask the bundled UI.
+          curl --fail --silent "http://127.0.0.1:$port/management.html" > image-management.html
+          bundled_hash="$(docker exec codex-image-smoke sha256sum /usr/share/cliproxyapi/management.html | cut -d ' ' -f1)"
+          test "$bundled_hash" = "$(python3 -c 'import json; print(json.load(open("management-ui/manifest.json"))["sha256"])')"
+          test "$(sha256sum image-management.html | cut -d ' ' -f1)" = "$bundled_hash"
+          grep -F 'Codex 指纹收敛' image-management.html >/dev/null
+          grep -F 'device-fingerprint-mode' image-management.html >/dev/null
+          curl --fail --silent -D image-config-headers.txt -o /dev/null \
+            -H 'Authorization: Bearer synthetic-ci-panel-key' \
+            "http://127.0.0.1:$port/v8/management/config.yaml"
+          grep -Fi 'X-CPA-Codex-Fingerprint-Modes: off,device,session,full' image-config-headers.txt
+          docker exec codex-image-smoke cat /usr/share/cliproxyapi/manifest.json > image-ui-manifest.json
 
       - name: Push amd64 image
         env:
@@ -142,4 +158,6 @@ jobs:
             image-startup.log
             image-manifest.txt
             image-pulled-help.log
+            image-config-headers.txt
+            image-ui-manifest.json
           if-no-files-found: ignore

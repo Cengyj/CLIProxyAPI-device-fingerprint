@@ -1,5 +1,16 @@
 # Codex OAuth 面板与连接隔离验收
 
+## 镜像内置面板（2026-12-01）
+
+指纹镜像现在包含 `management-ui/` 中带四模式选择器的单文件面板及其来源清单。
+`MANAGEMENT_BUNDLED_PATH` 指向镜像内资源；默认官方面板来源使用它，不受旧
+`static/management.html` 或后台官方面板更新覆盖。明确的 `MANAGEMENT_STATIC_PATH`
+或自定义 `management.panel-github-repository` 仍按原配置选择面板。
+
+构建先校验压缩包，发布前从实际服务读取 `/management.html` 并核对内容摘要及
+认证后的四模式能力头。重建和来源见 [management-ui 说明](../../../management-ui/README.md)。
+下文是历史面板实验，不代表镜像曾经自动包含这些前端改动。
+
 2026-11-30，从后端 `f45f577bdb4279072ce973f6e1c5f6b5dc460058` 和独立管理前端 v1.29.2（`3866a16878b04c19627ef0db06a33f5cd79878cf`）开始，两处初始 Git 状态均干净。已运行的旧后端镜像为 `cpa-local/cliproxyapi:device-82a8e6125544`。只读请求本地端口 8318 的 `/management.html`，其 SHA-256、容器现有静态文件和官方 v1.29.2 资产三者均为 `b1b2785807c91cfea418fb0ae36607405140c639deef993174d62ba6cd6bcd74`。新产物在另起的网络隔离服务验收。[官方发布记录](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/releases/tag/v1.29.2)
 
 上述提交和下表是当时的面板实验记录。当前后端可保存四档，当前行为及接收端结果见[会话收敛验收](../convergence/README.md)。

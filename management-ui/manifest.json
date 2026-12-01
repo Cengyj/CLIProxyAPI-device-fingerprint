@@ -1,0 +1,26 @@
+{
+  "upstream": "https://github.com/router-for-me/Cli-Proxy-API-Management-Center",
+  "base_commit": "3866a16878b04c19627ef0db06a33f5cd79878cf",
+  "source_commit": "bfd6d6c2daf49a8b9765d84276a72b9396cfa400",
+  "version": "v1.29.2-1-gbfd6d6c",
+  "source_patch_sha256": "f46a718126b6c429abe98b5a171be7a25017098d8295a7492987a23a53a4ad0a",
+  "sha256": "5e2b6fab85fbd662eee828c32aea96357d06fd820c8c190d41e8defc14c2de9c",
+  "compressed_sha256": "8e3ca287cf9d9e342ec428edf49853b15501eba8179ef311914e3e06c261f771",
+  "bytes": 4009157,
+  "compressed_bytes": 1289915,
+  "bun_version": "1.4.3",
+  "build": "bun --bun run verify",
+  "verification": {
+    "tests_passed": 2389,
+    "tests_failed": 0,
+    "lint": true,
+    "typecheck": true,
+    "single_file_build": true
+  },
+  "modes": [
+    "off",
+    "device",
+    "session",
+    "full"
+  ]
+}

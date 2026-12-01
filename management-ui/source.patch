@@ -1,0 +1,1130 @@
+diff --git a/src/components/ui/Select.module.scss b/src/components/ui/Select.module.scss
+index 0618e08..601ca0a 100644
+--- a/src/components/ui/Select.module.scss
++++ b/src/components/ui/Select.module.scss
+@@ -108,9 +108,14 @@
+     border-color 0.15s ease;
+   flex-shrink: 0;
+ 
+-  &:hover {
++  &:hover:enabled {
+     background: var(--bg-secondary);
+   }
++
++  &:disabled {
++    color: var(--text-tertiary);
++    cursor: not-allowed;
++  }
+ }
+ 
+ .optionActive {
+diff --git a/src/components/ui/Select.tsx b/src/components/ui/Select.tsx
+index 3382970..53542b4 100644
+--- a/src/components/ui/Select.tsx
++++ b/src/components/ui/Select.tsx
+@@ -17,6 +17,7 @@ import { resolveDropdownStyle } from './selectPosition';
+ export interface SelectOption {
+   value: string;
+   label: string;
++  disabled?: boolean;
+ }
+ 
+ interface SelectProps {
+@@ -145,14 +146,15 @@ export function Select({
+     () => options.findIndex((option) => option.value === value),
+     [options, value]
+   );
+-  const resolvedHighlightedIndex =
+-    highlightedIndex >= 0
+-      ? highlightedIndex
+-      : selectedIndex >= 0
+-        ? selectedIndex
+-        : options.length > 0
+-          ? 0
+-          : -1;
++  const enabledIndices = useMemo(
++    () => options.flatMap((option, index) => (option.disabled ? [] : [index])),
++    [options]
++  );
++  const resolvedHighlightedIndex = enabledIndices.includes(highlightedIndex)
++    ? highlightedIndex
++    : enabledIndices.includes(selectedIndex)
++      ? selectedIndex
++      : (enabledIndices[0] ?? -1);
+   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+   const displayText = selected?.label ?? placeholder ?? '';
+   const isPlaceholder = !selected && placeholder;
+@@ -160,7 +162,7 @@ export function Select({
+   const commitSelection = useCallback(
+     (nextIndex: number) => {
+       const nextOption = options[nextIndex];
+-      if (!nextOption) return;
++      if (!nextOption || nextOption.disabled) return;
+       onChange(nextOption.value);
+       setOpen(false);
+       setHighlightedIndex(nextIndex);
+@@ -171,11 +173,12 @@ export function Select({
+ 
+   const moveHighlight = useCallback(
+     (direction: 1 | -1) => {
+-      if (options.length === 0) return;
+-      const nextIndex = (resolvedHighlightedIndex + direction + options.length) % options.length;
+-      setHighlightedIndex(nextIndex);
++      const length = enabledIndices.length;
++      if (!length) return;
++      const position = enabledIndices.indexOf(resolvedHighlightedIndex);
++      setHighlightedIndex(enabledIndices[(position + direction + length) % length]);
+     },
+-    [options.length, resolvedHighlightedIndex]
++    [enabledIndices, resolvedHighlightedIndex]
+   );
+ 
+   const handleKeyDown = useCallback(
+@@ -200,14 +203,14 @@ export function Select({
+           moveHighlight(-1);
+           return;
+         case 'Home':
+-          if (!isOpen || options.length === 0) return;
++          if (!isOpen || !enabledIndices.length) return;
+           event.preventDefault();
+-          setHighlightedIndex(0);
++          setHighlightedIndex(enabledIndices[0]);
+           return;
+         case 'End':
+-          if (!isOpen || options.length === 0) return;
++          if (!isOpen || !enabledIndices.length) return;
+           event.preventDefault();
+-          setHighlightedIndex(options.length - 1);
++          setHighlightedIndex(enabledIndices[enabledIndices.length - 1]);
+           return;
+         case 'Enter':
+         case ' ': {
+@@ -235,7 +238,7 @@ export function Select({
+           return;
+       }
+     },
+-    [commitSelection, disabled, isOpen, moveHighlight, options.length, resolvedHighlightedIndex]
++    [commitSelection, disabled, isOpen, moveHighlight, enabledIndices, resolvedHighlightedIndex]
+   );
+ 
+   useEffect(() => {
+@@ -265,6 +268,8 @@ export function Select({
+               id={`${selectId}-option-${index}`}
+               type="button"
+               role="option"
++              disabled={opt.disabled}
++              aria-disabled={opt.disabled || undefined}
+               aria-selected={active}
+               className={`${styles.option} ${active ? styles.optionActive : ''} ${highlighted ? styles.optionHighlighted : ''}`.trim()}
+               onMouseEnter={() => setHighlightedIndex(index)}
+diff --git a/src/features/config/ConfigPage.tsx b/src/features/config/ConfigPage.tsx
+index d3c1492..6c2e8b9 100644
+--- a/src/features/config/ConfigPage.tsx
++++ b/src/features/config/ConfigPage.tsx
+@@ -289,7 +289,7 @@ export function ConfigPage() {
+       case 'streaming':
+         return <SectionStreaming {...sectionProps} />;
+       case 'advanced':
+-        return <SectionAdvanced {...sectionProps} />;
++        return <SectionAdvanced {...sectionProps} fingerprintModes={doc.fingerprintModes} />;
+       case 'payload':
+         return <SectionPayload {...sectionProps} />;
+     }
+diff --git a/src/features/config/components/sections/SectionAdvanced.tsx b/src/features/config/components/sections/SectionAdvanced.tsx
+index c3ff853..6556dc9 100644
+--- a/src/features/config/components/sections/SectionAdvanced.tsx
++++ b/src/features/config/components/sections/SectionAdvanced.tsx
+@@ -31,7 +31,8 @@ export function SectionAdvanced({
+   disabled,
+   animateIn,
+   onChange,
+-}: ConfigSectionProps) {
++  fingerprintModes,
++}: ConfigSectionProps & { fingerprintModes?: readonly string[] }) {
+   const { t } = useTranslation();
+ 
+   const handlePluginStoreSourcesChange = useCallback(
+@@ -59,6 +60,7 @@ export function SectionAdvanced({
+       animateIn={animateIn}
+     >
+       <SectionOAuthBehavior
++        fingerprintModes={fingerprintModes}
+         values={values}
+         validationErrors={validationErrors}
+         disabled={disabled}
+diff --git a/src/features/config/components/sections/SectionOAuthBehavior.tsx b/src/features/config/components/sections/SectionOAuthBehavior.tsx
+index 54a0ed5..8e9f342 100644
+--- a/src/features/config/components/sections/SectionOAuthBehavior.tsx
++++ b/src/features/config/components/sections/SectionOAuthBehavior.tsx
+@@ -1,6 +1,7 @@
+ import { useId } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { Collapsible } from '@/components/ui/Collapsible';
++import { codexFingerprintModes } from '@/services/api/configFile';
+ import type { ConfigSectionProps } from '../../types';
+ import { OAuthErrorRulesEditor } from '../blocks/OAuthErrorRulesEditor';
+ import { invalidOAuthRule } from '../../visualOAuthErrorRules';
+@@ -10,6 +11,7 @@ import {
+   BlockSetting,
+   FieldHint,
+   FieldStack,
++  SelectSetting,
+   SettingList,
+   TextSetting,
+   ToggleSetting,
+@@ -21,10 +23,21 @@ export function SectionOAuthBehavior({
+   validationErrors,
+   disabled,
+   onChange,
+-}: ConfigSectionProps) {
++  fingerprintModes = [],
++}: ConfigSectionProps & { fingerprintModes?: readonly string[] }) {
+   const { t } = useTranslation();
+   const invalidRule = validationErrors?.oauthErrorRules && invalidOAuthRule(values.oauthErrorRules);
+   const scopeId = useId();
++  const copy = 'config_management.visual.additions.codexDeviceFingerprintMode';
++  const mode = values.codexDeviceFingerprintMode;
++  const options = codexFingerprintModes.map((value) => ({
++    value,
++    label: t(`${copy}.${value}`),
++    disabled: !fingerprintModes.includes(value),
++  }));
++  if (!options.some((option) => option.value === mode)) {
++    options.push({ value: mode, label: t(`${copy}.historical`), disabled: true });
++  }
+   return (
+     // 作用域说明（不影响 API Key 凭据）管着下面每一项，却挂不进 <summary>（不嵌可交互元素）：
+     // 放在展开后的正文开头一行，并用 aria-describedby 关联到折叠组。
+@@ -89,6 +102,22 @@ export function SectionOAuthBehavior({
+         </SettingList>
+ 
+         <SettingList title={t('config_management.visual.additions.codexTitle')}>
++          <SelectSetting
++            fieldId="codexDeviceFingerprintMode"
++            label={t(`${copy}.label`)}
++            description={
++              <>
++                {t(`${copy}.hint`)}{' '}
++                {t(`${copy}.${fingerprintModes.length ? 'available' : 'unknown'}`)}
++              </>
++            }
++            keepDescriptionVisible
++            value={mode}
++            options={options}
++            disabled={disabled || !fingerprintModes.length}
++            onChange={(codexDeviceFingerprintMode) => onChange({ codexDeviceFingerprintMode })}
++            error={getValidationMessage(t, validationErrors?.codexDeviceFingerprintMode)}
++          />
+           <ToggleSetting
+             fieldId="codexDisableCloaking"
+             label={t('config_management.visual.additions.codexDisableCloaking.label')}
+diff --git a/src/features/config/constants.ts b/src/features/config/constants.ts
+index 08c7ba2..c1d47fb 100644
+--- a/src/features/config/constants.ts
++++ b/src/features/config/constants.ts
+@@ -82,6 +82,7 @@ export const SECTION_VALIDATION_FIELDS: Record<VisualSectionId, readonly VisualC
+     ],
+     advanced: [
+       'claudeHeaderTimezone',
++      'codexDeviceFingerprintMode',
+       'codexStreamBootstrapTimeout',
+       'antigravityConnectionPoolIdleTimeout',
+       'antigravityConnectionPoolMaxIdleConnsPerHost',
+@@ -109,6 +110,7 @@ export const FIELD_VALUE_KEYS: Record<string, readonly string[]> = {
+   claudeModelLevelCooling: ['claudeModelLevelCooling'],
+   claudeDisableCloakMode: ['claudeDisableCloakMode'],
+   claudeCodeDisableCloakingModelList: ['claudeCodeDisableCloakingModelList'],
++  codexDeviceFingerprintMode: ['codexDeviceFingerprintMode'],
+   codexDisableCloaking: ['codexDisableCloaking'],
+   codexModelLevelCooling: ['codexModelLevelCooling'],
+   codexStreamBootstrapBuffering: ['codexStreamBootstrapBuffering'],
+diff --git a/src/features/config/hooks/useConfigDocument.ts b/src/features/config/hooks/useConfigDocument.ts
+index 73cae14..3a9358f 100644
+--- a/src/features/config/hooks/useConfigDocument.ts
++++ b/src/features/config/hooks/useConfigDocument.ts
+@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { parse as parseYaml, parseDocument } from 'yaml';
+ import { useConfigStore, useNotificationStore } from '@/stores';
+-import { configFileApi } from '@/services/api/configFile';
++import { configFileApi, supportsFingerprintEdit } from '@/services/api/configFile';
+ import { parseConfigDocument } from '@/services/api/configYaml';
+ import { configDraftErrorMessage } from '../configDraftError';
+ import { apiClient } from '@/services/api/client';
+@@ -119,6 +119,10 @@ export function useConfigDocument({
+   const [saving, setSaving] = useState(false);
+   const [recoveryRequired, setRecoveryRequired] = useState(false);
+   const [error, setError] = useState('');
++  const [fingerprintSupport, setFingerprintSupport] = useState<{
++    revision: number;
++    modes: string[];
++  }>();
+   // 仅表示用户在源码编辑器中改过草稿；可视化字段同步到 content 不得修改它。
+   const [sourceDirty, setSourceDirty] = useState(false);
+   const [diffModalOpen, setDiffModalOpen] = useState(false);
+@@ -140,14 +144,23 @@ export function useConfigDocument({
+     };
+   }, []);
+ 
++  const readConfig = useCallback(async (operation: ReturnType<typeof beginOperation>) => {
++    const result = await configFileApi.fetchConfigDocument();
++    if (operation.isCurrent()) {
++      setFingerprintSupport({ revision: operation.revision, modes: result.fingerprintModes });
++    }
++    return result;
++  }, []);
++
+   const isDirty = sourceDirty || visualDirty;
+ 
+   const loadConfig = useCallback(async () => {
+     const operation = beginOperation();
+     setLoading(true);
++    setFingerprintSupport(undefined);
+     setError('');
+     try {
+-      const data = await configFileApi.fetchConfigYaml();
++      const { yaml: data } = await readConfig(operation);
+       if (!operation.isCurrent()) return;
+       setContent(data);
+       setRecoveryRequired(false);
+@@ -164,7 +177,7 @@ export function useConfigDocument({
+     } finally {
+       if (operation.isCurrent()) setLoading(false);
+     }
+-  }, [beginOperation, loadVisualValuesFromYaml, t]);
++  }, [beginOperation, loadVisualValuesFromYaml, readConfig, t]);
+ 
+   useEffect(() => {
+     void loadConfig();
+@@ -199,7 +212,7 @@ export function useConfigDocument({
+     let writeAttempted = false;
+     setSaving(true);
+     try {
+-      const latestServerYaml = await configFileApi.fetchConfigYaml();
++      const { yaml: latestServerYaml, etag, fingerprintModes } = await readConfig(operation);
+       if (!operation.isCurrent()) return;
+       if (latestServerYaml !== previewServerYaml) {
+         const nextMergedYaml = !sourceDirty
+@@ -226,6 +239,12 @@ export function useConfigDocument({
+         return;
+       }
+ 
++      if (!supportsFingerprintEdit(latestServerYaml, mergedYaml, fingerprintModes)) {
++        throw new Error(
++          t('config_management.visual.validation.unsupported_codex_fingerprint_mode')
++        );
++      }
++
+       const previousCommercialMode = readCommercialModeFromYaml(latestServerYaml);
+       const nextCommercialMode = readCommercialModeFromYaml(mergedYaml);
+       const commercialModeChanged = previousCommercialMode !== nextCommercialMode;
+@@ -234,13 +253,13 @@ export function useConfigDocument({
+       if (previewMode === 'visual' && !previewPlan) return;
+       writeAttempted = true;
+       if (previewMode === 'visual' && previewPlan) {
+-        await applyConfigPatch(previewPlan, operation.revision);
++        await applyConfigPatch(previewPlan, operation.revision, etag);
+       } else {
+-        await configFileApi.saveConfigYaml(mergedYaml);
++        await configFileApi.saveConfigYaml(mergedYaml, etag);
+       }
+       if (!operation.isCurrent()) return;
+       useConfigStore.getState().clearCache();
+-      const latestContent = await configFileApi.fetchConfigYaml();
++      const { yaml: latestContent } = await readConfig(operation);
+       if (!operation.isCurrent()) return;
+       setSourceDirty(false);
+       setRecoveryRequired(false);
+@@ -288,7 +307,7 @@ export function useConfigDocument({
+         useConfigStore.getState().clearCache();
+         showNotification(`${t('config_management.precise_save_incomplete')}: ${message}`, 'error');
+         try {
+-          const latestYaml = await configFileApi.fetchConfigYaml();
++          const { yaml: latestYaml } = await readConfig(operation);
+           if (!operation.isCurrent()) return;
+           recoverVisualDraft(latestYaml);
+           if (
+@@ -327,6 +346,7 @@ export function useConfigDocument({
+   }, [
+     applyVisualChangesToYaml,
+     beginOperation,
++    readConfig,
+     diffModalOpen,
+     saving,
+     loadVisualValuesFromYaml,
+@@ -354,7 +374,7 @@ export function useConfigDocument({
+     const operation = beginOperation();
+     setSaving(true);
+     try {
+-      const latestServerYaml = await configFileApi.fetchConfigYaml();
++      const { yaml: latestServerYaml, fingerprintModes } = await readConfig(operation);
+       if (!operation.isCurrent()) return;
+       if (mode === 'visual' || !sourceDirty) {
+         const latestDocument = parseDocument(latestServerYaml);
+@@ -383,6 +403,12 @@ export function useConfigDocument({
+             applyVisualChangesToYaml
+           );
+ 
++      if (!supportsFingerprintEdit(latestServerYaml, nextMergedYaml, fingerprintModes)) {
++        throw new Error(
++          t('config_management.visual.validation.unsupported_codex_fingerprint_mode')
++        );
++      }
++
+       // In visual-origin saves, applyVisualChangesToYaml re-serializes YAML via parseDocument → toString,
+       // which may reformat comments/whitespace. Normalize the server YAML through the same pipeline
+       // so the diff only shows actual value changes, not cosmetic reformatting.
+@@ -420,6 +446,7 @@ export function useConfigDocument({
+   }, [
+     applyVisualChangesToYaml,
+     beginOperation,
++    readConfig,
+     diffModalOpen,
+     saving,
+     content,
+@@ -498,6 +525,10 @@ export function useConfigDocument({
+   const closeDiff = useCallback(() => setDiffModalOpen(false), []);
+ 
+   return {
++    fingerprintModes:
++      fingerprintSupport?.revision === apiClient.getConnectionRevision()
++        ? fingerprintSupport.modes
++        : [],
+     content,
+     syncContentFromVisual,
+     loading,
+diff --git a/src/features/config/searchIndex.ts b/src/features/config/searchIndex.ts
+index 2bdcd43..bf1f6e5 100644
+--- a/src/features/config/searchIndex.ts
++++ b/src/features/config/searchIndex.ts
+@@ -95,6 +95,13 @@ export const CONFIG_FIELD_SEARCH_INDEX: ConfigFieldSearchEntry[] = [
+     hintKey: L('additions.claudeCodeDisableCloakingModelList.hint'),
+     yamlKeys: ['upstream', 'claude', 'disable-cloaking-model-list'],
+   },
++  {
++    fieldId: 'codexDeviceFingerprintMode',
++    sectionId: 'advanced',
++    labelKey: L('additions.codexDeviceFingerprintMode.label'),
++    hintKey: L('additions.codexDeviceFingerprintMode.hint'),
++    yamlKeys: ['oauth', 'providers', 'codex', 'device-fingerprint-mode'],
++  },
+   {
+     fieldId: 'codexDisableCloaking',
+     sectionId: 'advanced',
+diff --git a/src/features/config/visualConfigAdditions.ts b/src/features/config/visualConfigAdditions.ts
+index 6de0a1a..f3525cf 100644
+--- a/src/features/config/visualConfigAdditions.ts
++++ b/src/features/config/visualConfigAdditions.ts
+@@ -5,7 +5,14 @@ import type {
+   VisualConfigValues,
+   VisualConfigValidationErrors,
+ } from '@/types/visualConfig';
+-import { assertConfigListsUnchanged } from '@/services/api/configPatch';
++import {
++  codexFingerprintPath,
++  fingerprintWriteIsUnambiguous,
++  readFingerprintMode,
++  isSupportedFingerprintMode,
++  normalizeFingerprintMode,
++} from '@/services/api/configFile';
++import { assertConfigListsUnchanged, ConfigDraftConflictError } from '@/services/api/configPatch';
+ import { readConfigBoolean } from './visualConfigBoolean';
+ 
+ // Source: backend config_v8.go/config_types.go. Shared upstream behavior lives
+@@ -51,6 +58,11 @@ export const ADDITION_FIELDS = [
+     path: 'upstream.claude.disable-cloaking-model-list'.split('.'),
+     kind: 'boolean',
+   },
++  {
++    key: 'codexDeviceFingerprintMode',
++    path: codexFingerprintPath,
++    kind: 'fingerprint',
++  },
+   {
+     key: 'codexDisableCloaking',
+     path: 'upstream.codex.disable-codex-cloaking'.split('.'),
+@@ -146,10 +158,14 @@ export function readVisualAdditions(doc: Doc) {
+     (typeof ADDITION_FIELDS)[number]['key'] | typeof ICE_KEY
+   >;
+   for (const { key, path, kind } of ADDITION_FIELDS) {
+-    const raw = doc.getIn(path);
++    const raw = kind === 'fingerprint' ? readFingerprintMode(doc) : doc.getIn(path);
+     Object.assign(values, {
+       [key]:
+-        kind === 'boolean' ? readConfigBoolean(raw, DEFAULT_VISUAL_VALUES[key]) : String(raw ?? ''),
++        kind === 'boolean'
++          ? readConfigBoolean(raw, DEFAULT_VISUAL_VALUES[key])
++          : kind === 'fingerprint'
++            ? normalizeFingerprintMode(raw)
++            : String(raw ?? ''),
+     });
+   }
+   const raw = doc.getIn(ICE_PATH, true);
+@@ -184,6 +200,9 @@ export function writeVisualAdditions(
+ ) {
+   for (const { key, path, kind } of ADDITION_FIELDS) {
+     if (!dirty.has(key)) continue;
++    if (kind === 'fingerprint' && !fingerprintWriteIsUnambiguous(doc)) {
++      throw new ConfigDraftConflictError(path, 'unsafe_yaml_structure');
++    }
+     const value = values[key];
+     if (typeof value === 'string' && !value.trim()) {
+       doc.deleteIn(path);
+@@ -298,6 +317,11 @@ export function validateVisualAdditions(
+     transientErrorCooldownSeconds: undefined,
+     videoResultAuthCacheTTL: undefined,
+     claudeHeaderTimezone: undefined,
++    codexDeviceFingerprintMode:
++      dirtyFields?.has('codexDeviceFingerprintMode') &&
++      !isSupportedFingerprintMode(normalizeFingerprintMode(values.codexDeviceFingerprintMode))
++        ? 'unsupported_codex_fingerprint_mode'
++        : undefined,
+     codexStreamBootstrapTimeout: undefined,
+     antigravityConnectionPoolIdleTimeout: undefined,
+     antigravityConnectionPoolMaxIdleConnsPerHost: undefined,
+diff --git a/src/i18n/locales/en.json b/src/i18n/locales/en.json
+index c732027..2625566 100644
+--- a/src/i18n/locales/en.json
++++ b/src/i18n/locales/en.json
+@@ -1258,6 +1258,17 @@
+           "label": "Disable model ID cloaking",
+           "hint": "Return original model IDs in Anthropic model list responses instead of cloaked IDs. Disabled by default."
+         },
++        "codexDeviceFingerprintMode": {
++          "label": "Codex fingerprint convergence",
++          "hint": "Sets the default for Codex OAuth requests. Credential overrides take precedence. API keys retain their existing behavior.",
++          "off": "Off · existing behavior",
++          "device": "Device · stable installation ID",
++          "session": "Device + session · separate conversation threads",
++          "full": "Full · one external thread per identity",
++          "available": "Supported modes on this connection: session and full.",
++          "unknown": "This server has not advertised support. The saved setting is preserved.",
++          "historical": "Unrecognized saved value"
++        },
+         "codexDisableCloaking": {
+           "label": "Disable request cloaking",
+           "hint": "Stop forcing official Codex User-Agent and Originator headers on HTTP/SSE and WebSocket requests. Disabled by default."
+@@ -1578,6 +1589,7 @@
+         "invalid_trusted_proxies": "Each trusted proxy must be a valid IP address or CIDR.",
+         "invalid_discovery_service_type": "Use _name._tcp: name must be 1–15 letters, digits or hyphens, with no leading or trailing hyphen.",
+         "validation_blocked": "Fix validation errors before saving",
++        "unsupported_codex_fingerprint_mode": "Choose a Codex fingerprint mode supported by this server.",
+         "invalid_duration": "Enter a valid duration, such as 30s or 3h",
+         "positive_duration": "Enter a duration greater than zero",
+         "invalid_timezone": "Enter a valid IANA timezone, such as Asia/Singapore",
+diff --git a/src/i18n/locales/ko.json b/src/i18n/locales/ko.json
+index 23ce80f..8c425f9 100644
+--- a/src/i18n/locales/ko.json
++++ b/src/i18n/locales/ko.json
+@@ -1258,6 +1258,17 @@
+           "label": "모델 ID 위장 비활성화",
+           "hint": "Anthropic 모델 목록 응답에서 위장된 ID 대신 원본 모델 ID를 반환합니다. 기본값은 비활성화입니다."
+         },
++        "codexDeviceFingerprintMode": {
++          "label": "Codex 지문 통일",
++          "hint": "Codex OAuth 요청의 기본 지문 모드입니다. 개별 자격 증명 설정이 우선하며 API 키에는 적용되지 않습니다.",
++          "off": "끄기 · 기존 처리 방식",
++          "device": "기기만 · 설치 ID 고정",
++          "session": "기기와 세션 · 대화별 스레드 구분",
++          "full": "전체 · 계정별 외부 스레드 통일",
++          "available": "이 연결에서 세션 및 전체 모드를 사용할 수 있습니다.",
++          "unknown": "서버가 지원 모드를 알리지 않아 저장된 설정을 유지합니다.",
++          "historical": "알 수 없는 기존 값"
++        },
+         "codexDisableCloaking": {
+           "label": "요청 위장 비활성화",
+           "hint": "HTTP/SSE 및 WebSocket 요청에 공식 Codex User-Agent와 Originator 헤더를 강제로 적용하지 않습니다. 기본값은 비활성화입니다."
+@@ -1578,6 +1589,7 @@
+         "invalid_trusted_proxies": "각 신뢰할 수 있는 프록시는 유효한 IP 주소 또는 CIDR이어야 합니다.",
+         "invalid_discovery_service_type": "_name._tcp 형식을 사용하세요: 이름은 1~15자의 영문자, 숫자 또는 하이픈이어야 하며, 시작이나 끝에 하이픈이 올 수 없습니다.",
+         "validation_blocked": "저장하기 전에 유효성 검사 오류를 수정하세요",
++        "unsupported_codex_fingerprint_mode": "이 서버가 지원하는 Codex 지문 모드를 선택하세요.",
+         "invalid_duration": "30s 또는 3h와 같은 유효한 기간을 입력하세요",
+         "positive_duration": "0보다 큰 기간을 입력하세요",
+         "invalid_timezone": "Asia/Singapore과 같은 유효한 IANA 표준 시간대를 입력하세요",
+diff --git a/src/i18n/locales/ru.json b/src/i18n/locales/ru.json
+index 8fd381c..73d6e71 100644
+--- a/src/i18n/locales/ru.json
++++ b/src/i18n/locales/ru.json
+@@ -1272,6 +1272,17 @@
+           "label": "Отключить маскировку ID моделей",
+           "hint": "Возвращать исходные ID моделей в ответах списка моделей Anthropic вместо замаскированных. По умолчанию отключено."
+         },
++        "codexDeviceFingerprintMode": {
++          "label": "Унификация отпечатков Codex",
++          "hint": "Режим по умолчанию для запросов Codex OAuth. Настройки учётных данных имеют приоритет. Ключи API не затрагиваются.",
++          "off": "Выключено · обычная обработка",
++          "device": "Устройство · постоянный ID установки",
++          "session": "Устройство и сеанс · отдельные ветки диалогов",
++          "full": "Полная · одна внешняя ветка на учётную запись",
++          "available": "Для этого подключения доступны режимы сеанса и полной унификации.",
++          "unknown": "Сервер не сообщил о поддержке режимов. Сохранённое значение сохраняется.",
++          "historical": "Неизвестное сохранённое значение"
++        },
+         "codexDisableCloaking": {
+           "label": "Отключить маскировку запросов",
+           "hint": "Не устанавливать принудительно официальные заголовки Codex User-Agent и Originator в запросах HTTP/SSE и WebSocket. По умолчанию отключено."
+@@ -1592,6 +1603,7 @@
+         "invalid_trusted_proxies": "Каждый доверенный прокси должен быть корректным IP-адресом или CIDR.",
+         "invalid_discovery_service_type": "Используйте _имя._tcp: имя — 1–15 латинских букв, цифр или дефисов, без дефиса в начале и конце.",
+         "validation_blocked": "Исправьте ошибки валидации перед сохранением",
++        "unsupported_codex_fingerprint_mode": "Выберите поддерживаемый сервером режим отпечатков Codex.",
+         "invalid_duration": "Введите корректную длительность, например 30s или 3h",
+         "positive_duration": "Введите длительность больше нуля",
+         "invalid_timezone": "Введите корректный часовой пояс IANA, например Asia/Singapore",
+diff --git a/src/i18n/locales/tr.json b/src/i18n/locales/tr.json
+index 273d851..2109054 100644
+--- a/src/i18n/locales/tr.json
++++ b/src/i18n/locales/tr.json
+@@ -1258,6 +1258,17 @@
+           "label": "Model Kimliği Gizlemeyi Devre Dışı Bırak",
+           "hint": "Anthropic Model Listesi Yanıtlarında Gizlenmiş Kimlikler Yerine Özgün Model Kimliklerini Döndür. Varsayılan Kapalı."
+         },
++        "codexDeviceFingerprintMode": {
++          "label": "Codex parmak izlerini birleştirme",
++          "hint": "Codex OAuth istekleri için varsayılan modu belirler. Kimlik bilgisine özel ayarlara öncelik verilir. API anahtarları etkilenmez.",
++          "off": "Kapalı · mevcut davranış",
++          "device": "Cihaz · sabit kurulum kimliği",
++          "session": "Cihaz ve oturum · görüşme başına ayrı konu",
++          "full": "Tam · her kimlik için tek dış konu",
++          "available": "Bu bağlantıda oturum ve tam birleştirme modları kullanılabilir.",
++          "unknown": "Sunucu desteklediği modları bildirmedi. Kayıtlı ayar korunur.",
++          "historical": "Tanınmayan kayıtlı değer"
++        },
+         "codexDisableCloaking": {
+           "label": "İstek Gizlemeyi Devre Dışı Bırak",
+           "hint": "HTTP/SSE ve WebSocket İsteklerinde Resmi Codex User-Agent ve Originator Üst Bilgilerini Zorlamayı Durdur. Varsayılan Kapalı."
+@@ -1578,6 +1589,7 @@
+         "invalid_trusted_proxies": "Her Güvenilen Proxy Geçerli Bir IP Adresi veya CIDR Olmalıdır.",
+         "invalid_discovery_service_type": "_name._tcp Kullan: Ad 1–15 Harf, Rakam veya Tire Olmalı. Başta veya Sonda Tire Olmamalı.",
+         "validation_blocked": "Kaydetmeden Önce Doğrulama Hatalarını Düzelt",
++        "unsupported_codex_fingerprint_mode": "Sunucunun desteklediği bir Codex parmak izi modu seçin.",
+         "invalid_duration": "30s veya 3h Gibi Geçerli Bir Süre Gir",
+         "positive_duration": "Sıfırdan Büyük Bir Süre Gir",
+         "invalid_timezone": "Asia/Singapore Gibi Geçerli Bir IANA Saat Dilimi Gir",
+diff --git a/src/i18n/locales/vi.json b/src/i18n/locales/vi.json
+index ecb555b..822a625 100644
+--- a/src/i18n/locales/vi.json
++++ b/src/i18n/locales/vi.json
+@@ -1356,6 +1356,7 @@
+         "invalid_oauth_error_rules": "Kiểm tra mã trạng thái, điều kiện khớp và hành động của quy tắc {{number}} trong kênh “{{channel}}”.",
+         "invalid_trusted_proxies": "Mỗi proxy đáng tin cậy phải là một địa chỉ IP hoặc CIDR hợp lệ.",
+         "invalid_discovery_service_type": "Sử dụng định dạng _tên._tcp: tên phải gồm 1–15 chữ cái, chữ số hoặc dấu gạch nối, không bắt đầu hoặc kết thúc bằng dấu gạch nối.",
++        "unsupported_codex_fingerprint_mode": "Hãy chọn một chế độ dấu vân tay Codex được máy chủ hỗ trợ.",
+         "invalid_duration": "Nhập khoảng thời gian hợp lệ, chẳng hạn như 30s hoặc 3h",
+         "positive_duration": "Nhập khoảng thời gian lớn hơn 0",
+         "invalid_timezone": "Nhập múi giờ IANA hợp lệ, chẳng hạn như Asia/Ho_Chi_Minh hoặc Asia/Singapore",
+@@ -1472,6 +1473,17 @@
+           "label": "Tắt ngụy trang ID model",
+           "hint": "Trả về ID model gốc trong phản hồi danh sách model Anthropic thay vì ID đã ngụy trang. Mặc định tắt."
+         },
++        "codexDeviceFingerprintMode": {
++          "label": "Đồng nhất dấu vân tay Codex",
++          "hint": "Đặt chế độ mặc định cho yêu cầu Codex OAuth. Cài đặt riêng của thông tin xác thực được ưu tiên. Khóa API không bị ảnh hưởng.",
++          "off": "Tắt · giữ cách xử lý hiện tại",
++          "device": "Thiết bị · cố định ID cài đặt",
++          "session": "Thiết bị và phiên · tách luồng hội thoại",
++          "full": "Toàn bộ · một luồng bên ngoài cho mỗi danh tính",
++          "available": "Kết nối này hỗ trợ chế độ phiên và chế độ toàn bộ.",
++          "unknown": "Máy chủ chưa công bố chế độ hỗ trợ. Cài đặt đã lưu được giữ nguyên.",
++          "historical": "Giá trị đã lưu không xác định"
++        },
+         "codexDisableCloaking": {
+           "label": "Tắt ngụy trang yêu cầu",
+           "hint": "Dừng ép buộc header User-Agent và Originator chính thức của Codex trên các yêu cầu HTTP/SSE và WebSocket. Mặc định tắt."
+diff --git a/src/i18n/locales/zh-CN.json b/src/i18n/locales/zh-CN.json
+index c8f773f..cdc7ee5 100644
+--- a/src/i18n/locales/zh-CN.json
++++ b/src/i18n/locales/zh-CN.json
+@@ -1251,6 +1251,17 @@
+           "label": "禁用模型 ID 伪装",
+           "hint": "在 Anthropic 模型列表响应中返回原始模型 ID，而非伪装后的 ID。默认关闭。"
+         },
++        "codexDeviceFingerprintMode": {
++          "label": "Codex 指纹收敛",
++          "hint": "设置 Codex OAuth 请求的默认指纹收敛方式。凭证中的单独设置优先，API-key 凭证不受影响。",
++          "off": "关闭 · 使用既有处理",
++          "device": "仅设备 · 固定设备标识",
++          "session": "设备+会话 · 分开对话线程",
++          "full": "完全收敛 · 统一该身份的对外线程",
++          "available": "此连接支持「设备+会话」和「完全收敛」模式。",
++          "unknown": "服务器未声明支持的档位，保留已保存的设置。",
++          "historical": "历史未知值"
++        },
+         "codexDisableCloaking": {
+           "label": "禁用请求伪装",
+           "hint": "不再为 HTTP/SSE 和 WebSocket 请求强制设置官方 Codex User-Agent 与 Originator 请求头。默认关闭。"
+@@ -1571,6 +1582,7 @@
+         "invalid_trusted_proxies": "每个可信代理必须是有效的 IP 地址或 CIDR。",
+         "invalid_discovery_service_type": "请使用 _名称._tcp 格式：名称为 1–15 位英文字母、数字或连字符，首尾不能是连字符。",
+         "validation_blocked": "请先修复表单校验错误再保存",
++        "unsupported_codex_fingerprint_mode": "请选择此服务器支持的 Codex 指纹收敛档位。",
+         "invalid_duration": "请输入有效时长，例如 30s 或 3h",
+         "positive_duration": "请输入大于零的时长",
+         "invalid_timezone": "请输入有效的 IANA 时区，例如 Asia/Singapore",
+diff --git a/src/i18n/locales/zh-TW.json b/src/i18n/locales/zh-TW.json
+index ad5ccab..9f7769d 100644
+--- a/src/i18n/locales/zh-TW.json
++++ b/src/i18n/locales/zh-TW.json
+@@ -1251,6 +1251,17 @@
+           "label": "停用模型 ID 偽裝",
+           "hint": "在 Anthropic 模型清單回應中傳回原始模型 ID，而非偽裝後的 ID。預設關閉。"
+         },
++        "codexDeviceFingerprintMode": {
++          "label": "Codex 指紋收斂",
++          "hint": "設定 Codex OAuth 請求的預設指紋收斂方式。個別憑證設定優先，API 金鑰不受影響。",
++          "off": "關閉 · 沿用既有處理",
++          "device": "僅裝置 · 固定裝置識別碼",
++          "session": "裝置＋工作階段 · 區分對話執行緒",
++          "full": "完全收斂 · 統一該身分的對外執行緒",
++          "available": "此連線支援「裝置＋工作階段」和「完全收斂」模式。",
++          "unknown": "伺服器未宣告支援的選項，保留已儲存的設定。",
++          "historical": "歷史未知值"
++        },
+         "codexDisableCloaking": {
+           "label": "停用請求偽裝",
+           "hint": "不再為 HTTP/SSE 與 WebSocket 請求強制設定官方 Codex User-Agent 與 Originator 標頭。預設關閉。"
+@@ -1571,6 +1582,7 @@
+         "invalid_trusted_proxies": "每個可信任代理必須是有效的 IP 位址或 CIDR。",
+         "invalid_discovery_service_type": "請使用 _名稱._tcp 格式：名稱為 1–15 位英文字母、數字或連字號，首尾不能是連字號。",
+         "validation_blocked": "請先修復表單驗證錯誤再儲存",
++        "unsupported_codex_fingerprint_mode": "請選擇此伺服器支援的 Codex 指紋收斂選項。",
+         "invalid_duration": "請輸入有效的時間長度，例如 30s 或 3h",
+         "positive_duration": "請輸入大於零的時間長度",
+         "invalid_timezone": "請輸入有效的 IANA 時區，例如 Asia/Singapore",
+diff --git a/src/services/api/client.ts b/src/services/api/client.ts
+index c481448..e490f8a 100644
+--- a/src/services/api/client.ts
++++ b/src/services/api/client.ts
+@@ -250,6 +250,11 @@ class ApiClient {
+     return this.instance.get(url, config);
+   }
+ 
++  /** Return response headers so conditional config mutations can advance their ETag. */
++  async requestRaw(config: AxiosRequestConfig): Promise<AxiosResponse> {
++    return this.instance.request(config);
++  }
++
+   /**
+    * Send FormData
+    */
+diff --git a/src/services/api/configFile.ts b/src/services/api/configFile.ts
+index 6a15447..446f52b 100644
+--- a/src/services/api/configFile.ts
++++ b/src/services/api/configFile.ts
+@@ -1,26 +1,115 @@
+-/**
+- * 配置文件相关 API（/config.yaml）
+- */
+-
++// Configuration document metadata belongs to the same response as the YAML.
++import { isAlias, isMap, isNode, isScalar, isSeq, parseAllDocuments, type Document } from 'yaml';
+ import { apiClient } from './client';
+ 
++export const codexFingerprintPath = ['oauth', 'providers', 'codex', 'device-fingerprint-mode'];
++export const codexFingerprintModes = ['off', 'device', 'session', 'full'];
++export const normalizeFingerprintMode = (raw: unknown) =>
++  String(raw ?? '')
++    .trim()
++    .toLowerCase() || 'off';
++export const isSupportedFingerprintMode = (value: string) => value === 'off' || value === 'device' || value === 'session' || value === 'full';
++
++export function parseFingerprintCapability(header: unknown): string[] {
++  if (typeof header !== 'string') return [];
++  return header
++    .split(',')
++    .map((mode) => mode.trim())
++    .filter(isSupportedFingerprintMode);
++}
++
++// yaml.v3 gives direct keys priority over merge sources, then takes the first match
++// in a sequence of merged maps. The editor uses YAML 1.2 ASTs, which retain plain <<.
++function isMerge(key: unknown) {
++  return (
++    isScalar(key) &&
++    (key.tag === 'tag:yaml.org,2002:merge' ||
++      (!key.tag && key.type === 'PLAIN' && key.value === '<<'))
++  );
++}
++
++export function readFingerprintMode(doc: Document): unknown {
++  const resolve = (node: unknown) => (isAlias(node) ? node.resolve(doc) : node);
++  let node: unknown = resolve(doc.contents);
++  for (const field of codexFingerprintPath) {
++    const seen = new Set<object>();
++    const find = (candidate: unknown): unknown => {
++      const map = resolve(candidate);
++      if (!isMap(map) || seen.has(map)) return undefined;
++      seen.add(map);
++      for (const pair of map.items) {
++        const key = resolve(pair.key);
++        if (isScalar(key) && key.value === field) return resolve(pair.value);
++      }
++      for (const pair of map.items) {
++        if (!isMerge(pair.key)) continue;
++        const source = resolve(pair.value);
++        for (const entry of isSeq(source) ? source.items : [source]) {
++          const value = find(entry);
++          if (value !== undefined) return value;
++        }
++      }
++      return undefined;
++    };
++    node = find(node);
++  }
++  return isScalar(node) ? node.value : node;
++}
++
++// Replacing an alias parent with {} loses its siblings. Modifying an anchor changes
++// other references. Keep these source-level edits in the YAML editor and show the path.
++export function fingerprintWriteIsUnambiguous(doc: Document): boolean {
++  let parent: unknown = doc.contents;
++  for (const field of codexFingerprintPath) {
++    if (isNode(parent) && (isAlias(parent) || parent.anchor)) return false;
++    if (!isMap(parent)) return parent == null || (isScalar(parent) && parent.value == null);
++    if (parent.items.some((pair) => isMerge(pair.key) || isAlias(pair.key))) return false;
++    parent = parent.get(field, true);
++  }
++  return !isNode(parent) || !parent.anchor;
++}
++
++/** Guard source-mode writes as well as visual edits. Leave untouched legacy values opaque. */
++export function supportsFingerprintEdit(
++  before: string,
++  after: string,
++  supported: readonly string[]
++) {
++  const read = (yaml: string) => {
++    const doc = parseAllDocuments(yaml)[0];
++    return doc ? readFingerprintMode(doc) : undefined;
++  };
++  const next = read(after);
++  if (next == null || (typeof next === 'string' && !next.trim()) || Object.is(next, read(before)))
++    return true;
++  return typeof next === 'string' && supported.includes(normalizeFingerprintMode(next));
++}
++
+ export const configFileApi = {
+-  async fetchConfigYaml(): Promise<string> {
++  async fetchConfigDocument() {
+     const response = await apiClient.getRaw('/config.yaml', {
+       responseType: 'text',
+       headers: { Accept: 'application/yaml, text/yaml, text/plain' },
+     });
+-    const data: unknown = response.data;
+-    if (typeof data === 'string') return data;
+-    if (data === undefined || data === null) return '';
+-    return String(data);
++    return {
++      yaml: String(response.data ?? ''),
++      etag: typeof response.headers?.etag === 'string' ? response.headers.etag : undefined,
++      fingerprintModes: parseFingerprintCapability(
++        response.headers?.['x-cpa-codex-fingerprint-modes']
++      ),
++    };
++  },
++
++  async fetchConfigYaml(): Promise<string> {
++    return (await configFileApi.fetchConfigDocument()).yaml;
+   },
+ 
+-  async saveConfigYaml(content: string): Promise<void> {
++  async saveConfigYaml(content: string, etag?: string): Promise<void> {
+     await apiClient.put('/config.yaml', content, {
+       headers: {
+         'Content-Type': 'application/yaml',
+         Accept: 'application/json, text/plain, */*',
++        ...(etag ? { 'If-Match': etag } : {}),
+       },
+     });
+   },
+diff --git a/src/services/api/configPatch.ts b/src/services/api/configPatch.ts
+index 0e9058d..b76fb8c 100644
+--- a/src/services/api/configPatch.ts
++++ b/src/services/api/configPatch.ts
+@@ -284,7 +284,8 @@ export function hasConfigPatchChanges(plan: ConfigPatchPlan): boolean {
+ 
+ export async function applyConfigPatch(
+   plan: ConfigPatchPlan,
+-  connectionRevision: number
++  connectionRevision: number,
++  etag?: string
+ ): Promise<void> {
+   const checkConnection = () => {
+     if (apiClient.getConnectionRevision() !== connectionRevision) {
+@@ -294,10 +295,26 @@ export async function applyConfigPatch(
+   // Validate every path before performing any mutations, including for caller-built plans.
+   const urls = plan.deletions.map(fieldUrl);
+   const emptyMapUrls = (plan.emptyMaps ?? []).map(fieldUrl);
++  const write = async (method: 'PATCH' | 'PUT' | 'DELETE', url: string, data?: unknown) => {
++    if (!etag) {
++      if (method === 'DELETE') return apiClient.delete(url);
++      return method === 'PUT' ? apiClient.put(url, data) : apiClient.patch(url, data);
++    }
++    const response = await apiClient.requestRaw({
++      method,
++      url,
++      data,
++      headers: { 'If-Match': etag },
++    });
++    const next = response.headers?.etag;
++    if (typeof next !== 'string' || !next)
++      throw new Error('Configuration write did not return an ETag');
++    etag = next;
++  };
+   checkConnection();
+   if (Object.keys(plan.patch).length) {
+     try {
+-      await apiClient.patch('/config', plan.patch);
++      await write('PATCH', '/config', plan.patch);
+     } finally {
+       checkConnection();
+     }
+@@ -305,7 +322,7 @@ export async function applyConfigPatch(
+   for (const url of emptyMapUrls) {
+     checkConnection();
+     try {
+-      await apiClient.put(url, {});
++      await write('PUT', url, {});
+     } finally {
+       checkConnection();
+     }
+@@ -313,7 +330,7 @@ export async function applyConfigPatch(
+   for (const url of urls) {
+     checkConnection();
+     try {
+-      await apiClient.delete(url);
++      await write('DELETE', url);
+     } catch (error: unknown) {
+       if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 404) {
+         throw error;
+diff --git a/src/types/visualConfig.ts b/src/types/visualConfig.ts
+index 9e489cf..ca2329a 100644
+--- a/src/types/visualConfig.ts
++++ b/src/types/visualConfig.ts
+@@ -25,6 +25,7 @@ export type VisualConfigFieldPath =
+   | 'transientErrorCooldownSeconds'
+   | 'videoResultAuthCacheTTL'
+   | 'claudeHeaderTimezone'
++  | 'codexDeviceFingerprintMode'
+   | 'codexStreamBootstrapTimeout'
+   | 'antigravityConnectionPoolIdleTimeout'
+   | 'antigravityConnectionPoolMaxIdleConnsPerHost'
+@@ -50,6 +51,7 @@ export type VisualConfigValidationErrorCode =
+   | 'invalid_oauth_error_rules'
+   | 'invalid_trusted_proxies'
+   | 'invalid_discovery_service_type'
++  | 'unsupported_codex_fingerprint_mode'
+   | 'invalid_duration'
+   | 'positive_duration'
+   | 'invalid_timezone'
+@@ -162,6 +164,7 @@ export type VisualConfigValues = {
+   claudeModelLevelCooling: boolean;
+   claudeDisableCloakMode: boolean;
+   claudeCodeDisableCloakingModelList: boolean;
++  codexDeviceFingerprintMode: string;
+   codexDisableCloaking: boolean;
+   codexModelLevelCooling: boolean;
+   codexStreamBootstrapBuffering: boolean;
+@@ -272,6 +275,7 @@ export const DEFAULT_VISUAL_VALUES: VisualConfigValues = {
+   claudeModelLevelCooling: false,
+   claudeDisableCloakMode: false,
+   claudeCodeDisableCloakingModelList: false,
++  codexDeviceFingerprintMode: 'off',
+   codexDisableCloaking: false,
+   codexModelLevelCooling: false,
+   codexStreamBootstrapBuffering: false,
+diff --git a/tests/configDocumentConcurrency.test.ts b/tests/configDocumentConcurrency.test.ts
+index 0f05faa..fb7c08b 100644
+--- a/tests/configDocumentConcurrency.test.ts
++++ b/tests/configDocumentConcurrency.test.ts
+@@ -88,3 +88,114 @@ describe('config document concurrency policy', () => {
+     expect(shouldReloadVisualDraft(false, 'Invalid YAML')).toBe(true);
+   });
+ });
++
++import {
++  codexFingerprintPath,
++  parseFingerprintCapability,
++  supportsFingerprintEdit,
++} from '../src/services/api/configFile';
++import { configFileApi } from '../src/services/api/configFile';
++import { apiClient } from '../src/services/api/client';
++import {
++  readVisualAdditions,
++  validateVisualAdditions,
++  writeVisualAdditions,
++} from '../src/features/config/visualConfigAdditions';
++import { DEFAULT_VISUAL_VALUES } from '../src/types/visualConfig';
++import { spyOn } from 'bun:test';
++
++describe('Codex OAuth default', () => {
++  const modes = ['off', 'device', 'session', 'full'];
++  const yaml = (mode: string) =>
++    'oauth: {providers: {codex: {device-fingerprint-mode: ' + mode + '}}}\n';
++  test('saves exact dirty field, preserves unknown or absent fields on unrelated edits', () => {
++    for (const [source, mode] of [
++      ['{}', 'off'],
++      [yaml('null'), 'off'],
++      [yaml("' DeViCe '"), 'device'],
++      [yaml('full'), 'full'],
++      [yaml('old-unknown'), 'old-unknown'],
++    ]) {
++      const doc = parseDocument(source);
++      const values = { ...DEFAULT_VISUAL_VALUES, ...readVisualAdditions(doc) };
++      expect(values.codexDeviceFingerprintMode).toBe(mode);
++      expect(validateVisualAdditions(values, new Set()).codexDeviceFingerprintMode).toBeUndefined();
++      const before = doc.toString();
++      writeVisualAdditions(doc, values, new Set());
++      expect(doc.toString()).toBe(before);
++      writeVisualAdditions(
++        doc,
++        { ...values, codexDeviceFingerprintMode: 'device' },
++        new Set(['codexDeviceFingerprintMode'])
++      );
++      expect(doc.getIn(codexFingerprintPath)).toBe('device');
++    }
++    const values = { ...DEFAULT_VISUAL_VALUES, codexDeviceFingerprintMode: 'full' };
++    expect(
++      validateVisualAdditions(values, new Set(['codexDeviceFingerprintMode']))
++        .codexDeviceFingerprintMode
++    ).toBeUndefined();
++  });
++  test('only explicit support enables changes. Unknown existing scalar and deletion remain editable', () => {
++    expect(parseFingerprintCapability(undefined)).toEqual([]);
++    expect(parseFingerprintCapability('off, device, unrelated,session,full')).toEqual(modes);
++    for (const proposed of ['unrecognized', 'true', '[device]']) {
++      expect(supportsFingerprintEdit(yaml('off'), yaml(proposed), modes)).toBe(false);
++    }
++    for (const proposed of ['session', 'full']) {
++      expect(supportsFingerprintEdit(yaml('off'), yaml(proposed), modes)).toBe(true);
++    }
++    expect(
++      supportsFingerprintEdit(yaml('session'), yaml('session') + 'server: {port: 9200}', [])
++    ).toBe(true);
++    expect(supportsFingerprintEdit(yaml('full'), '{}', [])).toBe(true);
++    const anchored = 'oauth: {providers: {codex: &codex {device-fingerprint-mode: &mode full}}}\n';
++    expect(supportsFingerprintEdit(anchored, anchored + 'extra: *mode', [])).toBe(true);
++    const alias = 'defaults: &d {device-fingerprint-mode: full}\noauth: {providers: {codex: *d}}\n';
++    // supportsFingerprintEdit only tests value recognition; the alias-safety check
++    // belongs to fingerprintWriteIsUnambiguous, which blocks the write path separately.
++    // With 'full' now recognized, switching from off to alias-full resolves as a recognized value.
++    expect(supportsFingerprintEdit(yaml('off'), alias, modes)).toBe(true);
++    expect(supportsFingerprintEdit('{}', yaml('device'), [])).toBe(false);
++    expect(supportsFingerprintEdit('{}', yaml("' DeViCe '"), modes)).toBe(true);
++  });
++  test('reads effective aliases and merge precedence, never drops siblings or edits another anchor consumer', () => {
++    const shared = 'base: &cfg {device-fingerprint-mode: full, sibling: keep}\nother: *cfg\n';
++    for (const [end, expected] of [
++      ['codex: *cfg', 'full'],
++      ['codex: {<<: *cfg}', 'full'],
++      ['codex: {<<: [*cfg, {device-fingerprint-mode: off}]}', 'full'],
++      ['codex: {<<: *cfg, device-fingerprint-mode: device}', 'device'],
++    ]) {
++      const yaml = shared + 'oauth: {providers: {' + end + '}}';
++      const doc = parseDocument(yaml);
++      const values = { ...DEFAULT_VISUAL_VALUES, ...readVisualAdditions(doc) };
++      expect(values.codexDeviceFingerprintMode).toBe(expected);
++      const before = doc.toString();
++      expect(() =>
++        writeVisualAdditions(
++          doc,
++          { ...values, codexDeviceFingerprintMode: 'off' },
++          new Set(['codexDeviceFingerprintMode'])
++        )
++      ).toThrow('Cannot safely edit');
++      expect(doc.toString()).toBe(before);
++      expect(supportsFingerprintEdit('', yaml, ['off', 'device'])).toBe(expected === 'device');
++    }
++  });
++  test('source save includes the strong validator from the confirmed GET', async () => {
++    const put = spyOn(apiClient, 'put').mockResolvedValue(undefined);
++    try {
++      await configFileApi.saveConfigYaml(yaml('device'), '"initial"');
++      expect(put).toHaveBeenCalledWith(
++        '/config.yaml',
++        yaml('device'),
++        expect.objectContaining({
++          headers: expect.objectContaining({ 'If-Match': '"initial"' }),
++        })
++      );
++    } finally {
++      put.mockRestore();
++    }
++  });
++});
+diff --git a/tests/configOAuthBehaviorUi.test.ts b/tests/configOAuthBehaviorUi.test.ts
+index c35d5a3..1afc0b3 100644
+--- a/tests/configOAuthBehaviorUi.test.ts
++++ b/tests/configOAuthBehaviorUi.test.ts
+@@ -35,7 +35,7 @@ describe('OAuth behavior configuration UI', () => {
+     const additions = CONFIG_FIELD_SEARCH_INDEX.filter((entry) =>
+       entry.labelKey.includes('.additions.')
+     );
+-    expect(additions).toHaveLength(27);
++    expect(additions).toHaveLength(28);
+     for (const entry of additions) {
+       const own = entry.sectionId === 'network' ? network : advanced;
+       const other = entry.sectionId === 'network' ? advanced : network;
+@@ -167,3 +167,20 @@ describe('OAuth behavior configuration UI', () => {
+     for (const id of ids) expect(markup).toContain(`id="${id}"`);
+   });
+ });
++
++test('fingerprint picker preserves stored values and requires an advertised capability', () => {
++  const values = { ...DEFAULT_VISUAL_VALUES, codexDeviceFingerprintMode: 'full' };
++  const row = (fingerprintModes: readonly string[]) =>
++    render(createElement(SectionOAuthBehavior, { ...props, values, fingerprintModes }))
++      .split('id="cfg-field-codexDeviceFingerprintMode"')[1]
++      .split('id="cfg-field-')[0];
++  const without = row([]);
++  expect(without).toContain(text('codexDeviceFingerprintMode.full'));
++  expect(without).toContain(text('codexDeviceFingerprintMode.unknown'));
++  expect(without.match(/<button[^>]*aria-haspopup="listbox"[^>]*>/)?.[0]).toContain('disabled');
++  const withModes = row(['off', 'device', 'session', 'full']);
++  expect(withModes).toContain(text('codexDeviceFingerprintMode.available'));
++  expect(withModes.match(/<button[^>]*aria-haspopup="listbox"[^>]*>/)?.[0]).not.toContain(
++    'disabled'
++  );
++});
+diff --git a/tests/configPatch.test.ts b/tests/configPatch.test.ts
+index 152f9da..45e4f55 100644
+--- a/tests/configPatch.test.ts
++++ b/tests/configPatch.test.ts
+@@ -287,3 +287,36 @@ describe('applyConfigPatch', () => {
+     expect(calls).toEqual([]);
+   });
+ });
++
++test('conditional patch advances each ETag, preserves the draft on conflict or missing validator', async () => {
++  const revision = apiClient.getConnectionRevision();
++  const plan = buildConfigPatch('a: {x: 1}\nb: 2\nc: 1', 'a: {}\nc: 2');
++  const replies = ['"two"', '"three"', '"four"'];
++  const calls: unknown[] = [];
++  const write = spyOn(apiClient, 'requestRaw').mockImplementation(async (config) => {
++    calls.push([config.method, config.url, config.headers?.['If-Match']]);
++    return { headers: { etag: replies.shift() } } as Awaited<
++      ReturnType<typeof apiClient.requestRaw>
++    >;
++  });
++  try {
++    await applyConfigPatch(plan, revision, '"one"');
++    expect(calls).toEqual([
++      ['PATCH', '/config', '"one"'],
++      ['PUT', '/config/a', '"two"'],
++      ['DELETE', '/config/b', '"three"'],
++    ]);
++    calls.length = 0;
++    await expect(applyConfigPatch(plan, revision, '"one"')).rejects.toThrow('ETag');
++    expect(calls.length).toBe(1);
++    for (const status of [409, 412]) {
++      write.mockRejectedValueOnce(Object.assign(new Error('update conflict'), { status }));
++      await expect(applyConfigPatch(plan, revision, '"one"')).rejects.toHaveProperty(
++        'status',
++        status
++      );
++    }
++  } finally {
++    write.mockRestore();
++  }
++});
