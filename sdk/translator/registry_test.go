@@ -176,6 +176,32 @@ func TestTranslateRequest_FallbackNormalizesModel(t *testing.T) {
 	}
 }
 
+func TestTranslateRequestEnvelopePreserveFallbackModel(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"model":null}`, `{"model":42}`, `{"model":"caller(high)"}`} {
+		t.Run(raw, func(t *testing.T) {
+			r := NewRegistry()
+			request := RequestEnvelope{Model: "resolved", Body: []byte(raw), PreserveFallbackModel: true}
+			got := r.TranslateRequestEnvelope(t.Context(), FormatOpenAIResponse, FormatOpenAIResponse, request)
+			if string(got.Body) != raw || got.Model != "resolved" {
+				t.Fatalf("fallback changed wire or resolved model: %+v", got)
+			}
+			hooks := &fakePluginHooks{normalizeRequest: func(body []byte) []byte {
+				if string(body) != raw {
+					t.Errorf("normalizer received rewritten wire: %s", body)
+				}
+				doc := ojson.NewDoc(body)
+				_ = doc.Set("model", "plugin-model")
+				return doc.Bytes()
+			}}
+			r.SetPluginHooks(hooks)
+			got = r.TranslateRequestEnvelope(t.Context(), FormatOpenAIResponse, FormatOpenAIResponse, request)
+			if ojson.GetBytes(got.Body, "model").String() != "plugin-model" || !hasCall(hooks.calls, "translate-request") {
+				t.Fatalf("preservation suppressed plugin pipeline: body=%s calls=%v", got.Body, hooks.calls)
+			}
+		})
+	}
+}
+
 func TestTranslateRequest_RegisteredTransformTakesPrecedence(t *testing.T) {
 	r := NewRegistry()
 	from := Format("openai-response")

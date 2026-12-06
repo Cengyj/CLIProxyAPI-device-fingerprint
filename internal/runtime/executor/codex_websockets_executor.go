@@ -49,29 +49,28 @@ type CodexAutoExecutor struct {
 }
 
 func NewCodexAutoExecutor(cfg *config.Config) *CodexAutoExecutor {
-	wsExec := NewCodexWebsocketsExecutor(cfg)
-	// Both transports use the same config and bounded credential history.
 	return &CodexAutoExecutor{
-		httpExec: wsExec.CodexExecutor,
-		wsExec:   wsExec,
+		httpExec: NewCodexExecutor(cfg),
+		wsExec:   NewCodexWebsocketsExecutor(cfg),
 	}
 }
 
 func (e *CodexAutoExecutor) Identifier() string { return "codex" }
 
-func (e *CodexAutoExecutor) PrepareCodexWebsocketToolOwner(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (context.Context, string) {
-	return e.httpExec.PrepareCodexWebsocketToolOwner(ctx, auth, req, opts)
+// WithClientVersionSource shares one service snapshot across both transports.
+func (e *CodexAutoExecutor) WithClientVersionSource(source *helps.CodexClientVersionSource) *CodexAutoExecutor {
+	e.httpExec.WithClientVersionSource(source)
+	e.wsExec.CodexExecutor.WithClientVersionSource(source)
+	return e
 }
 
-func (e *CodexAutoExecutor) ShouldPrepareRequestAuth(auth *cliproxyauth.Auth) bool {
-	return e != nil && e.httpExec != nil && e.httpExec.ShouldPrepareRequestAuth(auth)
+// UsesClientVersionSource permits immutable executor replacement at service startup.
+func (e *CodexAutoExecutor) UsesClientVersionSource(source *helps.CodexClientVersionSource) bool {
+	return e != nil && e.httpExec != nil && e.wsExec != nil && e.httpExec.versionSource == source && e.wsExec.versionSource == source
 }
 
-func (e *CodexAutoExecutor) PrepareRequestAuth(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
-	if e == nil || e.httpExec == nil {
-		return auth, nil
-	}
-	return e.httpExec.PrepareRequestAuth(ctx, auth)
+func (e *CodexAutoExecutor) UsesCodexConvergence(ctx context.Context, auth *cliproxyauth.Auth, headers http.Header) bool {
+	return e != nil && e.httpExec != nil && e.httpExec.UsesCodexConvergence(ctx, auth, headers)
 }
 
 // UsesConfig reports whether the executor was created for cfg.
@@ -110,6 +109,14 @@ func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 	if e == nil || e.httpExec == nil || e.wsExec == nil {
 		return nil, fmt.Errorf("codex auto executor: executor is nil")
 	}
+	var errCaller error
+	req, opts, errCaller = helps.PrepareCodexReferenceWebsocketCaller(ctx, e.httpExec.cfg, auth, req, opts)
+	if errCaller != nil {
+		return nil, errCaller
+	}
+	if result, handled, err := helps.PrepareCodexReferencePrewarm(ctx, e.httpExec.cfg, auth, req, opts); handled {
+		return result, err
+	}
 	if cliproxyexecutor.DownstreamWebsocket(ctx) && codexWebsocketsEnabled(auth) {
 		return e.wsExec.ExecuteStream(ctx, auth, req, opts)
 	}
@@ -117,6 +124,15 @@ func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 		return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
 	return e.httpExec.ExecuteStream(ctx, auth, req, opts)
+}
+
+// ValidateWebsocketPrewarmContinuation binds buffered downstream data to the
+// currently selected OAuth policy. Other executors cannot consume this state.
+func (e *CodexAutoExecutor) ValidateWebsocketPrewarmContinuation(ctx context.Context, auth *cliproxyauth.Auth, _ cliproxyexecutor.Request, opts cliproxyexecutor.Options) error {
+	if e == nil || e.httpExec == nil {
+		return cliproxyexecutor.CheckWebsocketPrewarmContinuation(ctx, "")
+	}
+	return helps.ValidateCodexReferencePrewarmContinuation(ctx, e.httpExec.cfg, auth, opts)
 }
 
 func (e *CodexAutoExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
@@ -152,18 +168,6 @@ func (e *CodexAutoExecutor) CloseAuthExecutionSessions(authID string) {
 		return
 	}
 	e.wsExec.CloseAuthExecutionSessions(authID)
-}
-
-func (e *CodexAutoExecutor) CloseAuthExecutionSessionsThroughEpoch(authID string, registrationEpoch uint64) {
-	if e != nil && e.wsExec != nil {
-		e.wsExec.CloseAuthExecutionSessionsThroughEpoch(authID, registrationEpoch)
-	}
-}
-
-func (e *CodexAutoExecutor) CloseAuthExecutionSessionsForManager(authID string, registrationEpoch uint64, manager *cliproxyauth.Manager) {
-	if e != nil && e.wsExec != nil {
-		e.wsExec.CloseAuthExecutionSessionsForManager(authID, registrationEpoch, manager)
-	}
 }
 
 func (e *CodexAutoExecutor) UpstreamDisconnectChan(sessionID string) <-chan error {
@@ -248,7 +252,6 @@ func (e *CodexWebsocketsExecutor) InterruptExecutionSession(ctx context.Context,
 	sess.connMu.Lock()
 	conn := sess.conn
 	authID := sess.authID
-	checkCaller := sess.device.policy.SessionMode()
 	sess.connMu.Unlock()
 	if conn == nil {
 		return cliproxyexecutor.ErrNoActiveUpstreamWebsocket
@@ -256,62 +259,61 @@ func (e *CodexWebsocketsExecutor) InterruptExecutionSession(ctx context.Context,
 	// Account checks may call back into the auth manager; do not hold session
 	// locks across them. Take the lifecycle snapshot only after they finish.
 	authEnabled := cliproxyexecutor.WebsocketAuthEnabled(ctx, authID)
-	targetID := ojson.GetBytesNoCopy(payload, "response_id").String()
-	var callerScope string
-	if checkCaller {
-		callerScope = codexFingerprintCallerScope(ctx, cliproxyexecutor.Request{}, cliproxyexecutor.Options{})
+	sess.connMu.Lock()
+	if sess.conn != conn {
+		sess.connMu.Unlock()
+		return cliproxyexecutor.ErrNoActiveUpstreamWebsocket
 	}
-	device, errTarget := sess.interruptTarget(conn, targetID, callerScope)
-	if errTarget == errCodexInterruptAlreadyTerminal {
+	sess.activeMu.Lock()
+	targetID := ojson.GetBytesNoCopy(payload, "response_id").String()
+	_, alreadyTerminal := sess.terminalResponseIDs[targetID]
+	alreadyTerminal = alreadyTerminal && sess.responseStateConn == conn
+	// activeResponseID/Terminal track the running response at read-loop
+	// granularity: only its own id forwards while it runs, and its terminal
+	// event closes the window before teardown clears the channel. Before
+	// response.created the id is unknown, so the live channel alone
+	// authorizes forwarding and upstream validates the frame.
+	liveChannel := sess.activeConn == conn && sess.activeCh != nil
+	active := liveChannel && !sess.activeResponseTerminal &&
+		(sess.activeResponseID == "" || sess.activeResponseID == targetID)
+	var disconnectErr error
+	if sess.terminalConn == conn {
+		disconnectErr = sess.terminalErr
+	}
+	// Terminal state and the active channel must belong to one snapshot:
+	// completion can otherwise land between the checks and produce a stale 400.
+	sess.activeMu.Unlock()
+	sess.connMu.Unlock()
+	if disconnectErr != nil {
+		return disconnectErr
+	}
+	if alreadyTerminal {
 		log.WithField("outcome", "already_terminal").Debug("codex websockets: response.interrupt handled")
 		return nil
 	}
-	if errTarget != nil {
-		return errTarget
+	// A retained socket from an earlier turn is not the current upstream.
+	// HTTP turns must fall through to local cancellation instead.
+	if !liveChannel {
+		return cliproxyexecutor.ErrNoActiveUpstreamWebsocket
 	}
-	devicePolicy := device.controlPolicy()
+	// The socket owns this turn, but the frame does not target its running
+	// response. Reject outright: a local HTTP fallback would fabricate an
+	// incomplete event and cancel the healthy websocket turn.
+	if !active {
+		return cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
+	}
 	if !authEnabled {
 		return fmt.Errorf("websocket credential is no longer enabled")
 	}
 	if ojson.GetBytesNoCopy(payload, "client_metadata").Exists() {
 		doc := ojson.NewDoc(payload)
 		helps.StripCodexSessionInstructionMarker(doc, sdktranslator.FormatOpenAIResponse)
-		if errDevice := devicePolicy.ValidateInput(payload); errDevice != nil {
-			return errDevice
-		}
-		if errDevice := devicePolicy.ApplyDoc(doc, true, payload); errDevice != nil {
-			return errDevice
-		}
-		if errDevice := devicePolicy.ApplyControlSessionDoc(doc, device.sessionIDs, payload); errDevice != nil {
-			return errDevice
-		}
 		payload = doc.Bytes()
 		if errMarker := helps.ValidateCodexSessionInstructionMarker(payload, sdktranslator.FormatOpenAIResponse); errMarker != nil {
 			return errMarker
 		}
-		device.identity = devicePolicy.Identity(doc, nil)
 	}
-	started, errWrite := writeCodexWebsocketDeviceFrame(ctx, sess, conn, payload, device, func() error {
-		if devicePolicy.Enabled {
-			if _, err := sess.interruptTarget(conn, targetID, callerScope); err != nil {
-				return err
-			}
-			if !sess.bindDevice(conn, device) {
-				return cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-			}
-		}
-		return nil
-	})
-	if errWrite == errCodexInterruptAlreadyTerminal {
-		log.WithField("outcome", "already_terminal").Debug("codex websockets: response.interrupt handled")
-		return nil
-	}
-	if errWrite != nil {
-		if devicePolicy.Enabled && started {
-			// A partial control write may already have exposed its device values.
-			// Retire this socket instead of retaining an uncertain device binding.
-			e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "interrupt_send_error", errWrite)
-		}
+	if errWrite := writeCodexWebsocketMessage(sess, conn, payload); errWrite != nil {
 		return errWrite
 	}
 	log.WithField("outcome", "forwarded").Debug("codex websockets: response.interrupt handled")

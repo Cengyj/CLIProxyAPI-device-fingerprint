@@ -78,7 +78,7 @@ func TestWebsocketActivationAfterUpstreamDisconnect(t *testing.T) {
 			readCh := sess.activate(conn)
 			select {
 			case event := <-readCh:
-				if event.err() == nil {
+				if event.err == nil {
 					t.Fatalf("expected terminal upstream error, got event %#v", event)
 				}
 			case <-time.After(time.Second):

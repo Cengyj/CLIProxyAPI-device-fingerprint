@@ -2,6 +2,7 @@ package helps
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,41 @@ func TestOpenAIStreamUsageObserverChunkBoundaries(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOpenAIStreamUsageObserverNamedEvents(t *testing.T) {
+	const limit = 128
+	input := "event: error\r\ndata: {\"message\":\"one\"}\r\n\r\n" +
+		"data: {\"message\":\"two\"}\n\n" +
+		"event: error\n\n" +
+		"data: {\"message\":\"three\"}\n\n" +
+		"event: error\ndata: " + strings.Repeat("x", limit+1) + "\n\n" +
+		"event: progress\nevent: done\ndata: {\"message\":\"four\"}"
+	for _, size := range []int{1, 7, len(input)} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			var usage StreamUsageBuffer
+			observer := NewOpenAIStreamUsageObserver(&usage, limit)
+			var names, namedPayloads, payloads []string
+			observer.ObserveNamedEvents(func(event string, payload []byte) {
+				names = append(names, event)
+				namedPayloads = append(namedPayloads, string(payload))
+			})
+			observer.ObserveEvents(func(payload []byte) { payloads = append(payloads, string(payload)) })
+			for remaining := []byte(input); len(remaining) > 0; {
+				n := min(size, len(remaining))
+				observer.Feed(remaining[:n])
+				remaining = remaining[n:]
+			}
+			observer.Finish()
+			observer.Finish()
+			if !reflect.DeepEqual(names, []string{"error", "", "", "done"}) {
+				t.Fatalf("event names leaked across boundaries: %q", names)
+			}
+			if !reflect.DeepEqual(namedPayloads, payloads) || len(payloads) != 4 {
+				t.Fatalf("observer changed existing callbacks: named=%q old=%q", namedPayloads, payloads)
+			}
+		})
 	}
 }
 

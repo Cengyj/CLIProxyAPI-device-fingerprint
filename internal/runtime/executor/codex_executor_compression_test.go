@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -418,7 +419,7 @@ func TestCodexExecutor_CompressionFallbackRetryLimit(t *testing.T) {
 				}
 				return &http.Response{StatusCode: tt.status, Header: make(http.Header), Body: &codexCompressionCloseBody{Reader: strings.NewReader("rejected"), closed: &closed}}, nil
 			})}
-			resp, errDo := doCodexRequest(client, req, nil, plain, func(request *http.Request) {}, nil)
+			resp, errDo := doCodexRequest(client, req, plain, func(request *http.Request) error { return nil }, nil)
 			if errDo != nil {
 				t.Fatal(errDo)
 			}
@@ -429,6 +430,75 @@ func TestCodexExecutor_CompressionFallbackRetryLimit(t *testing.T) {
 				t.Fatal(errClose)
 			}
 		})
+	}
+}
+
+func TestCodexExecutor_CompressionFallbackHeaderErrorStopsResend(t *testing.T) {
+	plain := []byte(`{"input":"hello"}`)
+	wire := codexCompressedResponse(t, "zstd", plain)
+	req, errNewRequest := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", bytes.NewReader(wire))
+	if errNewRequest != nil {
+		t.Fatal(errNewRequest)
+	}
+	calls, closed, prepared := 0, 0, 0
+	client := &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusUnsupportedMediaType, Header: make(http.Header), Body: &codexCompressionCloseBody{Reader: strings.NewReader("rejected"), closed: &closed}}, nil
+	})}
+	want := errors.New("synthetic header preparation failure")
+	resp, errDo := doCodexRequest(client, req, plain, func(*http.Request) error {
+		prepared++
+		return want
+	}, nil)
+	if !errors.Is(errDo, want) || resp != nil || calls != 1 || closed != 1 || prepared != 1 {
+		t.Fatalf("header error did not stop resend: response=%v error=%v calls=%d closed=%d prepared=%d", resp, errDo, calls, closed, prepared)
+	}
+}
+
+func TestCodexExecutor_CompressionFallbackRetainsProfileSession(t *testing.T) {
+	ctx, errProfile := helps.WithCodexClientProfile(t.Context(), config.CodexHeaderDefaults{}, helps.CodexClientVersionSnapshot{})
+	if errProfile != nil {
+		t.Fatal(errProfile)
+	}
+	plain := []byte(`{"input":"hello"}`)
+	wire := codexCompressedResponse(t, "zstd", plain)
+	req, errNewRequest := http.NewRequestWithContext(ctx, http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", bytes.NewReader(wire))
+	if errNewRequest != nil {
+		t.Fatal(errNewRequest)
+	}
+	prepare := func(request *http.Request) error {
+		// Model a header rebuild that has no prepared cache/session alias.
+		request.Header.Del("Session_id")
+		return helps.ApplyCodexClientProfileHeaders(request.Context(), request.Header, "gpt-5.5", false)
+	}
+	if errPrepare := prepare(req); errPrepare != nil {
+		t.Fatal(errPrepare)
+	}
+	var sent []http.Header
+	client := &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		sent = append(sent, request.Header.Clone())
+		status := http.StatusOK
+		if len(sent) == 1 {
+			status = http.StatusUnsupportedMediaType
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response"))}, nil
+	})}
+	resp, errDo := doCodexRequest(client, req, plain, prepare, nil)
+	if errDo != nil {
+		t.Fatal(errDo)
+	}
+	defer func() {
+		if errClose := resp.Body.Close(); errClose != nil {
+			t.Error(errClose)
+		}
+	}()
+	if len(sent) != 2 {
+		t.Fatalf("send count = %d", len(sent))
+	}
+	for _, key := range []string{"Session_id", "Version", "User-Agent", "Originator"} {
+		if first, second := sent[0].Get(key), sent[1].Get(key); first == "" || first != second {
+			t.Errorf("encoding resend changed %s: %q -> %q", key, first, second)
+		}
 	}
 }
 

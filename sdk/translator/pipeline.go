@@ -13,6 +13,9 @@ type RequestEnvelope struct {
 	Stream    bool
 	Body      []byte
 	ModelInfo *registry.ModelInfo
+	// PreserveFallbackModel leaves the wire model untouched when no native
+	// translator exists. Plugin hooks still receive the resolved Model value.
+	PreserveFallbackModel bool
 	// ConfigurationUpdatesChanged reports that a plugin normalizer modified Responses updates.
 	ConfigurationUpdatesChanged bool
 	// Err is a request-scoped translation failure. Callers must not send Body upstream when it is set.

@@ -3,14 +3,11 @@ package executor
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
-	"weak"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
@@ -22,9 +19,8 @@ import (
 )
 
 type codexWebsocketSessionStore struct {
-	mu               sync.Mutex
-	sessions         map[string]*codexWebsocketSession
-	ephemeralDevices map[*codexWebsocketSession]codexWebsocketAuthOwner
+	mu       sync.Mutex
+	sessions map[string]*codexWebsocketSession
 }
 
 var globalCodexWebsocketSessionStore = &codexWebsocketSessionStore{
@@ -55,54 +51,46 @@ func (c *websocketConnectionCloser) Close() error {
 }
 
 type codexWebsocketSession struct {
-	sessionInstructions helps.CodexInstructionChain
-	sessionID           string
-	// Under store.mu, counts standalone summaries sharing a temporary entry.
-	// A websocket request or disconnect subscriber retains it by clearing the count.
-	compactionRefs int
+	sessionInstructions   helps.CodexInstructionChain
+	successorInstructions helps.CodexWebsocketInstructionState // Guarded by connMu.
+	sessionID             string
 
 	reqMu sync.Mutex
 
 	connMu sync.Mutex
 	// recoverTransport (under connMu): the current turn belongs to a downstream websocket,
 	// so a transport loss ends the turn but not the downstream socket.
-	recoverTransport           bool
-	turnContext                context.Context // attempt context of the current downstream turn
-	conn                       *websocket.Conn
-	connCloser                 *websocketConnectionCloser
-	wsURL                      string
-	authID                     string
-	proxyURL                   string
-	useSIWC                    bool
-	device                     codexWebsocketDeviceSnapshot // guarded by connMu
-	rootReceipts               []codexResponseRoot          // bounded, guarded by connMu
-	multipleRoots              bool
-	lastHandshakeDeviceEnabled bool // survives transport loss until the next successful handshake
-	lastHandshakeEpoch         uint64
-	lastHandshakeManager       weak.Pointer[cliproxyauth.Manager]
-	deviceRetired              bool
-	pendingDeviceDials         map[*codexWebsocketDeviceDial]struct{}
-	connCfg                    *config.Config
-	hasConnCfg                 bool
-	multiAgentV2OptimizedConn  *websocket.Conn
-	lifecycleBindMu            sync.Mutex
-	lifecycle                  cliproxyexecutor.ExecutionLifecycle
-	lifecycleModel             string
+	recoverTransport          bool
+	turnContext               context.Context // attempt context of the current downstream turn
+	conn                      *websocket.Conn
+	connCloser                *websocketConnectionCloser
+	wsURL                     string
+	authID                    string
+	proxyURL                  string
+	useSIWC                   bool
+	connCfg                   *config.Config
+	hasConnCfg                bool
+	identityBinding           string
+	identitySourceBinding     string
+	identityCacheHeaders      http.Header
+	identitySessionFallback   bool
+	multiAgentV2OptimizedConn *websocket.Conn
+	lifecycleBindMu           sync.Mutex
+	lifecycle                 cliproxyexecutor.ExecutionLifecycle
+	lifecycleModel            string
 
 	writeMu sync.Mutex
 
-	activeMu           sync.Mutex
-	activeConn         *websocket.Conn
-	activeCh           chan codexWebsocketRead
-	activeDone         <-chan struct{}
-	activeCancel       context.CancelFunc
-	activeRegistration codexWebsocketRegistration // current request's selection, guarded by activeMu
-	activeReadBudget   *codexWebsocketReadBudget
-	terminalConn       *websocket.Conn
-	terminalErr        error
+	activeMu     sync.Mutex
+	activeConn   *websocket.Conn
+	activeCh     chan codexWebsocketRead
+	activeDone   <-chan struct{}
+	activeCancel context.CancelFunc
+	terminalConn *websocket.Conn
+	terminalErr  error
 
-	responseStateConn *websocket.Conn
-	terminalResponses codexTerminalHistory
+	responseStateConn   *websocket.Conn
+	terminalResponseIDs map[string]struct{}
 	// activeResponseID is the newest response known to run, or to have run,
 	// on responseStateConn. The read loop sets it on response.created and on
 	// the terminal event of that same response, before the payload is
@@ -113,6 +101,10 @@ type codexWebsocketSession struct {
 	// active response. An empty id means no response.created was seen yet.
 	activeResponseID       string
 	activeResponseTerminal bool
+	duplexPendingCreates   int
+	duplexUnackSteers      int
+	duplexAcceptedSteers   map[string]codexDuplexAcceptedSteer
+	duplexWaitingParent    string
 
 	readerConn *websocket.Conn
 
@@ -127,450 +119,16 @@ type codexWebsocketSession struct {
 	lastEventType string
 }
 
-// codexWebsocketDeviceSnapshot belongs to one physical connection. Identity
-// observes final payload/header rules; policy remains immutable for controls.
-type codexWebsocketDeviceSnapshot struct {
-	codexWebsocketRegistration
-	policy   helps.CodexDevicePolicy
-	identity helps.CodexDeviceIdentity
-	codexWebsocketConversation
-	awaitingFirstFrame bool // belongs to the physical connection, guarded by connMu
-}
-
-// Conversation identity is separate from the file registration and final wire
-// identity. The socket retains only stable fields for its control frames.
-type codexWebsocketConversation struct {
-	callerScope    string
-	root           helps.CodexSessionRoot
-	callScoped     bool
-	protectHistory bool
-	sessionIDs     helps.CodexDeviceSessionIDs
-}
-
-type codexWebsocketRegistration struct {
-	fileDone            <-chan struct{} // Closed when this selected Codex file lifecycle is retired.
-	authID              string
-	registrationEpoch   uint64
-	registrationChecker cliproxyexecutor.WebsocketRegistrationChecker
-}
-
-type codexWebsocketAuthOwner struct {
-	authID  string
-	epoch   uint64
-	manager weak.Pointer[cliproxyauth.Manager]
-}
-
-// An unversioned SDK credential uses the existing ID-only removal contract.
-func (o codexWebsocketAuthOwner) includes(other codexWebsocketAuthOwner) bool {
-	var unknown weak.Pointer[cliproxyauth.Manager]
-	return (o.manager == unknown || other.manager == unknown || o.manager == other.manager) &&
-		o.authID == other.authID && (o.epoch == 0 || other.epoch <= o.epoch)
-}
-
-type codexWebsocketDeviceDial struct {
-	owner  codexWebsocketAuthOwner
-	cancel context.CancelCauseFunc
-}
-
-// Keep the actual selected record cancellable before its handshake is committed.
-// Normal executor calls serialize dials per session; competing dials each own
-// an entry only until DialContext returns and this attempt finishes binding.
-func (s *codexWebsocketSession) startDeviceDial(ctx context.Context, owner codexWebsocketAuthOwner) (context.Context, func(), error) {
-	s.connMu.Lock()
-	if s.deviceRetired {
-		s.connMu.Unlock()
-		return nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	dial := &codexWebsocketDeviceDial{owner: owner, cancel: cancel}
-	if s.pendingDeviceDials == nil {
-		s.pendingDeviceDials = make(map[*codexWebsocketDeviceDial]struct{})
-	}
-	s.pendingDeviceDials[dial] = struct{}{}
-	s.connMu.Unlock()
-
-	return ctx, func() {
-		s.connMu.Lock()
-		delete(s.pendingDeviceDials, dial)
-		if len(s.pendingDeviceDials) == 0 {
-			s.pendingDeviceDials = nil
-		}
-		s.connMu.Unlock()
-		cancel(nil)
-	}, nil
-}
-
-// Registration owns the authenticated socket independently of its public device
-// ID. Manager keys are exact and an epoch changes when a record is registered again.
-func newCodexWebsocketDeviceSnapshot(policy helps.CodexDevicePolicy, identity helps.CodexDeviceIdentity, auth *cliproxyauth.Auth) codexWebsocketDeviceSnapshot {
-	snapshot := codexWebsocketDeviceSnapshot{policy: policy, identity: identity}
-	if policy.Enabled && auth != nil {
-		snapshot.authID = auth.ID
-		snapshot.registrationEpoch = auth.RegistrationEpoch
-		snapshot.fileDone = auth.CodexFileCredentialDone()
-	}
-	return snapshot
-}
-
-func (d codexWebsocketRegistration) sameRegistration(other codexWebsocketRegistration) bool {
-	// SDK callers may use a freshly synthesized record before registering it.
-	// Its epoch is unknown. Socket reuse also checks the subject and wire identity.
-	issuer, otherIssuer := d.manager(), other.manager()
-	return (d.fileDone == nil || other.fileDone == nil || d.fileDone == other.fileDone) &&
-		(issuer == nil || otherIssuer == nil || issuer == otherIssuer) &&
-		d.authID == other.authID && (d.registrationEpoch == 0 || other.registrationEpoch == 0 || d.registrationEpoch == other.registrationEpoch)
-}
-
-// Business frames cannot change the mode established by the physical handshake.
-func (d codexWebsocketDeviceSnapshot) sameOwnerAndMode(other codexWebsocketDeviceSnapshot) bool {
-	if d.root != (helps.CodexSessionRoot{}) && other.root != (helps.CodexSessionRoot{}) {
-		if d.callerScope != other.callerScope || d.callerScope == "" && d.root != other.root {
-			return false
-		}
-	}
-	return d.policy.Mode == other.policy.Mode && d.sameRegistration(other.codexWebsocketRegistration)
-}
-
-func (d codexWebsocketDeviceSnapshot) compatibleHandshake(other codexWebsocketDeviceSnapshot) bool {
-	return d.sameOwnerAndMode(other) && d.identity.CompatibleHandshake(other.identity)
-}
-
-// A local Manager owns its own epoch sequence. Other SDK checkers can be
-// non-comparable values and provide live checks without declaring a namespace.
-func (d codexWebsocketRegistration) manager() *cliproxyauth.Manager {
-	manager, _ := d.registrationChecker.(*cliproxyauth.Manager)
-	return manager
-}
-
-func (d codexWebsocketRegistration) authOwner() codexWebsocketAuthOwner {
-	return codexWebsocketAuthOwner{authID: d.authID, epoch: d.registrationEpoch, manager: weak.Make(d.manager())}
-}
-
-func (d codexWebsocketRegistration) fileRetired() bool {
-	select {
-	case <-d.fileDone:
-		return true
-	default:
-		return false
-	}
-}
-
-func (d codexWebsocketRegistration) registrationCurrent() bool {
-	if d.fileRetired() {
-		return false
-	}
-	return d.registrationChecker == nil || d.registrationEpoch == 0 || d.registrationChecker.WebsocketRegistrationCurrent(d.authID, d.registrationEpoch)
-}
-
-// Controls have no ordinary payload rules. Prefer the one effective final UUID
-// represented on the connection; ambiguous administrator values are checked
-// against the final control fields and may require a full replay.
-func (d codexWebsocketDeviceSnapshot) controlPolicy() helps.CodexDevicePolicy {
-	policy := d.policy
-	if id, ok := d.identity.EffectiveID(); ok {
-		policy.ID = id
-	}
-	return policy
-}
-
-func (s *codexWebsocketSession) deviceForConn(conn *websocket.Conn) (codexWebsocketDeviceSnapshot, bool) {
-	if s == nil || conn == nil {
-		return codexWebsocketDeviceSnapshot{}, false
-	}
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	return s.device, s.conn == conn && (!s.device.policy.Enabled || !s.deviceRetired)
-}
-
-// A standalone HTTP summary may retire the selected registration's existing
-// socket. It has no physical connection of its own.
-func (s *codexWebsocketSession) compactionConn(auth *cliproxyauth.Auth, checker cliproxyexecutor.WebsocketRegistrationChecker) *websocket.Conn {
-	if s == nil {
-		return nil
-	}
-	s.connMu.Lock()
-	conn, protected, owner := s.conn, s.device.policy.Enabled, s.device.codexWebsocketRegistration
-	s.connMu.Unlock()
-	if conn == nil || !protected {
-		return conn
-	}
-	if auth == nil {
-		return nil
-	}
-	selected := codexWebsocketRegistration{authID: auth.ID, registrationEpoch: auth.RegistrationEpoch, registrationChecker: checker, fileDone: auth.CodexFileCredentialDone()}
-	if !owner.sameRegistration(selected) || !s.registrationsCurrent(conn, selected) {
-		return nil
-	}
-	return conn
-}
-
-// A reused socket still belongs to the registration that established its 101.
-// Independent SDK callbacks must both approve a send. The normal Manager path
-// can verify its exact record once. No session state lock spans a callback.
-func (s *codexWebsocketSession) registrationsCurrent(conn *websocket.Conn, requested codexWebsocketRegistration) bool {
-	if s == nil || conn == nil || !requested.registrationCurrent() {
-		return false
-	}
-	s.connMu.Lock()
-	owner := s.device.codexWebsocketRegistration
-	live := s.conn == conn && !s.deviceRetired
-	s.connMu.Unlock()
-	if !live || owner.fileRetired() {
-		return false
-	}
-	if m := requested.manager(); m != nil && m == owner.manager() && requested.authID == owner.authID && requested.registrationEpoch == owner.registrationEpoch {
-		return true
-	}
-	return owner.registrationCurrent()
-}
-
-func (s *codexWebsocketSession) lastHandshakeUsedDevice() bool {
-	if s == nil {
-		return false
-	}
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	return s.lastHandshakeDeviceEnabled
-}
-
-// Caller holds connMu. Until the first frame starts, only the 101 is bound.
-func (s *codexWebsocketSession) acceptsDeviceHandshake(device codexWebsocketDeviceSnapshot) bool {
-	if !s.device.awaitingFirstFrame {
-		return s.device.compatibleHandshake(device)
-	}
-	return s.device.sameOwnerAndMode(device) && s.device.identity.AcceptsFirstFrame(device.identity)
-}
-
-func (s *codexWebsocketSession) bindDevice(conn *websocket.Conn, device codexWebsocketDeviceSnapshot) bool {
-	if s == nil || conn == nil {
-		return false
-	}
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	// With convergence disabled on both sides, leave transport-loss handling
-	// to the existing write/read path rather than introducing a replay error.
-	if !s.device.policy.Enabled && !device.policy.Enabled {
-		return true
-	}
-	if s.deviceRetired || s.conn != conn || !s.device.sameOwnerAndMode(device) {
-		return false
-	}
-	if s.device.awaitingFirstFrame {
-		if !s.device.identity.AcceptsFirstFrame(device.identity) {
-			return false
-		}
-		s.device.awaitingFirstFrame = false
-		s.rootReceipts = nil
-		s.multipleRoots = false
-	} else if !s.device.identity.Compatible(device.identity) {
-		return false
-	}
-	if s.device.fileDone == nil {
-		s.device.fileDone = device.fileDone
-	}
-	if s.device.registrationChecker == nil && device.registrationChecker != nil {
-		s.device.registrationChecker = device.registrationChecker
-		s.lastHandshakeManager = weak.Make(device.manager())
-	}
-	if s.device.registrationEpoch == 0 {
-		s.device.registrationEpoch = device.registrationEpoch
-		s.lastHandshakeEpoch = device.registrationEpoch
-	}
-	s.device.identity = s.device.identity.Merge(device.identity)
-	return true
-}
-
-// The existing per-connection response ledger proves membership even for
-// older responses. Most sockets have a single root. When final rules or full
-// mode permit several roots, retain the most recent exact associations.
-type codexResponseRoot struct {
-	id   string
-	root helps.CodexSessionRoot
-}
-
-func (s *codexWebsocketSession) rememberResponseRoot(conn *websocket.Conn, id string, root helps.CodexSessionRoot) {
-	if id == "" || root == (helps.CodexSessionRoot{}) {
-		return
-	}
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	if s.conn != conn {
-		return
-	}
-	if root != s.device.root {
-		s.multipleRoots = true
-	}
-	if n := len(s.rootReceipts); n != 0 && s.rootReceipts[n-1].id == id {
-		return
-	}
-	const limit = 64
-	if len(s.rootReceipts) == limit {
-		copy(s.rootReceipts, s.rootReceipts[1:])
-		s.rootReceipts = s.rootReceipts[:limit-1]
-	}
-	s.rootReceipts = append(s.rootReceipts, codexResponseRoot{strings.Clone(id), root})
-}
-
-func (s *codexWebsocketSession) continuationRoot(parent, caller string) (helps.CodexSessionRoot, bool) {
-	if s == nil || caller == "" {
-		return helps.CodexSessionRoot{}, false
-	}
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	if s.conn == nil || s.device.awaitingFirstFrame || s.deviceRetired || s.device.callerScope != caller {
-		return helps.CodexSessionRoot{}, false
-	}
-	// An implicit response.append on the required socket continues its latest
-	// observed response. No independent request calls this path without a parent.
-	if parent == "" {
-		if n := len(s.rootReceipts); n != 0 {
-			return s.rootReceipts[n-1].root, true
-		}
-		return helps.CodexSessionRoot{}, false
-	}
-	if root, ok := s.receivedRootLocked(parent); ok {
-		return root, true
-	}
-	if !s.multipleRoots {
-		s.activeMu.Lock()
-		defer s.activeMu.Unlock()
-		ended := s.terminalResponses.contains(parent)
-		if s.responseStateConn == s.conn && (ended || parent == s.activeResponseID) {
-			return s.device.root, s.device.root != (helps.CodexSessionRoot{})
-		}
-	}
-	return helps.CodexSessionRoot{}, false
-}
-
-// After bounded history loses an ID, a miss cannot authorize an incremental
-// request on this physical connection, including installation-only mode.
-func (s *codexWebsocketSession) responseHistoryExpired(parent string) bool {
-	if s == nil || parent == "" {
-		return false
-	}
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	if s.conn == nil {
-		return false
-	}
-	if _, known := s.receivedRootLocked(parent); known {
-		return false
-	}
-	s.activeMu.Lock()
-	defer s.activeMu.Unlock()
-	return s.responseStateConn == s.conn && s.terminalResponses.incomplete &&
-		!s.terminalResponses.contains(parent) && parent != s.activeResponseID
-}
-
-// Caller holds connMu. A control needs a receipt for the exact response:
-// the raw read loop can observe response.created before dispatch has attributed
-// that event to its prepared business frame.
-func (s *codexWebsocketSession) receivedRootLocked(id string) (helps.CodexSessionRoot, bool) {
-	for i := len(s.rootReceipts) - 1; i >= 0; i-- {
-		if receipt := s.rootReceipts[i]; receipt.id == id {
-			return receipt.root, true
-		}
-	}
-	return helps.CodexSessionRoot{}, false
-}
-
-var errCodexInterruptAlreadyTerminal = errors.New("websocket interrupt target already terminal")
-
-// Lifecycle and response state must be read together; a completed response
-// handles its own interrupt locally, even after its read channel is cleared.
-func (s *codexWebsocketSession) interruptTarget(conn *websocket.Conn, targetID string, callerScope string) (codexWebsocketDeviceSnapshot, error) {
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	if s.conn != conn {
-		return codexWebsocketDeviceSnapshot{}, cliproxyexecutor.ErrNoActiveUpstreamWebsocket
-	}
-	if s.device.policy.SessionMode() && (s.device.callerScope == "" || callerScope != s.device.callerScope) {
-		return s.device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
-	}
-	s.activeMu.Lock()
-	defer s.activeMu.Unlock()
-	if s.terminalConn == conn && s.terminalErr != nil {
-		return s.device, s.terminalErr
-	}
-	if s.responseStateConn == conn && s.terminalResponses.contains(targetID) {
-		return s.device, errCodexInterruptAlreadyTerminal
-	}
-	if s.responseStateConn == conn && s.terminalResponses.incomplete && targetID != s.activeResponseID {
-		// An evicted old target cannot fall through to local cancellation of
-		// a newer turn when this connection's active channel has been cleared.
-		return s.device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
-	}
-	if s.activeConn != conn || s.activeCh == nil {
-		return s.device, cliproxyexecutor.ErrNoActiveUpstreamWebsocket
-	}
-	// Converged public identities are shared across executions. A control
-	// must address a response this execution observed on this socket.
-	if s.device.policy.SessionMode() && s.activeResponseID == "" {
-		return s.device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
-	}
-	if s.activeResponseTerminal || s.activeResponseID != "" && s.activeResponseID != targetID {
-		return s.device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
-	}
-	// An interrupt has its own context. It still acts on behalf of the active
-	// request, which may have a different live predicate from the socket.
-	device := s.device
-	if device.policy.SessionMode() {
-		root, ok := s.receivedRootLocked(targetID)
-		if !ok {
-			return device, cliproxyexecutor.ErrUpstreamWebsocketInterruptRejected
-		}
-		if root != device.root {
-			device.root = root
-			device.sessionIDs = device.policy.SessionIDs(helps.CodexLogicalTurn{Root: root})
-		}
-	}
-	device.registrationChecker = nil
-	if s.activeRegistration.registrationChecker != nil || s.activeRegistration.fileDone != nil {
-		device.codexWebsocketRegistration = s.activeRegistration
-	}
-	return device, nil
+type codexDuplexAcceptedSteer struct {
+	parent      string
+	successorID string
 }
 
 type codexWebsocketRead struct {
 	conn    *websocket.Conn
 	msgType int
 	payload []byte
-	outcome *codexWebsocketReadOutcome
-}
-
-// Successful off-mode events need no outcome. A protected queue shares four
-// immutable observations; only a terminal transport error allocates its own.
-// Keeping cold state out of each slot also makes the shared read queue smaller.
-type codexWebsocketReadOutcome struct {
-	err                                   error
-	budget                                *codexWebsocketReadBudget
-	previouslyTerminal, historyIncomplete bool
-}
-
-func websocketReadError(conn *websocket.Conn, err error) codexWebsocketRead {
-	event := codexWebsocketRead{conn: conn}
-	if err != nil {
-		event.outcome = &codexWebsocketReadOutcome{err: err}
-	}
-	return event
-}
-
-func (e codexWebsocketRead) err() error {
-	if e.outcome == nil {
-		return nil
-	}
-	return e.outcome.err
-}
-
-func (e codexWebsocketRead) previouslyTerminal() bool {
-	return e.outcome != nil && e.outcome.previouslyTerminal
-}
-
-func (e codexWebsocketRead) historyIncomplete() bool {
-	return e.outcome != nil && e.outcome.historyIncomplete
+	err     error
 }
 
 func (s *codexWebsocketSession) setActive(conn *websocket.Conn, ch chan codexWebsocketRead) {
@@ -578,11 +136,11 @@ func (s *codexWebsocketSession) setActive(conn *websocket.Conn, ch chan codexWeb
 		return
 	}
 	s.activeMu.Lock()
-	s.setActiveLocked(conn, ch, codexWebsocketRegistration{})
+	s.setActiveLocked(conn, ch)
 	s.activeMu.Unlock()
 }
 
-func (s *codexWebsocketSession) setActiveLocked(conn *websocket.Conn, ch chan codexWebsocketRead, registration codexWebsocketRegistration) {
+func (s *codexWebsocketSession) setActiveLocked(conn *websocket.Conn, ch chan codexWebsocketRead) {
 	if s.activeCancel != nil {
 		s.activeCancel()
 		s.activeCancel = nil
@@ -590,10 +148,12 @@ func (s *codexWebsocketSession) setActiveLocked(conn *websocket.Conn, ch chan co
 	}
 	s.activeConn = conn
 	s.activeCh = ch
-	s.activeRegistration = registration
-	s.activeReadBudget = nil
 	s.activeResponseID = ""
 	s.activeResponseTerminal = false
+	s.duplexPendingCreates = 0
+	s.duplexUnackSteers = 0
+	s.duplexAcceptedSteers = nil
+	s.duplexWaitingParent = ""
 	if conn != nil && ch != nil {
 		activeCtx, activeCancel := context.WithCancel(context.Background())
 		s.activeDone = activeCtx.Done()
@@ -602,46 +162,98 @@ func (s *codexWebsocketSession) setActiveLocked(conn *websocket.Conn, ch chan co
 }
 
 func (s *codexWebsocketSession) activate(conn *websocket.Conn) chan codexWebsocketRead {
-	return s.activateWithRegistration(conn, codexWebsocketRegistration{})
-}
-
-func (s *codexWebsocketSession) activateWithRegistration(conn *websocket.Conn, registration codexWebsocketRegistration) chan codexWebsocketRead {
 	if s == nil || conn == nil {
 		return nil
 	}
 	ch := make(chan codexWebsocketRead, 4096)
-	// The bound physical connection decides whether this attempt is protected.
-	// Shared transports (including xAI) retain their existing queue behavior.
-	s.connMu.Lock()
-	protected := s.conn == conn && s.device.policy.Enabled
-	s.connMu.Unlock()
 	s.activeMu.Lock()
-	defer s.activeMu.Unlock()
 	if s.terminalConn == conn && s.terminalErr != nil {
-		ch <- websocketReadError(conn, s.terminalErr)
+		errTerminal := s.terminalErr
+		s.activeMu.Unlock()
+		ch <- codexWebsocketRead{conn: conn, err: errTerminal}
 		close(ch)
 		return ch
 	}
-	s.setActiveLocked(conn, ch, registration)
-	if protected {
-		s.activeReadBudget = newCodexWebsocketReadBudget()
-	}
+	s.setActiveLocked(conn, ch)
+	s.activeMu.Unlock()
+	extendCodexWebsocketReadDeadline(conn)
 	return ch
+}
+
+func (s *codexWebsocketSession) hasActiveTurnLocked(conn *websocket.Conn) bool {
+	if s.activeConn != conn || s.activeCh == nil {
+		return false
+	}
+	if !s.activeResponseTerminal {
+		return true
+	}
+	if s.duplexPendingCreates > 0 || s.duplexUnackSteers > 0 {
+		return true
+	}
+	for _, accepted := range s.duplexAcceptedSteers {
+		if accepted.successorID == "" && accepted.parent != s.duplexWaitingParent {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *codexWebsocketSession) hasActiveTurn(conn *websocket.Conn) bool {
+	if s == nil || conn == nil {
+		return false
+	}
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	return s.hasActiveTurnLocked(conn)
+}
+
+func (s *codexWebsocketSession) beginDuplexCreate(conn *websocket.Conn) bool {
+	if s == nil || conn == nil {
+		return true
+	}
+	s.activeMu.Lock()
+	wasActive := s.hasActiveTurnLocked(conn)
+	if s.activeConn == conn && s.activeCh != nil {
+		s.duplexPendingCreates++
+	}
+	s.activeMu.Unlock()
+	return wasActive
+}
+
+func (s *codexWebsocketSession) beginDuplexSteer(conn *websocket.Conn) bool {
+	if s == nil || conn == nil {
+		return true
+	}
+	s.activeMu.Lock()
+	wasActive := s.hasActiveTurnLocked(conn)
+	if s.activeConn == conn && s.activeCh != nil {
+		s.duplexUnackSteers++
+	}
+	s.activeMu.Unlock()
+	return wasActive
+}
+
+func (s *codexWebsocketSession) clearDuplexWaitingParent(conn *websocket.Conn) {
+	if s == nil || conn == nil {
+		return
+	}
+	s.activeMu.Lock()
+	if s.activeConn == conn && s.activeCh != nil {
+		s.duplexWaitingParent = ""
+	}
+	s.activeMu.Unlock()
 }
 
 func (s *codexWebsocketSession) resetTerminalError(conn *websocket.Conn) {
 	if s == nil || conn == nil {
 		return
 	}
-	s.connMu.Lock()
-	protected := s.conn == conn && s.device.policy.Enabled
-	s.connMu.Unlock()
 	s.activeMu.Lock()
 	s.terminalConn = conn
 	s.terminalErr = nil
 	if s.responseStateConn != conn {
 		s.responseStateConn = conn
-		s.terminalResponses = codexTerminalHistory{bounded: protected}
+		s.terminalResponseIDs = make(map[string]struct{})
 	}
 	s.activeMu.Unlock()
 }
@@ -693,10 +305,12 @@ func (s *codexWebsocketSession) clearActive(conn *websocket.Conn, ch chan codexW
 	}
 	s.activeConn = nil
 	s.activeCh = nil
-	s.activeRegistration = codexWebsocketRegistration{}
-	s.activeReadBudget = nil
 	s.activeResponseID = ""
 	s.activeResponseTerminal = false
+	s.duplexPendingCreates = 0
+	s.duplexUnackSteers = 0
+	s.duplexAcceptedSteers = nil
+	s.duplexWaitingParent = ""
 	if s.activeCancel != nil {
 		s.activeCancel()
 	}
@@ -712,7 +326,7 @@ var (
 	testWebsocketWriteChunkHook   func(chunkIndex int, totalChunks int)
 )
 
-func (s *codexWebsocketSession) writeMessage(conn *websocket.Conn, msgType int, payload []byte, beforeWrite ...func() error) error {
+func (s *codexWebsocketSession) writeMessage(conn *websocket.Conn, msgType int, payload []byte) error {
 	if s == nil {
 		return fmt.Errorf("codex websockets executor: session is nil")
 	}
@@ -723,11 +337,6 @@ func (s *codexWebsocketSession) writeMessage(conn *websocket.Conn, msgType int, 
 	defer s.writeMu.Unlock()
 	if testWebsocketWritePayloadHook != nil {
 		testWebsocketWritePayloadHook(conn)
-	}
-	if len(beforeWrite) != 0 {
-		if err := beforeWrite[0](); err != nil {
-			return err
-		}
 	}
 	if len(payload) <= codexWebsocketWriteChunkSize {
 		return conn.WriteMessage(msgType, payload)
@@ -813,6 +422,9 @@ func (s *codexWebsocketSession) configureConn(conn *websocket.Conn) {
 		sessionKind := sessionObjectKind(s)
 		log.Debugf("codex websockets: upstream ping received session=%s session_object=%s ping_bytes=%d", sessionID, sessionKind, len(appData))
 		log.Debugf("codex websockets: upstream pong write started session=%s session_object=%s", sessionID, sessionKind)
+		if s.hasActiveTurn(conn) {
+			extendCodexWebsocketReadDeadline(conn)
+		}
 		start := time.Now()
 		// Gorilla websocket allows concurrent WriteControl with WriteMessage.
 		// Avoid writeMu here so keepalive pongs are not starved by long payload writes.
@@ -823,6 +435,12 @@ func (s *codexWebsocketSession) configureConn(conn *websocket.Conn) {
 			log.Debugf("codex websockets: upstream pong replied session=%s session_object=%s duration=%v", sessionID, sessionKind, time.Since(start))
 		}
 		return errPong
+	})
+	conn.SetPongHandler(func(string) error {
+		if s.hasActiveTurn(conn) {
+			extendCodexWebsocketReadDeadline(conn)
+		}
+		return nil
 	})
 	defaultCloseHandler := conn.CloseHandler()
 	conn.SetCloseHandler(func(code int, text string) error {
@@ -899,8 +517,8 @@ func (s *codexWebsocketSession) detachConnection(conn *websocket.Conn, lifecycle
 	matched := s.conn == conn
 	if matched {
 		closer = s.connCloser
+		s.successorInstructions.Reset(conn)
 		s.conn = nil
-		s.device = codexWebsocketDeviceSnapshot{}
 		s.connCloser = nil
 		s.connCfg = nil
 		s.hasConnCfg = false
@@ -957,27 +575,6 @@ func existingWebsocketSessionConn(sess *codexWebsocketSession, authID string, ws
 	return conn, closer
 }
 
-// This variant is used only by Codex; other providers sharing the session
-// transport keep the original target-only contract.
-func existingCodexWebsocketSessionConn(sess *codexWebsocketSession, authID, wsURL, proxyURL string, useSIWC bool, device codexWebsocketDeviceSnapshot) (*websocket.Conn, *websocketConnectionCloser) {
-	if sess == nil {
-		return nil, nil
-	}
-	// Keep the baseline single transport snapshot. A second pointer check could
-	// turn an off-mode transport loss into a newly introduced replay rejection.
-	sess.connMu.Lock()
-	conn := sess.conn
-	closer := sess.connCloser
-	// A 101 without a business frame has no conversation to continue. Full
-	// requests can still claim this connection through ensureUpstreamConnWithSIWC.
-	matches := conn != nil && closer != nil && !sess.device.awaitingFirstFrame && (!sess.deviceRetired || !device.policy.Enabled && !sess.lastHandshakeDeviceEnabled) && websocketSessionTargetMatches(sess, authID, wsURL, proxyURL, useSIWC) && sess.acceptsDeviceHandshake(device)
-	sess.connMu.Unlock()
-	if !matches || sess.upstreamDisconnectError(conn) != nil {
-		return nil, nil
-	}
-	return conn, closer
-}
-
 func (s *codexWebsocketSession) effectiveConfig(authID string, fallback *config.Config) *config.Config {
 	if s == nil {
 		return fallback
@@ -990,6 +587,56 @@ func (s *codexWebsocketSession) effectiveConfig(authID string, fallback *config.
 		return cfg
 	}
 	return fallback
+}
+
+func (e *CodexWebsocketsExecutor) checkIdentityBinding(sess *codexWebsocketSession, binding string) error {
+	if sess == nil {
+		return nil
+	}
+	sess.connMu.Lock()
+	conn, previous := sess.conn, sess.identityBinding
+	sess.connMu.Unlock()
+	if conn == nil || previous == binding {
+		return nil
+	}
+	err := cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+	e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "identity_changed", err)
+	return err
+}
+
+func (s *codexWebsocketSession) rememberSuccessorInstructions(ctx context.Context, conn *websocket.Conn, prepared *codexWebsocketPrepared, terminal []byte) {
+	if s == nil || prepared == nil || prepared.successorInstructionOwner == "" ||
+		prepared.sessionInstructions.Managed() || ctx.Err() != nil {
+		return
+	}
+	parent := strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(terminal, "response.id").String()))
+	s.connMu.Lock()
+	if s.conn == conn && s.identityBinding == prepared.identityBinding {
+		s.successorInstructions.Remember(conn, prepared.successorInstructionOwner, prepared.identityBinding, parent, prepared.unconfiguredInstructions)
+	}
+	s.connMu.Unlock()
+}
+
+func bindCodexIdentityConnection(sess *codexWebsocketSession, conn *websocket.Conn, binding string, identity *helps.CodexIdentitySnapshot, headers http.Header, fallback bool, opts cliproxyexecutor.Options) {
+	if sess == nil || conn == nil || binding == "" {
+		return
+	}
+	sess.connMu.Lock()
+	if sess.conn == conn {
+		sess.identityBinding = binding
+		sess.identitySourceBinding = codexIdentityWebsocketSourceBinding(identity, opts)
+		sess.identityCacheHeaders = nil
+		if sess.identitySourceBinding != "" {
+			sess.identityCacheHeaders = make(http.Header)
+			for key, values := range headers {
+				if strings.EqualFold(key, "session_id") || strings.EqualFold(key, "conversation_id") {
+					sess.identityCacheHeaders[key] = append([]string(nil), values...)
+				}
+			}
+		}
+		sess.identitySessionFallback = fallback
+	}
+	sess.connMu.Unlock()
 }
 
 func websocketSessionTargetMatches(sess *codexWebsocketSession, authID string, wsURL string, proxyURL string, useSIWC ...bool) bool {
@@ -1020,10 +667,6 @@ func codexWebsocketRequestUsesSIWC(ctx context.Context, auth *cliproxyauth.Auth,
 }
 
 func detachMismatchedWebsocketSessionConn(sess *codexWebsocketSession, authID string, wsURL string, proxyURL string, useSIWC ...bool) (*websocket.Conn, *websocketConnectionCloser, string, string, cliproxyexecutor.ExecutionLifecycle) {
-	return detachMismatchedCodexWebsocketSessionConn(sess, authID, wsURL, proxyURL, nil, useSIWC...)
-}
-
-func detachMismatchedCodexWebsocketSessionConn(sess *codexWebsocketSession, authID, wsURL, proxyURL string, device *codexWebsocketDeviceSnapshot, useSIWC ...bool) (*websocket.Conn, *websocketConnectionCloser, string, string, cliproxyexecutor.ExecutionLifecycle) {
 	if sess == nil {
 		return nil, nil, "", "", nil
 	}
@@ -1031,7 +674,7 @@ func detachMismatchedCodexWebsocketSessionConn(sess *codexWebsocketSession, auth
 	sess.connMu.Lock()
 	defer sess.connMu.Unlock()
 	conn := sess.conn
-	if conn == nil || (websocketSessionTargetMatches(sess, authID, wsURL, proxyURL, useSIWC...) && (device == nil || sess.acceptsDeviceHandshake(*device))) {
+	if conn == nil || websocketSessionTargetMatches(sess, authID, wsURL, proxyURL, useSIWC...) {
 		return nil, nil, "", "", nil
 	}
 
@@ -1041,8 +684,12 @@ func detachMismatchedCodexWebsocketSessionConn(sess *codexWebsocketSession, auth
 	closer := sess.connCloser
 	sess.lifecycle = nil
 	sess.lifecycleModel = ""
+	sess.successorInstructions.Reset(conn)
 	sess.conn = nil
-	sess.device = codexWebsocketDeviceSnapshot{}
+	sess.identityBinding = ""
+	sess.identitySourceBinding = ""
+	sess.identityCacheHeaders = nil
+	sess.identitySessionFallback = false
 	sess.connCloser = nil
 	sess.connCfg = nil
 	sess.hasConnCfg = false
@@ -1061,6 +708,7 @@ func configureRawCodexWebsocketConn(conn *websocket.Conn, authID string, wsURL s
 	conn.SetPingHandler(func(appData string) error {
 		log.Debugf("codex websockets: upstream ping received session= session_object=none ping_bytes=%d", len(appData))
 		log.Debugf("codex websockets: upstream pong write started session= session_object=none")
+		extendCodexWebsocketReadDeadline(conn)
 		start := time.Now()
 		errPong := conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(10*time.Second))
 		if errPong != nil {
@@ -1069,6 +717,10 @@ func configureRawCodexWebsocketConn(conn *websocket.Conn, authID string, wsURL s
 			log.Debugf("codex websockets: upstream pong replied session= session_object=none duration=%v", time.Since(start))
 		}
 		return errPong
+	})
+	conn.SetPongHandler(func(string) error {
+		extendCodexWebsocketReadDeadline(conn)
+		return nil
 	})
 }
 
@@ -1100,33 +752,6 @@ func newEphemeralCodexWebsocketSession() *codexWebsocketSession {
 		sessionID:            "",
 		upstreamDisconnectCh: make(chan error, 1),
 	}
-}
-
-// A request without a downstream session ID still owns a physical, authenticated
-// socket. Keep it visible to credential removal only while this request is live.
-func (e *CodexWebsocketsExecutor) trackEphemeralDevice(ctx context.Context, sess *codexWebsocketSession, owner codexWebsocketAuthOwner) (func(), error) {
-	store := e.sessionStore()
-	store.mu.Lock()
-	if store.ephemeralDevices == nil {
-		store.ephemeralDevices = make(map[*codexWebsocketSession]codexWebsocketAuthOwner)
-	}
-	store.ephemeralDevices[sess] = owner
-	store.mu.Unlock()
-	release := func() {
-		store.mu.Lock()
-		delete(store.ephemeralDevices, sess)
-		if len(store.ephemeralDevices) == 0 {
-			store.ephemeralDevices = nil
-		}
-		store.mu.Unlock()
-	}
-	// An owner may have been removed during preparation, before registration.
-	// Read the caller's live check after publishing this request, outside locks.
-	if !cliproxyexecutor.WebsocketAuthEnabled(ctx, owner.authID) {
-		release()
-		return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-	}
-	return release, nil
 }
 
 func (s *codexWebsocketSession) resetUpstreamDisconnectError(conn *websocket.Conn) {
@@ -1206,50 +831,31 @@ func executionSessionIDFromOptions(opts cliproxyexecutor.Options) string {
 }
 
 func (e *CodexWebsocketsExecutor) getOrCreateSession(sessionID string) *codexWebsocketSession {
-	return e.namedSession(sessionID, false)
-}
-
-func (e *CodexWebsocketsExecutor) namedSession(sessionID string, forCompaction bool) *codexWebsocketSession {
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || e == nil {
+	if sessionID == "" {
 		return nil
 	}
-	store := e.sessionStore()
+	if e == nil {
+		return nil
+	}
+	store := e.store
+	if store == nil {
+		store = globalCodexWebsocketSessionStore
+	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if store.sessions == nil {
 		store.sessions = make(map[string]*codexWebsocketSession)
 	}
 	if sess, ok := store.sessions[sessionID]; ok && sess != nil {
-		if !forCompaction {
-			sess.compactionRefs = 0
-		} else if sess.compactionRefs != 0 {
-			sess.compactionRefs++
-		}
 		return sess
 	}
 	sess := &codexWebsocketSession{
 		sessionID:            sessionID,
 		upstreamDisconnectCh: make(chan error, 1),
 	}
-	if forCompaction {
-		sess.compactionRefs = 1
-	}
 	store.sessions[sessionID] = sess
 	return sess
-}
-
-func (e *CodexWebsocketsExecutor) releaseCompactionSession(sess *codexWebsocketSession) {
-	sess.reqMu.Unlock()
-	store := e.sessionStore()
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if sess.compactionRefs > 0 {
-		sess.compactionRefs--
-		if sess.compactionRefs == 0 && store.sessions[sess.sessionID] == sess {
-			delete(store.sessions, sess.sessionID)
-		}
-	}
 }
 
 func (e *CodexWebsocketsExecutor) UpstreamDisconnectChan(sessionID string) <-chan error {
@@ -1264,24 +870,16 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	return e.ensureUpstreamConnWithSIWC(ctx, auth, sess, authID, wsURL, headers, codexWebsocketRequestUsesSIWC(ctx, auth, headers))
 }
 
-func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context, auth *cliproxyauth.Auth, sess *codexWebsocketSession, authID string, wsURL string, headers http.Header, useSIWC bool, devices ...codexWebsocketDeviceSnapshot) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
-	var device codexWebsocketDeviceSnapshot
-	if len(devices) > 0 {
-		device = devices[0]
-	}
-	// An old selected attempt must not detach a newer registration's socket.
-	if !device.registrationCurrent() {
-		return nil, nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-	}
+func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context, auth *cliproxyauth.Auth, sess *codexWebsocketSession, authID string, wsURL string, headers http.Header, useSIWC bool) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
 	if sess == nil {
-		conn, closer, resp, err := e.dialCodexWebsocket(ctx, auth, wsURL, headers, device.policy.Enabled)
+		conn, closer, resp, err := e.dialCodexWebsocket(ctx, auth, wsURL, headers)
 		if conn != nil {
 			configureRawCodexWebsocketConn(conn, authID, wsURL)
 		}
 		return conn, closer, resp, err
 	}
 	proxyURL := executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth)
-	if staleConn, staleCloser, staleAuthID, staleWSURL, staleLifecycle := detachMismatchedCodexWebsocketSessionConn(sess, authID, wsURL, proxyURL, &device, useSIWC); staleConn != nil {
+	if staleConn, staleCloser, staleAuthID, staleWSURL, staleLifecycle := detachMismatchedWebsocketSessionConn(sess, authID, wsURL, proxyURL, useSIWC); staleConn != nil {
 		staleLastEvent := sess.getLastEventType(staleConn)
 		logCodexWebsocketDisconnectedWithLastEvent(sess, sess.sessionID, staleAuthID, staleWSURL, "target_changed", staleLastEvent, nil)
 		if staleCloser != nil {
@@ -1298,12 +896,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 	conn := sess.conn
 	closer := sess.connCloser
 	readerConn := sess.readerConn
-	protectDial := device.policy.Enabled || sess.lastHandshakeDeviceEnabled
-	matches := (!protectDial || !sess.deviceRetired) && (conn == nil || websocketSessionTargetMatches(sess, authID, wsURL, proxyURL, useSIWC) && sess.acceptsDeviceHandshake(device))
 	sess.connMu.Unlock()
-	if !matches {
-		return nil, nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-	}
 	if conn != nil {
 		if readerConn != conn {
 			sess.connMu.Lock()
@@ -1320,50 +913,13 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 	}
 
 	dialProxyURL := executionProxyURL(ctx, e.cfg, auth)
-	owner := codexWebsocketAuthOwner{authID: authID, manager: weak.Make(device.manager())}
-	if auth != nil {
-		owner.epoch = auth.RegistrationEpoch
-	}
-	if protectDial {
-		dialCtx, finish, err := sess.startDeviceDial(ctx, owner)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		defer finish()
-		ctx = dialCtx
-		// Credential removal either sees this pending dial or has already
-		// changed the live registration. No Manager lock spans network I/O.
-		if !device.registrationCurrent() {
-			return nil, nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-		}
-	}
-	conn, closer, resp, errDial := e.dialCodexWebsocket(ctx, auth, wsURL, headers, protectDial)
-	sess.connMu.Lock()
-	if protectDial && (sess.deviceRetired || device.fileRetired() || ctx.Err() != nil) {
-		err := context.Cause(ctx)
-		if err == nil {
-			err = cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-		}
-		sess.connMu.Unlock()
-		_ = closer.Close()
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-		// A cancelled upgrade response cannot authorize a fallback HTTP send.
-		return nil, nil, nil, err
-	}
+	conn, closer, resp, errDial := e.dialCodexWebsocket(ctx, auth, wsURL, headers)
 	if errDial != nil {
-		sess.connMu.Unlock()
 		return nil, closer, resp, errDial
 	}
-	if sess.conn != nil {
-		if !websocketSessionTargetMatches(sess, authID, wsURL, dialProxyURL, useSIWC) || !sess.acceptsDeviceHandshake(device) {
-			sess.connMu.Unlock()
-			if errClose := closer.Close(); errClose != nil {
-				log.Errorf("codex websockets executor: close competing websocket error: %v", errClose)
-			}
-			return nil, nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-		}
+
+	sess.connMu.Lock()
+	if sess.conn != nil && websocketSessionTargetMatches(sess, authID, wsURL, dialProxyURL, useSIWC) {
 		previous := sess.conn
 		previousCloser := sess.connCloser
 		sess.connMu.Unlock()
@@ -1373,13 +929,12 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 		logCodexWebsocketConnectedWithReused(sess, sess.sessionID, authID, wsURL, true)
 		return previous, previousCloser, nil, nil
 	}
+	sess.successorInstructions.Reset(nil)
 	sess.conn = conn
-	device.awaitingFirstFrame = device.policy.Enabled
-	device.identity = device.policy.HandshakeHeaders(headers, device.identity)
-	sess.device = device
-	sess.lastHandshakeDeviceEnabled = device.policy.Enabled
-	sess.lastHandshakeEpoch = owner.epoch
-	sess.lastHandshakeManager = owner.manager
+	sess.identityBinding = ""
+	sess.identitySourceBinding = ""
+	sess.identityCacheHeaders = nil
+	sess.identitySessionFallback = false
 	sess.connCloser = closer
 	sess.connCfg = e.cfg
 	sess.hasConnCfg = true
@@ -1401,16 +956,16 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 	if e == nil || sess == nil || conn == nil {
 		return
 	}
-	// configureConn initializes this before starting the reader. The history
-	// policy changes only when responseStateConn changes to a new physical
-	// connection; a mode change cannot rebind this reader's connection.
-	sess.activeMu.Lock()
-	protected := sess.responseStateConn == conn && sess.terminalResponses.bounded
-	sess.activeMu.Unlock()
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
+		extendCodexWebsocketReadDeadline(conn)
 		msgType, payload, errRead := conn.ReadMessage()
 		if errRead != nil {
+			// A local identity change closes the socket before its preparation
+			// error reaches the duplex writer. Preserve that policy decision
+			// instead of racing it with an ordinary transport-loss event.
+			if cause := sess.upstreamDisconnectError(conn); cliproxyexecutor.IsUpstreamWebsocketReplayRequired(cause) {
+				errRead = cause
+			}
 			sess.connMu.Lock()
 			recoverTransport := sess.recoverTransport
 			sess.connMu.Unlock()
@@ -1430,7 +985,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 			}
 			ch, done := sess.activeForConn(conn)
 			if ch != nil {
-				invalidated = sendTerminalWebsocketRead(ch, done, websocketReadError(conn, errRead), invalidate)
+				invalidated = sendTerminalWebsocketRead(ch, done, codexWebsocketRead{conn: conn, err: errRead}, invalidate)
 				if sess.clearActive(conn, ch) {
 					close(ch)
 				}
@@ -1451,7 +1006,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 				invalidated := false
 				ch, done := sess.activeForConn(conn)
 				if ch != nil {
-					invalidated = sendTerminalWebsocketRead(ch, done, websocketReadError(conn, errBinary), invalidate)
+					invalidated = sendTerminalWebsocketRead(ch, done, codexWebsocketRead{conn: conn, err: errBinary}, invalidate)
 					if sess.clearActive(conn, ch) {
 						close(ch)
 					}
@@ -1464,13 +1019,9 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 			continue
 		}
 
-		previouslyTerminal, historyIncomplete := false, false
-		wirePayload := payload
 		payload = bytes.TrimSpace(payload)
-		var eventType, responseID, observationID string
-		var failure bool
 		if len(payload) > 0 {
-			eventType = strings.Clone(ojson.GetBytesNoCopy(payload, "type").String())
+			eventType := strings.Clone(ojson.GetBytesNoCopy(payload, "type").String())
 			if eventType != "" {
 				sess.setLastEventType(conn, eventType)
 			}
@@ -1487,71 +1038,110 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 			// id-less failure ends the running one. Success terminals only
 			// carry response.id, and one without an id is left unattributed,
 			// as before.
-			responseID = strings.Clone(ojson.GetBytesNoCopy(payload, "response.id").String())
-			failure = eventType == "error" || eventType == "response.failed"
-			if failure && responseID == "" {
-				responseID = strings.Clone(ojson.GetBytesNoCopy(payload, "response_id").String())
+			effectiveEventType := eventType
+			if effectiveEventType == "" {
+				effectiveEventType = helps.CodexResponseEventType(payload)
 			}
-			// Nonterminal events can identify their owner with response_id,
-			// but that observation must not broaden the control-state ID
-			// contract above. Off does not need this additional lookup.
-			observationID = responseID
-			if protected && observationID == "" {
-				observationID = ojson.GetBytesNoCopy(payload, "response_id").String()
+			responseID := strings.Clone(ojson.GetBytesNoCopy(payload, "response.id").String())
+			if effectiveEventType == "response.created" {
+				parent := strings.Clone(ojson.GetBytesNoCopy(payload, "response.previous_response_id").String())
+				sess.activeMu.Lock()
+				if sess.responseStateConn == conn && sess.activeConn == conn && sess.activeCh != nil {
+					if parent == "" {
+						parent = sess.activeResponseID
+					}
+					if responseID != "" {
+						sess.activeResponseID = responseID
+						sess.activeResponseTerminal = false
+					}
+					if sess.duplexPendingCreates > 0 {
+						sess.duplexPendingCreates--
+					}
+					sess.duplexWaitingParent = ""
+					for id, accepted := range sess.duplexAcceptedSteers {
+						if accepted.parent == parent && accepted.successorID == "" {
+							accepted.successorID = responseID
+							sess.duplexAcceptedSteers[id] = accepted
+						}
+					}
+				}
+				sess.activeMu.Unlock()
+			} else if strings.HasPrefix(effectiveEventType, "response.steer.") {
+				steerID := strings.Clone(ojson.GetBytesNoCopy(payload, "steer.id").String())
+				steerParent := strings.Clone(ojson.GetBytesNoCopy(payload, "steer.previous_response_id").String())
+				sess.activeMu.Lock()
+				if sess.responseStateConn == conn && sess.activeConn == conn && sess.activeCh != nil {
+					if steerParent == "" {
+						steerParent = sess.activeResponseID
+					}
+					switch effectiveEventType {
+					case "response.steer.accepted":
+						if sess.duplexUnackSteers > 0 {
+							sess.duplexUnackSteers--
+						}
+						if sess.duplexAcceptedSteers == nil {
+							sess.duplexAcceptedSteers = make(map[string]codexDuplexAcceptedSteer)
+						}
+						sess.duplexAcceptedSteers[steerID] = codexDuplexAcceptedSteer{parent: steerParent}
+					case "response.steer.failed":
+						if _, accepted := sess.duplexAcceptedSteers[steerID]; accepted {
+							delete(sess.duplexAcceptedSteers, steerID)
+						} else if sess.duplexUnackSteers > 0 {
+							sess.duplexUnackSteers--
+						}
+					case "response.steer.pending":
+						sess.duplexWaitingParent = steerParent
+					}
+				}
+				sess.activeMu.Unlock()
+			} else if isTerminalEvent(effectiveEventType) {
+				failure := effectiveEventType == "error" || effectiveEventType == "response.failed"
+				if failure && responseID == "" {
+					responseID = strings.Clone(ojson.GetBytesNoCopy(payload, "response_id").String())
+				}
+				if responseID != "" || failure {
+					sess.activeMu.Lock()
+					if sess.responseStateConn == conn {
+						runningActive := sess.activeResponseID != "" && !sess.activeResponseTerminal
+						terminalID := responseID
+						if terminalID == "" && runningActive {
+							// Id-less failure: the running response ended.
+							terminalID = sess.activeResponseID
+						}
+						if terminalID != "" && effectiveEventType != "error" {
+							// Match the pre-existing terminal-ID recording,
+							// which never covered error events.
+							sess.terminalResponseIDs[terminalID] = struct{}{}
+						}
+						if runningActive && terminalID != "" && sess.activeResponseID == terminalID {
+							sess.activeResponseTerminal = true
+						} else if failure {
+							if sess.duplexPendingCreates > 0 {
+								sess.duplexPendingCreates--
+							} else if sess.activeResponseID == "" {
+								sess.activeResponseTerminal = true
+							}
+						}
+						if terminalID != "" {
+							for id, accepted := range sess.duplexAcceptedSteers {
+								if accepted.successorID == terminalID {
+									delete(sess.duplexAcceptedSteers, id)
+								}
+							}
+						}
+					}
+					sess.activeMu.Unlock()
+				}
 			}
 		}
 
-		// Observe history, update control state, and select the recipient in
-		// one critical section. Off deltas retain their single delivery lock.
-		sess.activeMu.Lock()
-		if sess.responseStateConn == conn {
-			if protected {
-				previouslyTerminal = observationID != "" && sess.terminalResponses.contains(observationID)
-				historyIncomplete = sess.terminalResponses.incomplete
-			}
-			if eventType == "response.created" {
-				if responseID != "" && sess.activeConn == conn && sess.activeCh != nil && !previouslyTerminal {
-					sess.activeResponseID = responseID
-					sess.activeResponseTerminal = false
-				}
-			} else if isTerminalEvent(eventType) {
-				terminalID := responseID
-				if terminalID == "" && failure && !historyIncomplete {
-					// Before any history is lost, preserve the existing id-less
-					// failure contract. Afterwards attribution belongs to duplex.
-					terminalID = sess.activeResponseID
-				}
-				historyID := terminalID
-				if protected && observationID != "" && observationID != historyID {
-					// A terminal alias still proves a prior response for the
-					// observer without changing the active control ID contract.
-					historyID = strings.Clone(observationID)
-				}
-				if historyID != "" && eventType != "error" {
-					// Match the pre-existing terminal-ID recording,
-					// which never covered error events.
-					sess.terminalResponses.remember(historyID)
-				}
-				if terminalID != "" && sess.activeResponseID == terminalID {
-					sess.activeResponseTerminal = true
-				}
-			}
-		}
-		ch, done, budget := sess.activeCh, sess.activeDone, sess.activeReadBudget
-		if sess.activeConn != conn {
-			ch = nil
-		}
-		sess.activeMu.Unlock()
+		ch, done := sess.activeForConn(conn)
 		if ch == nil {
 			continue
 		}
-		if !budget.acquire(cap(wirePayload), done) {
-			continue
-		}
 		select {
-		case ch <- codexWebsocketRead{conn: conn, msgType: msgType, payload: wirePayload, outcome: budget.observation(previouslyTerminal, historyIncomplete)}:
+		case ch <- codexWebsocketRead{conn: conn, msgType: msgType, payload: payload}:
 		case <-done:
-			budget.release(cap(wirePayload))
 		}
 	}
 }
@@ -1584,8 +1174,12 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 	closer := sess.connCloser
 	sess.lifecycle = nil
 	sess.lifecycleModel = ""
+	sess.successorInstructions.Reset(conn)
 	sess.conn = nil
-	sess.device = codexWebsocketDeviceSnapshot{}
+	sess.identityBinding = ""
+	sess.identitySourceBinding = ""
+	sess.identityCacheHeaders = nil
+	sess.identitySessionFallback = false
 	sess.connCloser = nil
 	sess.connCfg = nil
 	sess.hasConnCfg = false
@@ -1598,6 +1192,9 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 	}
 	sess.connMu.Unlock()
 
+	if cliproxyexecutor.IsUpstreamWebsocketReplayRequired(err) {
+		sess.setUpstreamDisconnectError(conn, err)
+	}
 	lastEvent := sess.getLastEventType(conn)
 	logCodexWebsocketDisconnectedWithLastEvent(sess, sessionID, authID, wsURL, reason, lastEvent, err)
 	if notify {
@@ -1609,12 +1206,8 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 		}
 	}
 	if lifecycle != nil {
-		preserveAttempt := cliproxyexecutor.IsUpstreamWebsocketTurnError(err) ||
-			(!notify && err != nil && cliproxyexecutor.DownstreamWebsocket(turnContext))
-		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && preserveAttempt {
-			// The turn's attempt must survive to deliver and account for its error.
-			// Ending a retained lifecycle would otherwise cancel the buffered stream
-			// before the Manager receives an upstream credential failure.
+		if owner, ok := lifecycle.(interface{ EndWebsocketTurn(context.Context, string) }); ok && cliproxyexecutor.IsUpstreamWebsocketTurnError(err) {
+			// The lost turn's attempt must survive to deliver its error to the client.
 			owner.EndWebsocketTurn(turnContext, reason)
 		} else {
 			lifecycle.End(reason)
@@ -1651,17 +1244,10 @@ func (e *CodexWebsocketsExecutor) SharesExecutionSessionsWith(other cliproxyauth
 }
 
 func (e *CodexWebsocketsExecutor) CloseAuthExecutionSessions(authID string) {
-	e.CloseAuthExecutionSessionsThroughEpoch(authID, 0)
-}
-
-func (e *CodexWebsocketsExecutor) CloseAuthExecutionSessionsThroughEpoch(authID string, registrationEpoch uint64) {
-	e.CloseAuthExecutionSessionsForManager(authID, registrationEpoch, nil)
-}
-
-func (e *CodexWebsocketsExecutor) CloseAuthExecutionSessionsForManager(authID string, registrationEpoch uint64, manager *cliproxyauth.Manager) {
-	if e != nil {
-		closeCodexWebsocketSessionsInStoreForAuthID(e.sessionStore(), codexWebsocketAuthOwner{authID: authID, epoch: registrationEpoch, manager: weak.Make(manager)}, "auth_removed")
+	if e == nil {
+		return
 	}
+	closeCodexWebsocketSessionsInStoreForAuthID(e.sessionStore(), authID, "auth_removed")
 }
 
 func (e *CodexWebsocketsExecutor) CloseExecutionSession(sessionID string) {
@@ -1703,10 +1289,6 @@ func (e *CodexWebsocketsExecutor) closeAllExecutionSessions(reason string) {
 			sessions = append(sessions, sess)
 		}
 	}
-	for sess := range store.ephemeralDevices {
-		sessions = append(sessions, sess)
-	}
-	store.ephemeralDevices = nil
 	store.mu.Unlock()
 
 	for i := range sessions {
@@ -1722,76 +1304,46 @@ func closeCodexWebsocketSession(sess *codexWebsocketSession, reason string) {
 	if sess == nil {
 		return
 	}
-	_, detached := sess.detachForRemoval(nil)
-	detached.close(sess, reason)
-}
-
-type detachedCodexWebsocket struct {
-	conn          *websocket.Conn
-	closer        *websocketConnectionCloser
-	authID, wsURL string
-	lifecycle     cliproxyexecutor.ExecutionLifecycle
-}
-
-// Select and detach the exact socket under the same lock used to install a
-// completed dial. A still-pending newer registration keeps the session.
-func (s *codexWebsocketSession) detachForRemoval(removed *codexWebsocketAuthOwner) (bool, detachedCodexWebsocket) {
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	ownsPending := true
-	for dial := range s.pendingDeviceDials {
-		if removed == nil || removed.includes(dial.owner) {
-			dial.cancel(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
-		} else {
-			ownsPending = false
-		}
-	}
-	if removed != nil {
-		filter := *removed
-		bound := codexWebsocketAuthOwner{authID: s.authID, epoch: s.lastHandshakeEpoch, manager: s.lastHandshakeManager}
-		if !s.lastHandshakeDeviceEnabled {
-			filter.authID, bound.authID = strings.TrimSpace(filter.authID), strings.TrimSpace(bound.authID)
-		}
-		matches := filter.includes(bound)
-		if s.conn == nil && len(s.pendingDeviceDials) != 0 {
-			matches = ownsPending
-		}
-		if !matches {
-			return false, detachedCodexWebsocket{}
-		}
-	}
-	if ownsPending {
-		s.deviceRetired = true
-	}
-	detached := detachedCodexWebsocket{s.conn, s.connCloser, s.authID, s.wsURL, s.lifecycle}
-	s.lifecycle = nil
-	s.lifecycleModel = ""
-	s.conn = nil
-	s.device = codexWebsocketDeviceSnapshot{}
-	s.connCloser = nil
-	s.connCfg = nil
-	s.hasConnCfg = false
-	s.multiAgentV2OptimizedConn = nil
-	if s.readerConn == detached.conn {
-		s.readerConn = nil
-	}
-	return ownsPending, detached
-}
-
-func (d detachedCodexWebsocket) close(sess *codexWebsocketSession, reason string) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		reason = "session_closed"
 	}
-	if d.conn != nil {
-		lastEvent := sess.getLastEventType(d.conn)
-		logCodexWebsocketDisconnectedWithLastEvent(sess, sess.sessionID, d.authID, d.wsURL, reason, lastEvent, nil)
-		if errClose := d.closer.Close(); errClose != nil {
-			log.Errorf("codex websockets executor: close websocket error: %v", errClose)
+
+	sess.connMu.Lock()
+	conn := sess.conn
+	authID := sess.authID
+	wsURL := sess.wsURL
+	lifecycle := sess.lifecycle
+	closer := sess.connCloser
+	sess.lifecycle = nil
+	sess.lifecycleModel = ""
+	sess.successorInstructions.Reset(nil)
+	sess.conn = nil
+	sess.identityBinding = ""
+	sess.identitySourceBinding = ""
+	sess.identityCacheHeaders = nil
+	sess.identitySessionFallback = false
+	sess.connCloser = nil
+	sess.connCfg = nil
+	sess.hasConnCfg = false
+	sess.multiAgentV2OptimizedConn = nil
+	if sess.readerConn == conn {
+		sess.readerConn = nil
+	}
+	sessionID := sess.sessionID
+	sess.connMu.Unlock()
+
+	lastEvent := sess.getLastEventType(conn)
+	if conn != nil {
+		logCodexWebsocketDisconnectedWithLastEvent(sess, sessionID, authID, wsURL, reason, lastEvent, nil)
+		if closer != nil {
+			if errClose := closer.Close(); errClose != nil {
+				log.Errorf("codex websockets executor: close websocket error: %v", errClose)
+			}
 		}
 	}
-	if d.lifecycle != nil {
-		d.lifecycle.End(reason)
+	if lifecycle != nil {
+		lifecycle.End(reason)
 	}
 }
 
@@ -1854,53 +1406,61 @@ func logCodexWebsocketDisconnectedWithLastEvent(sess *codexWebsocketSession, ses
 // CloseCodexWebsocketSessionsForAuthID closes all active Codex upstream websocket sessions
 // associated with the supplied auth ID.
 func CloseCodexWebsocketSessionsForAuthID(authID string, reason string) {
-	CloseCodexWebsocketSessionsForAuthIDThroughEpoch(authID, reason, 0)
+	closeCodexWebsocketSessionsInStoreForAuthID(globalCodexWebsocketSessionStore, authID, reason)
 }
 
-func CloseCodexWebsocketSessionsForAuthIDThroughEpoch(authID, reason string, registrationEpoch uint64) {
-	CloseCodexWebsocketSessionsForManager(authID, reason, registrationEpoch, nil)
-}
-
-func CloseCodexWebsocketSessionsForManager(authID, reason string, registrationEpoch uint64, manager *cliproxyauth.Manager) {
-	closeCodexWebsocketSessionsInStoreForAuthID(globalCodexWebsocketSessionStore, codexWebsocketAuthOwner{authID: authID, epoch: registrationEpoch, manager: weak.Make(manager)}, reason)
-}
-
-func closeCodexWebsocketSessionsInStoreForAuthID(store *codexWebsocketSessionStore, removed codexWebsocketAuthOwner, reason string) {
-	if strings.TrimSpace(removed.authID) == "" || store == nil {
+func closeCodexWebsocketSessionsInStoreForAuthID(store *codexWebsocketSessionStore, authID string, reason string) {
+	authID = strings.TrimSpace(authID)
+	if authID == "" || store == nil {
 		return
 	}
-	if strings.TrimSpace(reason) == "" {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
 		reason = "auth_removed"
 	}
-	store.mu.Lock()
-	sessions := maps.Clone(store.sessions)
-	var ephemeral []*codexWebsocketSession
-	for sess, owner := range store.ephemeralDevices {
-		if removed.includes(owner) {
-			ephemeral = append(ephemeral, sess)
-			delete(store.ephemeralDevices, sess)
-		}
+
+	type sessionItem struct {
+		sessionID string
+		sess      *codexWebsocketSession
 	}
-	if len(store.ephemeralDevices) == 0 {
-		store.ephemeralDevices = nil
+
+	store.mu.Lock()
+	items := make([]sessionItem, 0, len(store.sessions))
+	for sessionID, sess := range store.sessions {
+		items = append(items, sessionItem{sessionID: sessionID, sess: sess})
 	}
 	store.mu.Unlock()
 
-	for _, sess := range ephemeral {
-		closeCodexWebsocketSession(sess, reason)
-	}
-	for sessionID, sess := range sessions {
+	matches := make([]sessionItem, 0)
+	for i := range items {
+		sess := items[i].sess
 		if sess == nil {
 			continue
 		}
-		retired, detached := sess.detachForRemoval(&removed)
-		if retired {
-			store.mu.Lock()
-			if store.sessions[sessionID] == sess {
-				delete(store.sessions, sessionID)
-			}
-			store.mu.Unlock()
+		sess.connMu.Lock()
+		sessAuthID := strings.TrimSpace(sess.authID)
+		sess.connMu.Unlock()
+		if sessAuthID == authID {
+			matches = append(matches, items[i])
 		}
-		detached.close(sess, reason)
+	}
+	if len(matches) == 0 {
+		return
+	}
+
+	toClose := make([]*codexWebsocketSession, 0, len(matches))
+	store.mu.Lock()
+	for i := range matches {
+		current, ok := store.sessions[matches[i].sessionID]
+		if !ok || current == nil || current != matches[i].sess {
+			continue
+		}
+		delete(store.sessions, matches[i].sessionID)
+		toClose = append(toClose, current)
+	}
+	store.mu.Unlock()
+
+	for i := range toClose {
+		closeCodexWebsocketSession(toClose[i], reason)
 	}
 }

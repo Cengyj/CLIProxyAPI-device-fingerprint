@@ -356,18 +356,9 @@ func requestExecutionMetadata(ctx context.Context) map[string]any {
 	}
 	if pinnedAuthID := pinnedAuthIDFromContext(ctx); pinnedAuthID != "" {
 		meta[coreexecutor.PinnedAuthMetadataKey] = pinnedAuthID
-		if strings.TrimSpace(pinnedAuthID) != pinnedAuthID {
-			meta[coreexecutor.RegisteredAuthIDsMetadataKey] = true
-		}
 	}
 	if excludedAuthIDs := excludedAuthIDsFromContext(ctx); len(excludedAuthIDs) > 0 {
 		meta[coreexecutor.ExcludedAuthIDsMetadataKey] = excludedAuthIDs
-		for _, id := range excludedAuthIDs {
-			if strings.TrimSpace(id) != id {
-				meta[coreexecutor.RegisteredAuthIDsMetadataKey] = true
-				break
-			}
-		}
 	}
 	if selectedCallback := selectedAuthIDCallbackFromContext(ctx); selectedCallback != nil {
 		meta[coreexecutor.SelectedAuthCallbackMetadataKey] = selectedCallback

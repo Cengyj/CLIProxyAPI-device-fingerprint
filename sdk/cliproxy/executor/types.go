@@ -42,9 +42,6 @@ const (
 	PinnedAuthMetadataKey = "pinned_auth_id"
 	// ExcludedAuthIDsMetadataKey excludes specific auth IDs from selection for the current attempt.
 	ExcludedAuthIDsMetadataKey = "excluded_auth_ids"
-	// RegisteredAuthIDsMetadataKey marks pin and exclusion strings obtained from an actual selection.
-	// Their whitespace belongs to the registration key. Ordinary SDK inputs are trimmed.
-	RegisteredAuthIDsMetadataKey = "registered_auth_ids"
 	// SelectionIDMetadataKey stores the per-selection ID generated for a plugin scheduler pick.
 	SelectionIDMetadataKey = "selection_id"
 	// SelectedAuthMetadataKey stores the auth ID selected by the scheduler.
@@ -99,6 +96,9 @@ const (
 	SessionAffinityProviderMetadataKey = "session_affinity_provider"
 	// SessionAffinityModelMetadataKey carries the model used during session affinity selection.
 	SessionAffinityModelMetadataKey = "session_affinity_model"
+	// CrossAccountFailoverMetadataKey indicates that the current execution attempt failed over
+	// to a different credential than the session's previously bound or attempted auth.
+	CrossAccountFailoverMetadataKey = "cross_account_failover"
 )
 
 // Request encapsulates the translated payload that will be sent to a provider executor.
@@ -218,12 +218,6 @@ type WebSocketResponseEvent struct {
 // WebSocketResponseObserver receives upstream WebSocket response events during execution.
 type WebSocketResponseObserver func(context.Context, WebSocketResponseEvent)
 
-// WebsocketRegistrationChecker verifies the local registration that owns a
-// device socket. A newer registration may be enabled under the same auth ID.
-type WebsocketRegistrationChecker interface {
-	WebsocketRegistrationCurrent(authID string, epoch uint64) bool
-}
-
 // Options controls execution behavior for both streaming and non-streaming calls.
 type Options struct {
 	// Stream toggles streaming mode.
@@ -243,6 +237,9 @@ type Options struct {
 	ResponseFormat sdktranslator.Format
 	// Metadata carries extra execution hints shared across selection and executors.
 	Metadata map[string]any
+	// WebsocketCallerScope records frontend authentication before Home dispatch updates
+	// the usage identity. An empty captured scope delegates to the forwarded credentials.
+	WebsocketCallerScope *string
 	// RequestBeforeAuthInterceptor runs before after-auth interception on bound follow-up turns.
 	RequestBeforeAuthInterceptor RequestBeforeAuthInterceptor
 	// RequestAfterAuthInterceptor runs after credential selection and before executor translation.
@@ -251,8 +248,6 @@ type Options struct {
 	WebSocketResponseObserver WebSocketResponseObserver
 	// ExecutionLifecycle owns Home-dispatched execution resources. Executors must not add it to request metadata.
 	ExecutionLifecycle ExecutionLifecycle
-	// WebsocketRegistration checks the local owner of a device-enabled upstream socket.
-	WebsocketRegistration WebsocketRegistrationChecker
 	// ProxyURL overrides the credential and global proxy for this execution only.
 	// Credential refresh and token exchange must ignore it.
 	ProxyURL string
@@ -297,10 +292,6 @@ type StreamChunk struct {
 	// Incomplete reports that the upstream stream ended in an incomplete terminal state
 	// (e.g., response.incomplete) even if protocol translation mapped it to a normal chunk.
 	Incomplete bool
-	// PriorResponse marks a raw event owned by an earlier exchange on the same
-	// downstream WebSocket. It must bypass current-turn translation/accounting.
-	// HTTP executors and ordinary payloads leave this false.
-	PriorResponse bool
 	// Err reports any terminal error encountered while producing chunks.
 	Err error
 }
@@ -337,6 +328,14 @@ type RequestScopedError interface {
 type StreamTruncatedError interface {
 	error
 	IsStreamTruncated() bool
+}
+
+// ForwardedStreamError reports an upstream failure whose original error event
+// was already emitted in an earlier Payload. Consumers still settle the
+// attempt as failed, but must not append a duplicate error event after delivery.
+type ForwardedStreamError interface {
+	error
+	StreamErrorPayloadSent() bool
 }
 
 // TransientRateLimitError identifies a transient per-model capacity or

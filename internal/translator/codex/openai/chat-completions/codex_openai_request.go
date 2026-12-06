@@ -7,6 +7,7 @@
 package chat_completions
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	applypatch "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/apply-patch"
+	codexrequest "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/request"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 )
@@ -31,20 +33,34 @@ import (
 // Returns:
 //   - []byte: The transformed request data in OpenAI Responses API format
 func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertOpenAIRequestToResponses(modelName, inputRawJSON, stream, true)
+	return ConvertOpenAIRequestToCodexContext(context.Background(), modelName, inputRawJSON, stream)
+}
+
+// ConvertOpenAIRequestToCodexContext applies the selected OAuth request policy
+// without changing ordinary Chat or standard Responses conversion defaults.
+func ConvertOpenAIRequestToCodexContext(ctx context.Context, modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
+	referenceTools := translatorcommon.CodexRequestPathFromContext(ctx) != translatorcommon.CodexOriginalRequest
+	return convertOpenAIRequestToResponses(modelName, inputRawJSON, stream, true, referenceTools)
 }
 
 // ConvertOpenAIRequestToResponses converts to standard Responses without Codex defaults.
 func ConvertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertOpenAIRequestToResponses(modelName, inputRawJSON, stream, false)
+	return convertOpenAIRequestToResponses(modelName, inputRawJSON, stream, false, false)
 }
 
 // convertOpenAIRequestToResponses also reports a file or audio part Responses cannot
 // receive when it leaves a user turn with nothing to send.
-func convertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stream, codex bool) ([]byte, error) {
+func convertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stream, codex, referenceTools bool) ([]byte, error) {
 	rawJSON := inputRawJSON
 	var drops translatorcommon.UserTurnDrops
 	root := util.ParseGJSONBytesNoCopy(rawJSON)
+	if referenceTools {
+		inputDoc := ojson.NewDoc(inputRawJSON)
+		if _, err := codexrequest.StripCodexReferenceChatImageHistoryDoc(inputDoc); err != nil {
+			return nil, err
+		}
+		root = inputDoc.Get("@this")
+	}
 	tools := root.Get("tools")
 	toolResults := tools.Array()
 	// Start with empty JSON object
@@ -61,8 +77,8 @@ func convertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stre
 	}
 
 	// Map reasoning effort
-	if v := root.Get("reasoning_effort"); v.Exists() {
-		_ = outDoc.Set("reasoning.effort", v.Value())
+	if v := root.Get("reasoning_effort"); v.Type == ojson.String && strings.TrimSpace(v.String()) != "" {
+		_ = outDoc.Set("reasoning.effort", strings.TrimSpace(v.String()))
 	} else if codex {
 		_ = outDoc.Set("reasoning.effort", "medium")
 	}
@@ -280,10 +296,10 @@ func convertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stre
 					drops.EndTurn(turnSendable)
 				}
 
-				// Don't emit empty assistant messages when only tool_calls
-				// are present — Responses API needs function_call items
-				// directly, otherwise call_id matching fails (#2132).
-				if role != "assistant" || len(contentItems) > 0 {
+				// The reference policy retains the message before its tool calls,
+				// including empty content. Original conversion still omits empty
+				// assistant messages for its existing call matching behavior.
+				if referenceTools || role != "assistant" || len(contentItems) > 0 {
 					_ = msgDoc.SetRawBytes("content", translatorcommon.JoinRawArray(contentItems))
 					inputItems = append(inputItems, msgDoc.Bytes())
 				}
@@ -471,11 +487,11 @@ func convertOpenAIRequestToResponses(modelName string, inputRawJSON []byte, stre
 					if v := fn.Get("parameters"); v.Exists() {
 						_ = itemDoc.SetRawBytes("parameters", []byte(v.Raw))
 					}
-					if v := fn.Get("strict"); v.Exists() {
+					if v := fn.Get("strict"); v.Exists() && (!referenceTools || v.Type != ojson.Null) {
 						_ = itemDoc.Set("strict", v.Value())
 					} else {
 						// Chat Completions defaults strict to false while the Responses API
-						// defaults it to true, so an omitted value must be forwarded explicitly.
+						// defaults it to true. The reference policy also treats null as absent.
 						_ = itemDoc.Set("strict", false)
 					}
 				}

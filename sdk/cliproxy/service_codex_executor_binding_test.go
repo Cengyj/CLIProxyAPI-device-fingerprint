@@ -427,7 +427,7 @@ func TestRegisterExecutorsForAuths_DisabledXAIDoesNotSkipSubsequentForceReplace(
 	}
 
 	service.cfg = reloadedCfg
-	service.registerExecutorsForAuths([]*coreauth.Auth{disabledAuth, activeAuth}, executorRegistrationOptions{forceReplaceAuths: true})
+	service.registerExecutorsForAuths([]*coreauth.Auth{disabledAuth, activeAuth}, true)
 
 	secondExecutor, okSecond := service.coreManager.Executor("xai")
 	if !okSecond || secondExecutor == nil {

@@ -175,6 +175,7 @@ func (s *Service) commitConfigUpdate(newCfg *config.Config) configCommit {
 	s.cfgMu.Lock()
 	s.cfg = newCfg
 	s.cfgMu.Unlock()
+	s.invalidateCodexClientVersionConfig()
 	s.cancelStaleAntigravityProbes("")
 	s.configSequence++
 	registry.UpdateModelCatalogSources(newCfg.Models, newCfg.Home.Enabled)
@@ -243,7 +244,6 @@ func (s *Service) applyConfigRuntime(ctx context.Context, commit configCommit, s
 	s.registerAvailableExecutors(registrationCtx, executorRegistrationOptions{
 		includeBaseline:   cfg.Home.Enabled,
 		forceReplaceAuths: true,
-		updatedConfig:     cfg,
 		auths:             auths,
 	})
 	if errContext := ctx.Err(); errContext != nil {
@@ -264,6 +264,9 @@ func (s *Service) applyConfigRuntime(ctx context.Context, commit configCommit, s
 		return false
 	}
 	s.syncPluginModelRuntime(registrationCtx)
+	if ctx.Err() == nil {
+		s.codexClientVersionConfigReady(cfg)
+	}
 	if ctx.Err() == nil && s.hooks.OnConfigApplied != nil {
 		s.hooks.OnConfigApplied(s, cfg)
 	}

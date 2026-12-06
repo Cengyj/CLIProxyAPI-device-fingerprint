@@ -25,7 +25,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
-	coresession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
@@ -386,24 +386,16 @@ func truncateWebsocketCloseReason(reason string, maxBytes int) string {
 	return truncated.String()
 }
 
-// The authenticated owner is captured before execution. The Home dispatcher
-// may subsequently update Gin usage metadata without changing the socket owner.
-type responsesWebsocketCaller struct {
-	bound     bool
-	provider  string
-	principal string
-}
-
-func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Context, baseReq *http.Request, payload []byte, requestModelName string, owner responsesWebsocketCaller, updateRequestContext bool) (responsesWebsocketCaller, *interfaces.ErrorMessage) {
+func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Context, baseReq *http.Request, payload []byte, requestModelName string, updateRequestContext bool) (string, *interfaces.ErrorMessage) {
 	if h == nil || h.AccessManager == nil {
-		return owner, nil
+		return "", nil
 	}
 	sourceReq := baseReq
 	if sourceReq == nil && c != nil {
 		sourceReq = c.Request
 	}
 	if sourceReq == nil {
-		return owner, nil
+		return "", nil
 	}
 	authBody := payload
 	if requestModelName != "" && json.Valid(payload) && strings.TrimSpace(ojson.GetBytesNoCopy(payload, "model").String()) == "" {
@@ -432,27 +424,17 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 		if msg == "" {
 			msg = authErr.Error()
 		}
-		return owner, &interfaces.ErrorMessage{
+		return "", &interfaces.ErrorMessage{
 			StatusCode: authErr.HTTPStatusCode(),
 			Error:      errors.New(msg),
 		}
 	}
-	current := responsesWebsocketCaller{bound: true}
-	if result != nil {
-		current.provider, current.principal = result.Provider, result.Principal
-	}
-	// An active duplex stream is already executing for its authenticated caller.
-	if !updateRequestContext && owner.bound && current != owner {
-		return owner, &interfaces.ErrorMessage{
-			StatusCode: http.StatusUnauthorized,
-			Error:      errors.New("client credential changed during the websocket stream; reconnect"),
-		}
-	}
 	if result == nil {
-		return current, nil
+		return "", nil
 	}
 	if c != nil && updateRequestContext {
 		c.Set("userApiKey", result.Principal)
+		c.Set(handlers.WebsocketCallerScopeKey, session.CallerScope(result.Principal))
 		c.Set("accessProvider", result.Provider)
 		if len(result.Metadata) > 0 {
 			c.Set("accessMetadata", result.Metadata)
@@ -466,7 +448,7 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 			c.Request = c.Request.WithContext(reqCtx)
 		}
 	}
-	return current, nil
+	return result.Principal, nil
 }
 
 // ResponsesWebsocket handles websocket requests for /v1/responses.
@@ -488,9 +470,10 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	defer cancelSocket(nil)
 	c.Request = c.Request.WithContext(socketCtx)
 	upgradeRequest := c.Request.Clone(socketCtx)
-	principal, hadUpgradeAuth := c.Get("userApiKey")
-	upgradePrincipal, _ := principal.(string)
-	socketCaller := responsesWebsocketCaller{bound: hadUpgradeAuth, provider: c.GetString("accessProvider"), principal: upgradePrincipal}
+	upgradeScope := ""
+	if principal, ok := c.Get("userApiKey"); ok && principal != nil {
+		upgradeScope = session.CallerScope(fmt.Sprint(principal))
+	}
 	// Start Ping at upgrade, before opening an upstream stream can block.
 	var keepAliveMu sync.Mutex
 	var keepAliveIntervals chan time.Duration
@@ -551,26 +534,17 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	localInterrupt := newResponsesLocalInterrupt()
 	// Advanced on every upstream loss: input read under an older epoch predates the loss.
 	var inputEpoch atomic.Uint64
-	var interruptOwner atomic.Pointer[responsesWebsocketCaller]
-	if socketCaller.bound {
-		upgradeOwner := socketCaller
-		interruptOwner.Store(&upgradeOwner)
-	}
 	input, inputDone := readResponsesWebsocketInput(socketCtx, cancelSocket, conn, func(payload []byte) error {
-		interruptCtx := socketCtx
-		if owner := interruptOwner.Load(); owner != nil && owner.principal != "" {
-			interruptCtx = usage.WithAPIKey(interruptCtx, owner.principal)
-		}
-		return h.forwardResponsesWebsocketInterrupt(interruptCtx, passthroughSessionID, payload)
+		return h.forwardResponsesWebsocketInterrupt(socketCtx, passthroughSessionID, payload)
 	}, localInterrupt, writer, wsTimelineLog, &inputEpoch)
 	var duplexInput <-chan cliproxyexecutor.WebsocketInput
 	if codexResponseSteering {
 		duplexInput = input
 	}
-	sessionHint := websocketDownstreamSessionKey(upgradeRequest)
-	sharedToolKey := websocketSharedToolKey(sessionHint, passthroughSessionID, socketCaller)
-	retainResponsesWebsocketToolCaches(sharedToolKey)
-	privateToolKey := ""
+	downstreamSessionKey := websocketDownstreamSessionKey(c.Request)
+	var identityHistory websocketIdentityHistorySlot
+	defer identityHistory.close()
+	retainResponsesWebsocketToolCaches(downstreamSessionKey)
 	clientIP := websocketClientAddress(c)
 	log.Infof("responses websocket: client connected id=%s remote=%s", passthroughSessionID, clientIP)
 
@@ -616,8 +590,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 
 	var wsTerminateErr error
 	defer func() {
-		releaseResponsesWebsocketToolCaches(sharedToolKey)
-		releaseResponsesWebsocketToolCaches(privateToolKey)
+		releaseResponsesWebsocketToolCaches(downstreamSessionKey)
 		if wsTerminateErr != nil {
 			appendWebsocketTimelineDisconnect(wsTimelineLog, wsTerminateErr, time.Now())
 			// log.Infof("responses websocket: session closing id=%s reason=%v", passthroughSessionID, wsTerminateErr)
@@ -647,12 +620,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	lastResponseOutput := []byte("[]")
 	var observedCompaction responsesWebsocketObservedCompactionState
 	lastResponseID := ""
-	var lastResponseRoot coresession.CodexSessionRoot
-	var lastOwner string
-	var lastCaller responsesWebsocketCaller
 	localCompactionBoundary := false
 	// Remains pending until a generating request commits successfully.
 	pendingPrewarmID := ""
+	pendingSelectedPrewarm := false
+	pendingPrewarmBinding := ""
 	var lastResponsePendingToolCallIDs []string
 	pinnedAuthID := ""
 	// Preserve independent upstream auth affinity when a downstream session switches providers.
@@ -688,6 +660,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		return responsesWebsocketUpstreamModeHTTP
 	}
 	rememberPinnedAuth := func(authID string, modelName string) {
+		authID = strings.TrimSpace(authID)
 		auth, ok := sessionAuthByID(authID)
 		if authID == "" || !ok || auth == nil {
 			return
@@ -765,8 +738,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		if requestModelName == "" {
 			requestModelName = strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(lastRequest, "model").String()))
 		}
-		caller, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, payload, requestModelName, socketCaller, true)
-		if errAuth != nil {
+		// Home may have written the last dispatch's usage identity into userApiKey.
+		c.Set(handlers.WebsocketCallerScopeKey, upgradeScope)
+		if _, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, payload, requestModelName, true); errAuth != nil {
 			h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errAuth)
 			markAPIResponseTimestamp(c)
 			errorPayload, errWrite := writeResponsesWebsocketError(writer, wsTimelineLog, errAuth)
@@ -788,18 +762,6 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			continue
 		}
-		if socketCaller != caller {
-			nextShared := websocketSharedToolKey(sessionHint, passthroughSessionID, caller)
-			if nextShared != sharedToolKey {
-				retainResponsesWebsocketToolCaches(nextShared)
-				releaseResponsesWebsocketToolCaches(sharedToolKey)
-				sharedToolKey = nextShared
-			}
-			verifiedOwner := caller
-			interruptOwner.Store(&verifiedOwner)
-		}
-		socketCaller = caller
-		callerChanged := lastCaller.bound && caller != lastCaller
 		if msgEpoch < inputEpoch.Load() {
 			if errWrite := writeResponsesWebsocketPreviousResponseNotFound(writer, wsTimelineLog, payload); errWrite != nil {
 				wsTerminateErr = errWrite
@@ -934,18 +896,25 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		var requestJSON []byte
 		var updatedLastRequest []byte
 		var errMsg *interfaces.ErrorMessage
+		var selectedPrewarmError *interfaces.ErrorMessage
+		var legacyValidationError error
 		previousResponseID := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "previous_response_id").String())
 		isPrewarm := !useUpstreamWebsocketPassthrough && shouldHandleResponsesWebsocketPrewarmLocally(payload, false)
-		if callerChanged && !requestRequiresCurrentUpstreamWebsocket && !nativeWebsocketPassthrough {
-			// A fresh request under another verified caller cannot inherit the previous
-			// caller's HTTP transcript, pending tools or instructions.
-			requestJSON, updatedLastRequest, errMsg = normalizeResponseCreateRequest(payload)
-		} else if pendingPrewarmID != "" && previousResponseID != "" {
-			if previousResponseID != pendingPrewarmID {
+		if pendingPrewarmID != "" && previousResponseID != "" {
+			if pendingSelectedPrewarm && upstreamMode == responsesWebsocketUpstreamModeWS {
+				// A pinned incremental connection sends only this delta. Both
+				// real and synthetic parent IDs remain upstream-validated under
+				// the original connection, auth and identity binding.
+				requestJSON, updatedLastRequest, errMsg = normalizeResponsesWebsocketSelectedPrewarmIncremental(payload, lastRequest)
+			} else if previousResponseID != pendingPrewarmID {
 				errMsg = responsesWebsocketPreviousResponseNotFoundError()
+			} else if pendingSelectedPrewarm {
+				requestJSON, updatedLastRequest, errMsg = normalizeResponsesWebsocketSelectedPrewarmFollowup(payload, lastRequest)
 			} else {
 				requestJSON, updatedLastRequest, errMsg = normalizeResponsesWebsocketPrewarmFollowup(payload, lastRequest)
 			}
+		} else if pendingSelectedPrewarm && previousResponseID == "" && ojson.GetBytesNoCopy(payload, "type").String() == wsRequestTypeAppend {
+			requestJSON, updatedLastRequest, errMsg = normalizeResponsesWebsocketSelectedPrewarmFollowup(payload, lastRequest)
 		} else if isPrewarm && previousResponseID == "" {
 			input := ojson.GetBytesNoCopy(payload, "input")
 			if input.Exists() && !input.IsArray() {
@@ -959,7 +928,15 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 		} else if pendingPrewarmID != "" && ojson.GetBytesNoCopy(payload, "type").String() == wsRequestTypeCreate {
 			input := ojson.GetBytesNoCopy(payload, "input")
-			if input.Exists() && !input.IsArray() {
+			if pendingSelectedPrewarm {
+				// Abandoning a selected prewarm starts a fresh root. Do not
+				// inherit its model, instructions, or unsent input.
+				requestJSON, errMsg = normalizeResponsesWebsocketPassthroughRequest(payload, requestModelName)
+				if explicitRequestModelName == "" && errMsg == nil {
+					errMsg = &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: fmt.Errorf("missing model in response.create request")}
+				}
+				updatedLastRequest = requestJSON
+			} else if input.Exists() && !input.IsArray() {
 				errMsg = &interfaces.ErrorMessage{
 					StatusCode: http.StatusBadRequest,
 					Error:      fmt.Errorf("websocket request requires array field: input"),
@@ -984,6 +961,21 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				false,
 				allowCompactionReplayBypass,
 			)
+		}
+		if errMsg != nil && len(lastRequest) == 0 && previousResponseID == "" && explicitRequestModelName != "" && ojson.GetBytesNoCopy(payload, "type").String() == wsRequestTypeCreate && h.AuthManager.MayUseCodexConvergence() {
+			input := ojson.GetBytesNoCopy(payload, "input")
+			if input.Exists() && !input.IsArray() {
+				legacyValidationError = &cliproxyexecutor.WebsocketRequestValidationError{Status: errMsg.StatusCode, Message: errMsg.Error.Error()}
+				requestJSON, errMsg = normalizeResponsesWebsocketPassthroughRequest(payload, requestModelName)
+				updatedLastRequest = requestJSON
+				isPrewarm = false
+			}
+		}
+		if pendingSelectedPrewarm && errMsg != nil && requestModelName != "" {
+			// Resolve the actual credential before accepting or rejecting a
+			// turn against data retained under the previous policy.
+			selectedPrewarmError, errMsg = errMsg, nil
+			requestJSON, _ = normalizeResponsesWebsocketPassthroughRequest(payload, requestModelName)
 		}
 		if errMsg != nil {
 			h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errMsg)
@@ -1034,17 +1026,21 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				return
 			}
 			pendingPrewarmID = prewarmID
-			lastOwner, lastCaller, lastResponseRoot = "", caller, coresession.CodexSessionRoot{}
+			pendingSelectedPrewarm = false
 			continue
 		}
 
-		var toolPlan *responsesWebsocketToolPlan
+		var toolCacheTurn *responsesWebsocketToolCacheTurn
+		var prepareIdentityHistory cliproxyexecutor.WebsocketHistoryPreparation
 		nextLastRequest := lastRequest
 		if nativeWebsocketPassthrough {
 			if modelName := strings.TrimSpace(ojson.GetBytesNoCopy(requestJSON, "model").String()); modelName != "" {
 				passthroughModelName = strings.Clone(modelName)
 			}
 		} else {
+			original := requestJSON
+			requestJSON, toolCacheTurn = prepareResponsesWebsocketFallbackTurn(downstreamSessionKey, requestJSON)
+			prepareIdentityHistory, toolCacheTurn = identityHistory.preparation(downstreamSessionKey, original, requestJSON, toolCacheTurn)
 			nextLastRequest = requestJSON
 		}
 
@@ -1062,8 +1058,10 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		var lastAttemptedAuthID string
 		var attemptedUpstreamMode string
 		var selectedAuthObserved bool
+		var selectedPrewarm responsesWebsocketSelectedPrewarm
 		var preserveNativeOutput atomic.Bool
 		var pinnedAuthAttempted bool
+		var invalidatedPrewarm atomic.Bool
 		var cliCtx context.Context
 		var completedOutput []byte
 		var completedResponseID string
@@ -1071,18 +1069,6 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		var forwardErrMsg *interfaces.ErrorMessage
 
 		turnExecutionParent := coreauth.WithFreshRequestContinuitySession(executionParent)
-		var parentRoot coresession.CodexSessionRoot
-		if !callerChanged && !nativeWebsocketPassthrough && lastResponseID != "" && lastResponseRoot != (coresession.CodexSessionRoot{}) {
-			if previousResponseID == lastResponseID {
-				parentRoot = lastResponseRoot
-			} else if previousResponseID == "" && ojson.GetBytesNoCopy(payload, "type").String() == wsRequestTypeAppend {
-				input := ojson.GetBytesNoCopy(payload, "input")
-				if !shouldReplaceWebsocketTranscript(payload, input) && inputSatisfiesPendingToolCalls(input, lastResponsePendingToolCallIDs) && !(allowCompactionReplayBypass && inputContainsFullTranscript(input)) {
-					parentRoot = lastResponseRoot
-				}
-			}
-		}
-		turnExecutionParent = coreauth.WithCodexWebsocketFrame(turnExecutionParent, payload, parentRoot)
 		for {
 			lastAttemptedAuthID = pinnedAuthID
 			attemptedUpstreamMode = responsesWebsocketUpstreamModeUnknown
@@ -1092,30 +1078,37 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			codexDuplexStream.Store(false)
 			pinnedAuthAttempted = false
 			turnStartEpoch := inputEpoch.Load()
-			toolPlan = &responsesWebsocketToolPlan{input: requestJSON, shared: sharedToolKey, native: nativeWebsocketPassthrough, callerChanged: callerChanged, parentOwner: lastOwner, hasParent: requestRequiresCurrentUpstreamWebsocket && pendingPrewarmID == "", unknownResponse: previousResponseID != "" && previousResponseID != lastResponseID}
-			if !nativeWebsocketPassthrough && !callerChanged && len(lastRequest) != 0 && pendingPrewarmID == "" && previousResponseID == "" && ojson.GetBytesNoCopy(payload, "type").String() == wsRequestTypeCreate {
-				toolPlan.independentFrame = payload
-			}
 			var cliCancel handlers.APIHandlerCancelFunc
 			cliCtx, cliCancel = h.GetContextWithCancel(h, c, turnExecutionParent)
 			cliCtx = cliproxyexecutor.WithDownstreamWebsocket(cliCtx)
-			priorFrames := make(chan responsesWebsocketPriorFrame)
-			priorCtx := cliCtx
-			cliCtx = interfaces.WithResponsesWebsocketPriorFrame(cliCtx, func(payload []byte) error {
-				frame := responsesWebsocketPriorFrame{payload: payload, ack: make(chan error, 1)}
-				select {
-				case <-priorCtx.Done():
-					return priorCtx.Err()
-				case priorFrames <- frame:
+			if legacyValidationError != nil {
+				cliCtx = cliproxyexecutor.WithWebsocketLegacyValidation(cliCtx, legacyValidationError)
+			}
+			if nativeWebsocketPassthrough || len(lastRequest) == 0 {
+				inheritedModel := ""
+				if pendingSelectedPrewarm {
+					inheritedModel = strings.Clone(ojson.GetBytesNoCopy(lastRequest, "model").Raw)
 				}
-				select {
-				case <-priorCtx.Done():
-					return priorCtx.Err()
-				case err := <-frame.ack:
-					return err
-				}
-			})
-			cliCtx = interfaces.WithResponsesWebsocketAttempt(cliCtx, toolPlan.prepare)
+				cliCtx = cliproxyexecutor.WithWebsocketCallerRequest(cliCtx, payload, inheritedModel)
+			}
+			if pendingSelectedPrewarm {
+				cliCtx = cliproxyexecutor.WithWebsocketPrewarmContinuation(cliCtx, func(binding string) error {
+					if binding == "" || binding != pendingPrewarmBinding {
+						invalidatedPrewarm.Store(true)
+						return &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true, NotSent: true}
+					}
+					if selectedPrewarmError != nil {
+						return &selectedPrewarmValidationError{message: selectedPrewarmError}
+					}
+					return nil
+				})
+			}
+			if generate := ojson.GetBytesNoCopy(requestJSON, "generate"); generate.Exists() && !generate.Bool() {
+				cliCtx = cliproxyexecutor.WithWebsocketPrewarmHandler(cliCtx, selectedPrewarm.prepare)
+			}
+			if prepareIdentityHistory != nil {
+				cliCtx = cliproxyexecutor.WithWebsocketHistoryPreparation(cliCtx, prepareIdentityHistory, toolCacheTurn.resetIdentityHistory)
+			}
 			if !nativeWebsocketPassthrough && !ojson.GetBytesNoCopy(payload, "instructions").Exists() {
 				if inherited := ojson.GetBytesNoCopy(requestJSON, "instructions"); inherited.Exists() {
 					cliCtx = cliproxyexecutor.WithInheritedWebsocketInstructions(cliCtx, strings.Clone(inherited.Raw))
@@ -1125,12 +1118,23 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			cliCtx = cliproxyexecutor.WithWebsocketInputEpoch(cliCtx, &inputEpoch, msgEpoch)
 			if duplexInput != nil {
 				cliCtx = cliproxyexecutor.WithWebsocketInput(cliCtx, duplexInput)
+				cliCtx = coreauth.WithWebsocketAuthSnapshot(cliCtx, sessionAuthByID)
+				if h != nil && h.AuthManager != nil {
+					cliCtx = coreauth.WithWebsocketConvergencePolicy(cliCtx, h.AuthManager.CodexConvergencePolicySnapshot)
+				}
 				cliCtx = cliproxyexecutor.WithWebsocketAuthCheck(cliCtx, func(authID string) bool {
-					return h.AuthManager.WebsocketAuthEnabled(passthroughSessionID, authID)
+					current, ok := sessionAuthByID(authID)
+					return ok && current != nil && !current.Disabled && current.Status != coreauth.StatusDisabled
 				})
-				turnOwner := socketCaller
+				boundPrincipal := usage.APIKeyFromContext(cliCtx)
 				cliCtx = cliproxyexecutor.WithWebsocketTurnAuthorizer(cliCtx, func(turnPayload []byte) ([]byte, error) {
-					_, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, turnPayload, modelName, turnOwner, false)
+					principal, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, turnPayload, modelName, false)
+					if errAuth == nil && principal != "" && principal != boundPrincipal {
+						errAuth = &interfaces.ErrorMessage{
+							StatusCode: http.StatusUnauthorized,
+							Error:      errors.New("client credential changed during the websocket stream; reconnect"),
+						}
+					}
 					if errAuth == nil {
 						return nil, nil
 					}
@@ -1142,9 +1146,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			cliCtx = handlers.WithExecutionSessionID(cliCtx, passthroughSessionID)
 			cliCtx = handlers.WithSelectedAuthIDCallback(cliCtx, func(authID string) {
+				selectedPrewarm.reset()
 				preserveNativeOutput.Store(false)
 				codexDuplexStream.Store(false)
 				cliproxyexecutor.ResetLocalWebsocketTurn(cliCtx)
+				authID = strings.TrimSpace(authID)
 				if authID == "" || h == nil || h.AuthManager == nil {
 					return
 				}
@@ -1159,10 +1165,12 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				codexDuplexStream.Store(duplexInput != nil && attemptedUpstreamMode == responsesWebsocketUpstreamModeWS && strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
 				preserveNativeOutput.Store(nativeRequest && strings.EqualFold(strings.TrimSpace(selectedAuth.Provider), "codex"))
 			})
-			if isPluginExecutorRoute {
-				executionAuthID = ""
+			if executionAuthID != "" && !isPluginExecutorRoute {
+				cliCtx = handlers.WithPinnedAuthID(cliCtx, executionAuthID)
 			}
-			cliCtx = handlers.WithRegisteredAuthSelection(cliCtx, executionAuthID, excludedAuthIDs)
+			if len(excludedAuthIDs) > 0 {
+				cliCtx = handlers.WithExcludedAuthIDs(cliCtx, excludedAuthIDs)
+			}
 			var dataChan <-chan []byte
 			var errChan <-chan *interfaces.ErrorMessage
 			if h != nil && h.HasSchedulerContinuity() {
@@ -1186,6 +1194,16 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			var failoverInPlace bool
 			var downstreamCommitted atomic.Bool
 			replayPinnedAuthFailure := func(errMsg *interfaces.ErrorMessage) bool {
+				var callerErr *cliproxyexecutor.WebsocketRequestValidationError
+				if errors.As(errMsg.Error, &callerErr) {
+					_, lossWriteErr = writeResponsesWebsocketError(writer, wsTimelineLog, errMsg)
+					return true
+				}
+				var prewarmErr *selectedPrewarmValidationError
+				if errors.As(errMsg.Error, &prewarmErr) {
+					_, lossWriteErr = writeResponsesWebsocketError(writer, wsTimelineLog, prewarmErr.message)
+					return true
+				}
 				if cliproxyexecutor.IsUpstreamWebsocketTurnError(errMsg.Error) {
 					// The upstream websocket was lost: tell the client, keep its socket open, and
 					// fence the input it sent before the loss. A refused continuation is not a loss.
@@ -1249,12 +1267,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				wsTimelineLog,
 				passthroughSessionID,
 				responsesWebsocketForwardOptions{
-					priorFrames:              priorFrames,
 					preserveCompletionOutput: preserveNativeOutput.Load,
 					duplexStream: func() bool {
 						return codexDuplexStream.Load() && !cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
 					},
-					toolPlan:           toolPlan,
+					toolCacheTurn:      toolCacheTurn,
 					suppressError:      replayPinnedAuthFailure,
 					onDownstreamCommit: func() { downstreamCommitted.Store(true) },
 					localInterrupt:     localInterrupt,
@@ -1264,6 +1281,10 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				},
 			)
 			cliCancel(nil)
+			if lossWriteErr != nil {
+				wsTerminateErr = lossWriteErr
+				return
+			}
 			if errForward != nil {
 				wsTerminateErr = errForward
 				switch {
@@ -1291,6 +1312,15 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				}
 				break
 			}
+			var prewarmValidationErr *selectedPrewarmValidationError
+			if forwardErrMsg != nil && errors.As(forwardErrMsg.Error, &prewarmValidationErr) {
+				// Local validation did not touch the upstream socket or auth.
+				break
+			}
+			var callerValidationErr *cliproxyexecutor.WebsocketRequestValidationError
+			if forwardErrMsg != nil && errors.As(forwardErrMsg.Error, &callerValidationErr) {
+				break
+			}
 			if forwardErrMsg != nil {
 				if failoverInPlace {
 					retriedPinnedFailover = true
@@ -1306,6 +1336,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 					failoverDoc := ojson.NewDoc(requestJSON)
 					_ = failoverDoc.Delete("type")
 					requestJSON = failoverDoc.Bytes()
+					original := requestJSON
+					requestJSON, toolCacheTurn = prepareResponsesWebsocketFallbackTurn(downstreamSessionKey, requestJSON)
+					prepareIdentityHistory, toolCacheTurn = identityHistory.preparation(downstreamSessionKey, original, requestJSON, toolCacheTurn)
 					nextLastRequest = requestJSON
 					continue
 				}
@@ -1327,34 +1360,35 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			break
 		}
+		if invalidatedPrewarm.Load() {
+			pendingPrewarmID, pendingPrewarmBinding, pendingSelectedPrewarm = "", "", false
+			lastRequest = nil
+		}
 		if forwardErrMsg != nil {
 			continue
 		}
-
-		attempt := toolPlan.active.Load()
-		if attempt != nil {
-			// The first frame can negotiate WS even though it was normalized as
-			// a fallback candidate. Native private responses are owned upstream.
-			if attemptedUpstreamMode == responsesWebsocketUpstreamModeWS && attempt.owner != "" && !cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx) {
-				attempt.turn = nil
-			}
-			nextPrivate := ""
-			if attempt.owner != "" && attempt.turn != nil {
-				nextPrivate = attempt.turn.sessionKey
-			}
-			if nextPrivate != privateToolKey {
-				retainResponsesWebsocketToolCaches(nextPrivate)
-				releaseResponsesWebsocketToolCaches(privateToolKey)
-				privateToolKey = nextPrivate
-			}
-			attempt.turn.commit()
-			lastOwner = attempt.owner
-			if !nativeWebsocketPassthrough {
-				nextLastRequest = attempt.payload
-			}
+		if warmup, id, binding := selectedPrewarm.snapshot(); id != "" {
+			lastRequest = warmup
+			pendingPrewarmID, pendingSelectedPrewarm = id, true
+			pendingPrewarmBinding = binding
+			lastResponseOutput = []byte("[]")
+			observedCompaction.clear()
+			lastResponseID = ""
+			lastResponsePendingToolCallIDs = nil
+			localCompactionBoundary = false
+			continue
 		}
-		lastCaller = caller
+
+		var errHistory error
+		nextLastRequest, errHistory = toolCacheTurn.identityPreparedRequest(nextLastRequest)
+		if errHistory != nil {
+			wsTerminateErr = errHistory
+			return
+		}
+		toolCacheTurn.commit()
 		pendingPrewarmID = ""
+		pendingSelectedPrewarm = false
+		pendingPrewarmBinding = ""
 		localTurnExecuted := cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
 		if localTurnExecuted {
 			attemptedUpstreamMode = responsesWebsocketUpstreamModeHTTP
@@ -1419,10 +1453,6 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				}
 			}
 			lastResponseID = strings.TrimSpace(completedResponseID)
-			lastResponseRoot = coresession.CodexSessionRoot{}
-			if lastOwner != "" {
-				lastResponseRoot = coreauth.CodexTurnSourceFromContext(cliCtx).ResolvedRoot()
-			}
 			lastResponsePendingToolCallIDs = append([]string(nil), completedPendingToolCallIDs...)
 		}
 	}
@@ -1465,7 +1495,7 @@ func responsesWebsocketRequestRequiresCurrentUpstream(payload []byte) bool {
 
 func responsesWebsocketNativePassthroughAllowed(upstreamMode string, useUpstreamWebsocket bool, pinnedAuthID string, upstreamAuthID string) bool {
 	return upstreamMode == responsesWebsocketUpstreamModeWS && useUpstreamWebsocket &&
-		pinnedAuthID != "" && pinnedAuthID == upstreamAuthID
+		strings.TrimSpace(pinnedAuthID) != "" && strings.TrimSpace(pinnedAuthID) == strings.TrimSpace(upstreamAuthID)
 }
 
 func websocketClientAddress(c *gin.Context) string {

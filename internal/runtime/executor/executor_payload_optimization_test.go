@@ -69,7 +69,7 @@ func TestCodexMultipartImageEditAppendsExistingImages(t *testing.T) {
 		t.Fatalf("close multipart writer: %v", errClose)
 	}
 
-	output, _, errRewrite := codexRewriteOpenAIImageEditMultipartToJSON(body.Bytes(), "gpt-image-1.5", writer.Boundary(), false)
+	output, _, errRewrite := codexRewriteOpenAIImageEditMultipartToJSON(body.Bytes(), "gpt-image-1.5", writer.Boundary(), false, false)
 	if errRewrite != nil {
 		t.Fatalf("rewrite multipart payload: %v", errRewrite)
 	}

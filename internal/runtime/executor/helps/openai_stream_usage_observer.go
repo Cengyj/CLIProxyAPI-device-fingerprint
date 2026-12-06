@@ -5,16 +5,32 @@ import "bytes"
 // OpenAIStreamUsageObserver assembles SSE events for accounting while callers
 // continue forwarding the original network chunks unchanged.
 type OpenAIStreamUsageObserver struct {
-	usage         *StreamUsageBuffer
-	line          []byte
-	data          [][]byte
-	dataBytes     int
-	maxBytes      int
-	lineOverflow  bool
-	eventOverflow bool
+	usage              *StreamUsageBuffer
+	line               []byte
+	data               [][]byte
+	dataBytes          int
+	maxBytes           int
+	lineOverflow       bool
+	eventOverflow      bool
+	eventObserver      func([]byte)
+	namedEventObserver func(string, []byte)
+	eventName          string
+}
+
+// ObserveEvents installs an optional read-only observer of complete SSE data.
+// It shares the accounting parser's bounds and never changes forwarded bytes.
+func (o *OpenAIStreamUsageObserver) ObserveEvents(observer func([]byte)) {
+	o.eventObserver = observer
+}
+
+// ObserveNamedEvents also exposes an SSE event name for terminal accounting.
+// It shares the same bounded parser and never changes the forwarded stream.
+func (o *OpenAIStreamUsageObserver) ObserveNamedEvents(observer func(string, []byte)) {
+	o.namedEventObserver = observer
 }
 
 // NewOpenAIStreamUsageObserver bounds both incomplete lines and assembled events.
+// A nil usage buffer permits read-only event observation without accounting.
 func NewOpenAIStreamUsageObserver(usage *StreamUsageBuffer, maxBytes int) *OpenAIStreamUsageObserver {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxStreamModelBufferBound
@@ -24,7 +40,7 @@ func NewOpenAIStreamUsageObserver(usage *StreamUsageBuffer, maxBytes int) *OpenA
 
 // Feed consumes arbitrary network chunks, retaining incomplete lines across reads.
 func (o *OpenAIStreamUsageObserver) Feed(chunk []byte) {
-	if o == nil || o.usage == nil {
+	if o == nil {
 		return
 	}
 	for len(chunk) > 0 {
@@ -61,7 +77,7 @@ func (o *OpenAIStreamUsageObserver) Feed(chunk []byte) {
 
 // Finish observes a trailing event even if the upstream omitted its final newline.
 func (o *OpenAIStreamUsageObserver) Finish() {
-	if o == nil || o.usage == nil {
+	if o == nil {
 		return
 	}
 	if !o.lineOverflow && len(o.line) > 0 {
@@ -78,7 +94,14 @@ func (o *OpenAIStreamUsageObserver) observeLine(line []byte) {
 		o.flushEvent()
 		return
 	}
-	if o.eventOverflow || !bytes.HasPrefix(line, []byte("data:")) {
+	if o.eventOverflow {
+		return
+	}
+	if bytes.HasPrefix(line, []byte("event:")) {
+		o.eventName = string(bytes.TrimPrefix(line[len("event:"):], []byte(" ")))
+		return
+	}
+	if !bytes.HasPrefix(line, []byte("data:")) {
 		return
 	}
 	payload := bytes.TrimPrefix(line[len("data:"):], []byte(" "))
@@ -95,17 +118,29 @@ func (o *OpenAIStreamUsageObserver) dropEvent() {
 	o.eventOverflow = true
 	o.data = nil
 	o.dataBytes = 0
+	o.eventName = ""
 }
 
 func (o *OpenAIStreamUsageObserver) flushEvent() {
 	if !o.eventOverflow && len(o.data) > 0 {
+		var payload []byte
 		if len(o.data) == 1 {
-			o.usage.ObserveOpenAIStream(o.data[0])
+			payload = o.data[0]
 		} else {
-			o.usage.ObserveOpenAIStream(bytes.Join(o.data, []byte("\n")))
+			payload = bytes.Join(o.data, []byte("\n"))
+		}
+		if o.usage != nil {
+			o.usage.ObserveOpenAIStream(payload)
+		}
+		if o.eventObserver != nil {
+			o.eventObserver(payload)
+		}
+		if o.namedEventObserver != nil {
+			o.namedEventObserver(o.eventName, payload)
 		}
 	}
 	o.data = nil
 	o.dataBytes = 0
 	o.eventOverflow = false
+	o.eventName = ""
 }

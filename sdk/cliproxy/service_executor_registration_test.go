@@ -160,7 +160,7 @@ func TestRegisterExecutorForAuth_OpenAICompatUsesNamespacedProviderKey(t *testin
 				coreManager: coreauth.NewManager(nil, nil, nil),
 			}
 
-			service.registerExecutorsForAuths(tt.auths, executorRegistrationOptions{forceReplaceAuths: true})
+			service.registerExecutorsForAuths(tt.auths, true)
 
 			nativeExecutor, okNative := service.coreManager.Executor("kimi")
 			if !okNative {

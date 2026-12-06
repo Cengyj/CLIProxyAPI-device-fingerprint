@@ -22,7 +22,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
@@ -31,15 +30,6 @@ import (
 )
 
 var benchmarkBuildCodexWebsocketRequestBodyOutput []byte
-
-// Standalone header tests do not run the executor's route selection.
-func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, cfg *config.Config, native bool, sources ...http.Header) http.Header {
-	var source http.Header
-	if len(sources) != 0 {
-		source = sources[0]
-	}
-	return applyCodexWebsocketAttemptHeaders(ctx, headers, auth, token, cfg, native, codexUseSIWCForRequest(ctx, auth, source), helps.CodexDevicePolicy{}, helps.CodexDeviceSessionIDs{}, source)
-}
 
 func TestBuildCodexWebsocketRequestBodyPreservesPreviousResponseID(t *testing.T) {
 	body := []byte(`{"model":"gpt-5-codex","previous_response_id":"resp-1","input":[{"type":"message","id":"msg-1"}]}`)
@@ -860,7 +850,7 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 		ch := make(chan codexWebsocketRead, 1)
 		done := make(chan struct{})
 		invalidateCalls := 0
-		invalidated := sendTerminalWebsocketRead(ch, done, websocketReadError(nil, terminalErr), func() {
+		invalidated := sendTerminalWebsocketRead(ch, done, codexWebsocketRead{err: terminalErr}, func() {
 			invalidateCalls++
 		})
 		if invalidated {
@@ -870,8 +860,8 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 			t.Fatalf("invalidate calls = %d, want 0", invalidateCalls)
 		}
 		event := <-ch
-		if !errors.Is(event.err(), terminalErr) {
-			t.Fatalf("terminal error = %v, want %v", event.err(), terminalErr)
+		if !errors.Is(event.err, terminalErr) {
+			t.Fatalf("terminal error = %v, want %v", event.err, terminalErr)
 		}
 	})
 
@@ -883,7 +873,7 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 		result := make(chan bool, 1)
 
 		go func() {
-			result <- sendTerminalWebsocketRead(ch, done, websocketReadError(nil, terminalErr), func() {
+			result <- sendTerminalWebsocketRead(ch, done, codexWebsocketRead{err: terminalErr}, func() {
 				close(invalidateCalled)
 			})
 		}()
@@ -902,8 +892,8 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 		<-ch
 		select {
 		case event := <-ch:
-			if !errors.Is(event.err(), terminalErr) {
-				t.Fatalf("terminal error = %v, want %v", event.err(), terminalErr)
+			if !errors.Is(event.err, terminalErr) {
+				t.Fatalf("terminal error = %v, want %v", event.err, terminalErr)
 			}
 		case <-time.After(time.Second):
 			t.Fatal("timed out waiting for terminal read")
@@ -922,7 +912,7 @@ func TestSendTerminalWebsocketReadInvalidatesBeforeWaitingForCapacity(t *testing
 		ch := make(chan codexWebsocketRead, 1)
 		ch <- codexWebsocketRead{payload: []byte("queued")}
 		done := make(chan struct{})
-		invalidated := sendTerminalWebsocketRead(ch, done, websocketReadError(nil, terminalErr), func() {
+		invalidated := sendTerminalWebsocketRead(ch, done, codexWebsocketRead{err: terminalErr}, func() {
 			close(done)
 		})
 		if !invalidated {

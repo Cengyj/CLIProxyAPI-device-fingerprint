@@ -6,7 +6,11 @@
 package gemini
 
 import (
+	"context"
+	"crypto/rand"
 	"fmt"
+	"io"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -34,7 +38,17 @@ import (
 //
 // Returns:
 //   - []byte: The transformed request data in Codex API format
-func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) ([]byte, error) {
+func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
+	return ConvertGeminiRequestToCodexContext(context.Background(), modelName, inputRawJSON, stream)
+}
+
+// ConvertGeminiRequestToCodexContext applies the selected Codex OAuth wire
+// policy without changing the default translator used by other callers.
+func ConvertGeminiRequestToCodexContext(ctx context.Context, modelName string, inputRawJSON []byte, _ bool) ([]byte, error) {
+	return convertGeminiRequestToCodex(ctx, modelName, inputRawJSON, rand.Reader)
+}
+
+func convertGeminiRequestToCodex(ctx context.Context, modelName string, inputRawJSON []byte, entropy io.Reader) ([]byte, error) {
 	rawJSON := inputRawJSON
 	// Base template
 	outDoc := ojson.NewDocString(`{"model":"","instructions":"","input":[]}`)
@@ -59,12 +73,17 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 		}
 	}
 
-	// helper for generating paired call IDs in the form: call_gemini_<seq>
-	// Gemini uses sequential pairing across possibly multiple in-flight
-	// functionCalls, so we keep a FIFO queue of generated call IDs and
-	// consume them in order when functionResponses arrive.
+	// Explicit IDs retain their pairing across replayed history. Missing IDs
+	// use the selected policy, and unlabelled responses consume the FIFO queue.
 	var pendingCallIDs []string
 	callCounter := 0
+	newCallID := func() (string, error) {
+		if translatorcommon.CodexRequestPathFromContext(ctx) != translatorcommon.CodexOriginalRequest {
+			return newReferenceGeminiCallID(entropy)
+		}
+		callCounter++
+		return fmt.Sprintf("call_gemini_%016d", callCounter), nil
+	}
 	emittedThoughtSignatures := map[string]bool{}
 	signatureTargetModel := translatorcommon.ResolveCodexReplayTargetModel(modelName, inputRawJSON)
 
@@ -237,8 +256,11 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 					// Reuse gateway-provided IDs when present, otherwise generate one for pairing.
 					id := getGeminiCallID(fc)
 					if id == "" {
-						callCounter++
-						id = fmt.Sprintf("call_gemini_%016d", callCounter)
+						var errID error
+						id, errID = newCallID()
+						if errID != nil {
+							return nil, errID
+						}
 					}
 					_ = fnDoc.Set("call_id", id)
 					pendingCallIDs = append(pendingCallIDs, id)
@@ -253,7 +275,12 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 						pendingTurnCallCount--
 					}
 					fnoDoc := ojson.NewDocString(`{"type":"function_call_output"}`)
-					audioItems := setCodexFunctionCallOutputFromGemini(fnoDoc, fr)
+					var audioItems [][]byte
+					if translatorcommon.CodexRequestPathFromContext(ctx) != translatorcommon.CodexOriginalRequest {
+						audioItems = setCodexReferenceFunctionCallOutputFromGemini(fnoDoc, fr)
+					} else {
+						audioItems = setCodexFunctionCallOutputFromGemini(fnoDoc, fr)
+					}
 					// attach the oldest queued call_id to pair the response
 					// with its call. If the queue is empty, generate a new id.
 					var id string
@@ -265,8 +292,11 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 						// pop the first element
 						pendingCallIDs = pendingCallIDs[1:]
 					} else {
-						callCounter++
-						id = fmt.Sprintf("call_gemini_%016d", callCounter)
+						var errID error
+						id, errID = newCallID()
+						if errID != nil {
+							return nil, errID
+						}
 					}
 					if len(audioItems) > 0 {
 						pendingToolAudioRelay = append(pendingToolAudioRelay, codexGeminiToolAudioGroup{
@@ -404,6 +434,24 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 	_ = outDoc.Set("include", []string{"reasoning.encrypted_content"})
 
 	return outDoc.Bytes(), nil
+}
+
+// newReferenceGeminiCallID matches the reference's 24 independent, uniformly
+// sampled base-62 characters. An entropy failure stops preparation rather than
+// panicking or silently falling back to predictable IDs.
+func newReferenceGeminiCallID(entropy io.Reader) (string, error) {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	limit := big.NewInt(int64(len(alphabet)))
+	var out [29]byte
+	copy(out[:], "call_")
+	for i := 5; i < len(out); i++ {
+		n, errRandom := rand.Int(entropy, limit)
+		if errRandom != nil {
+			return "", fmt.Errorf("generate codex Gemini tool call ID: %w", errRandom)
+		}
+		out[i] = alphabet[n.Int64()]
+	}
+	return string(out[:]), nil
 }
 
 // geminiPartThoughtSignature extracts a part's thought signature under either

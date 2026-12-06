@@ -47,7 +47,7 @@ func TestCodexImagePayloadPreservesResolvedAlias(t *testing.T) {
 				Model:   "openai/gpt-image-2-cpr",
 				Payload: []byte(`{"model":"gpt-image-2","prompt":"diagnostic"}`),
 			}
-			body, _, _, errPrepare := NewCodexExecutor(&config.Config{}).prepareDirectOpenAIImageBody(nil, req, codexOpenAIImageTestOptions(codexImagesGenerationsPath, stream), stream)
+			body, _, _, errPrepare := NewCodexExecutor(&config.Config{}).prepareDirectOpenAIImageBody(context.Background(), nil, req, codexOpenAIImageTestOptions(codexImagesGenerationsPath, stream), stream)
 			if errPrepare != nil {
 				t.Fatal(errPrepare)
 			}

@@ -41,15 +41,15 @@ func MergeExistingAuthMetadata(target *Auth, existingMap map[string]any) {
 		if IsAuthTokenPayloadKey(k) {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(target.Provider), "codex") {
-			if codex.IsCodexExpirationKey(k) || codex.IsCodexRefreshTimeKey(k) {
+		if strings.EqualFold(strings.TrimSpace(target.Provider), "antigravity") {
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "scope", "aicode_scope_granted":
+				// These describe the current OAuth grant, not operator policy.
 				continue
-			}
-			// These hints belong to the acquired outer credential. Re-login
-			// must not inherit an earlier account or member from custom metadata.
-			switch CanonicalCredentialMetadataKey(k) {
-			case "account_id", "chatgpt_user_id", "chatgpt_plan_type", "plan_type", "plan_type_defaulted":
-				continue
+			case "antigravity_capability_hints":
+				if granted, known := target.Metadata["aicode_scope_granted"].(bool); known && !granted {
+					continue
+				}
 			}
 		}
 		if strings.EqualFold(strings.TrimSpace(target.Provider), "meta") {
@@ -67,9 +67,6 @@ func MergeExistingAuthMetadata(target *Auth, existingMap map[string]any) {
 		if _, exists := target.Metadata[k]; !exists {
 			target.Metadata[k] = v
 		}
-	}
-	if strings.EqualFold(strings.TrimSpace(target.Provider), "codex") {
-		codex.MergeNonExpirationFields(target.Metadata, nil, existingMap)
 	}
 	if setter, ok := target.Storage.(interface{ SetMetadata(map[string]any) }); ok {
 		setter.SetMetadata(target.Metadata)
@@ -139,6 +136,9 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 			merged.Status = StatusActive
 		}
 		merged.Metadata["disabled"] = false
+		if baseDisabled {
+			clearTOSViolationMetadata(merged)
+		}
 
 		if hasNewConcurrentError {
 			// A new error occurred concurrently (e.g. 503, 429, timeout). Preserve it.
@@ -156,8 +156,9 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 			merged.Unavailable = current.Unavailable
 			merged.Status = current.Status
 			merged.StatusMessage = current.StatusMessage
-		} else if (updated.Status == StatusActive || updated.Status == "") && (!merged.RequiresSignIn || merged.HasValidAccessToken(time.Now())) && (merged.RejectedAccessToken == "" || authAccessToken(merged) != merged.RejectedAccessToken) {
+		} else if (updated.Status == StatusActive || updated.Status == "" || (baseDisabled && !currentDisabled && updated.Status == StatusDisabled)) && (!merged.RequiresSignIn || merged.HasValidAccessToken(time.Now())) && (merged.RejectedAccessToken == "" || authAccessToken(merged) != merged.RejectedAccessToken) {
 			// Successful refresh clears previous auth error and restores active
+			clearTOSViolationMetadata(merged)
 			merged.Status = StatusActive
 			merged.Unavailable = false
 			merged.StatusMessage = ""
@@ -304,9 +305,6 @@ func mergeAuthContent(base, current, updated *Auth) *Auth {
 				if trimmedKey == "proxy_url" || trimmedKey == "siwc" || trimmedKey == "use_siwc" {
 					continue
 				}
-				if updated.CodexRefreshPatch != nil && codex.IsCodexCredentialKey(trimmedKey) {
-					continue
-				}
 				if _, inUpdated := updated.Metadata[k]; !inUpdated {
 					if currentVal, ok := current.Metadata[k]; ok {
 						if reflect.DeepEqual(baseVal, currentVal) {
@@ -319,7 +317,6 @@ func mergeAuthContent(base, current, updated *Auth) *Auth {
 	}
 
 	if updated.CodexRefreshPatch != nil {
-		codex.MergeNonExpirationFields(merged.Metadata, baseMeta, updated.Metadata)
 		merged.Metadata = updated.CodexRefreshPatch.Apply(merged.Metadata)
 	}
 
@@ -424,9 +421,6 @@ func mergeAuthContent(base, current, updated *Auth) *Auth {
 			baseAttrs = base.Attributes
 		}
 		for k, v := range updated.Attributes {
-			if updated.CodexRefreshPatch != nil && codex.IsCodexRefreshTimeKey(k) {
-				continue
-			}
 			baseVal, hadInBase := baseAttrs[k]
 			currentVal, hadInCurrent := current.Attributes[k]
 
@@ -439,9 +433,6 @@ func mergeAuthContent(base, current, updated *Auth) *Auth {
 		}
 		if baseAttrs != nil {
 			for k, baseVal := range baseAttrs {
-				if updated.CodexRefreshPatch != nil && codex.IsCodexRefreshTimeKey(k) {
-					continue
-				}
 				if _, inUpdated := updated.Attributes[k]; !inUpdated {
 					if currentVal, ok := current.Attributes[k]; ok {
 						if baseVal == currentVal {
@@ -452,36 +443,6 @@ func mergeAuthContent(base, current, updated *Auth) *Auth {
 			}
 		}
 	}
-	if patch := updated.CodexRefreshPatch; patch != nil && patch.RefreshedOuter() && patch.CanApplyOuterTo(current.Metadata) {
-		synchronizeCodexIdentityAttributes(merged)
-	} else if patch != nil && patch.RefreshedOuter() {
-		// A valid SIWC partition may allow this merge while the outer partition
-		// was superseded. Its identity hints must remain with its own tokens.
-		for _, key := range []string{"account_id", "id_token", "chatgpt_user_id", "chatgpt_plan_type", "plan_type", "plan_type_defaulted"} {
-			if value, exists := current.Metadata[key]; exists {
-				merged.Metadata[key] = value
-			} else {
-				delete(merged.Metadata, key)
-			}
-			if value, exists := current.Attributes[key]; exists {
-				if merged.Attributes == nil {
-					merged.Attributes = make(map[string]string)
-				}
-				merged.Attributes[key] = value
-			} else {
-				delete(merged.Attributes, key)
-			}
-		}
-	}
 
-	if updated.CodexRefreshPatch != nil {
-		if storage, ok := merged.Storage.(*codex.CodexTokenStorage); ok && storage != nil {
-			// A refresh can win only one partition. The typed storage must
-			// reflect the same accepted versions and settings as the metadata.
-			snapshot := storage.WithMetadataSnapshot(merged.Metadata)
-			snapshot.RefreshPatch = updated.CodexRefreshPatch
-			merged.Storage = snapshot
-		}
-	}
 	return merged
 }

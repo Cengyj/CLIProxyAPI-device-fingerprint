@@ -42,6 +42,29 @@ func TestLogFormatterPrintsVersionField(t *testing.T) {
 	}
 }
 
+func TestLogFormatterPrintsCodexIdentityDiagnostics(t *testing.T) {
+	entry := log.NewEntry(log.New()).WithFields(log.Fields{
+		"identity_mode": "device", "identity_source": "credential",
+		"identity_algorithm": "cliproxy-codex-identity-v1", "identity_subject_kind": "account_user",
+		"identity_reason": "explicit_override_or_filter", "identity_fields": []string{"session", "thread"},
+		"account_id": "private-account", "access_token": "private-token",
+	})
+	entry.Message = "codex identity partially applied"
+	formatted, errFormat := (&LogFormatter{}).Format(entry)
+	if errFormat != nil {
+		t.Fatal(errFormat)
+	}
+	line := string(formatted)
+	for _, value := range []string{"identity_mode=device", "identity_source=credential", "identity_algorithm=cliproxy-codex-identity-v1", "identity_subject_kind=account_user", "identity_reason=explicit_override_or_filter", "identity_fields=[session thread]"} {
+		if !strings.Contains(line, value) {
+			t.Errorf("missing diagnostic %s: %s", value, line)
+		}
+	}
+	if strings.Contains(line, "private-") {
+		t.Fatal("formatter exposed credential data")
+	}
+}
+
 func TestLogFormatterPrintsMediaForwardingFields(t *testing.T) {
 	entry := log.NewEntry(log.New())
 	entry.Time = time.Date(2026, 7, 25, 7, 36, 4, 0, time.Local)

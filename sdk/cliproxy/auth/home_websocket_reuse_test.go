@@ -396,31 +396,3 @@ func TestCloseExecutionSessionClearsHomeRuntimeAuthForSession(t *testing.T) {
 		t.Fatal("home auth was not cleared when its last session closed")
 	}
 }
-
-func TestCodexDeviceFingerprintWebsocketLiveAuthScope(t *testing.T) {
-	m := NewManager(nil, nil, nil)
-	const key = "shared"
-	m.rememberHomeRuntimeAuth("session-a", &Auth{ID: key, Provider: "codex", Attributes: map[string]string{"websockets": "true"}})
-	if !m.WebsocketAuthEnabled(" session-a ", " shared ") || m.WebsocketAuthEnabled("session-b", key) || m.WebsocketAuthEnabled("", key) {
-		t.Fatal("Home credential must be scoped to its recorded session")
-	}
-	for _, v := range []struct {
-		id       string
-		disabled bool
-		status   Status
-	}{
-		{key, false, StatusDisabled},
-		{key + " ", false, StatusActive},
-	} {
-		if _, err := m.Register(context.Background(), &Auth{ID: v.id, Provider: "codex", Disabled: v.disabled, Status: v.status}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if m.WebsocketAuthEnabled("session-a", key) || !m.WebsocketAuthEnabled("", key+" ") {
-		t.Fatal("the exact registered credential must take precedence, including its disabled state")
-	}
-	m.forgetHomeRuntimeAuth("session-a", key, nil)
-	if m.WebsocketAuthEnabled("session-a", " "+key) {
-		t.Fatal("deleted Home credential is still enabled")
-	}
-}

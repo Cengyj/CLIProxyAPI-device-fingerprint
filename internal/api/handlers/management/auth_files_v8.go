@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/kimi"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
 )
@@ -398,6 +399,20 @@ func (h *Handler) StartOAuthV8(c *gin.Context) {
 		})
 	}
 
+	if strings.EqualFold(strings.TrimSpace(provider), "codex") {
+		metadata := oauthSessionExtraMetadataFromContext(c)
+		if raw, exists := metadata[config.CodexConvergenceMetadataKey]; exists {
+			mode, errMode := config.ParseCodexConvergenceMode(raw)
+			if errMode != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": errMode.Error()})
+				return
+			}
+			if raw != nil {
+				metadata[config.CodexConvergenceMetadataKey] = string(mode)
+			}
+			c.Set(oauthSessionMetadataContextKey, metadata)
+		}
+	}
 	c.Set(oauthSessionProviderContextKey, provider)
 
 	switch strings.ToLower(strings.TrimSpace(provider)) {
@@ -408,7 +423,7 @@ func (h *Handler) StartOAuthV8(c *gin.Context) {
 	case "codex":
 		h.RequestCodexToken(c)
 	case "antigravity":
-		h.RequestAntigravityToken(c)
+		h.requestAntigravityToken(c, true)
 	case "kimi":
 		h.RequestKimiToken(c)
 	case "kimi-ai":

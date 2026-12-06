@@ -36,6 +36,10 @@ import (
 //   - Level-only model + Budget config → Budget converted to Level
 //   - Hybrid model → preserve original format when the target protocol accepts it
 func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFormat, toFormat string, fromSuffix bool) (*ThinkingConfig, error) {
+	return validateConfig(config, modelInfo, fromFormat, toFormat, fromSuffix, false)
+}
+
+func validateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFormat, toFormat string, fromSuffix, codexReference bool) (*ThinkingConfig, error) {
 	fromFormat, toFormat = strings.ToLower(strings.TrimSpace(fromFormat)), strings.ToLower(strings.TrimSpace(toFormat))
 	model := "unknown"
 	support := (*registry.ThinkingSupport)(nil)
@@ -77,6 +81,9 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 	userDefined := modelInfo.UserDefined
 	sameFamily := isSameProviderFamily(fromFormat, toFormat)
 	allowClampUnsupported := !sameFamily || (modelFamilyMismatch && !userDefined)
+	if codexReference {
+		allowClampUnsupported = fromFormat == "claude" || fromFormat == "gemini" || fromFormat == "gemini-cli" || fromFormat == "antigravity"
+	}
 
 	// strictBudget determines whether to enforce strict budget range validation.
 	// This applies when: (1) config comes from request body (not suffix), (2) source format is known,
@@ -84,6 +91,12 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 	// are clamped instead of rejected to improve interoperability.
 	strictBudget := !userDefined && !fromSuffix && fromFormat != "" && sameFamily && !modelFamilyMismatch
 	originalMode := config.Mode
+	if config.Mode == ModeLevel && !codexReference {
+		normalizedLevel := ThinkingLevel(strings.ToLower(strings.TrimSpace(string(config.Level))))
+		if !userDefined || normalizedLevel == LevelNone || normalizedLevel == LevelAuto {
+			config.Level = normalizedLevel
+		}
+	}
 
 	switch capability {
 	case CapabilityBudgetOnly:
@@ -102,7 +115,7 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 	case CapabilityLevelOnly, CapabilityHybrid:
 		// Interactions sends levels on the wire. Claude hybrid models still
 		// accept native budgets, but translated budgets use adaptive effort.
-		if config.Mode == ModeBudget && (capability == CapabilityLevelOnly || toFormat == "interactions" || (toFormat == "claude" && fromFormat != "claude")) {
+		if config.Mode == ModeBudget && (capability == CapabilityLevelOnly || (!codexReference && (toFormat == "interactions" || (toFormat == "claude" && fromFormat != "claude")))) {
 			level, ok := ConvertBudgetToLevel(config.Budget)
 			if !ok {
 				return nil, NewThinkingError(ErrUnknownLevel, fmt.Sprintf("budget %d cannot be converted to a valid level", config.Budget))
@@ -113,7 +126,7 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		}
 	}
 
-	if config.Mode == ModeLevel && toHasLevelSupport && (originalMode == ModeBudget || allowClampUnsupported) {
+	if config.Mode == ModeLevel && toHasLevelSupport && (originalMode == ModeBudget || (allowClampUnsupported && (!codexReference || !isLevelSupported(string(config.Level), support.Levels)))) {
 		config.Level = ClampLevel(config.Level, modelInfo, toFormat)
 	}
 
@@ -163,9 +176,9 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		config = convertAutoToMidRange(config, support, toFormat, model)
 		// The canonical mid-range level may not be present in a model's discrete
 		// level subset (for example, Levels=[low, high]). Clamp the generated
-		// fallback just like a budget-derived level so providers never receive an
-		// unsupported value.
-		if config.Mode == ModeLevel && len(support.Levels) > 0 && !isLevelSupported(string(config.Level), support.Levels) {
+		// fallback just like a budget-derived level. The reference Codex policy
+		// deliberately preserves its fixed medium fallback instead.
+		if !codexReference && config.Mode == ModeLevel && len(support.Levels) > 0 && !isLevelSupported(string(config.Level), support.Levels) {
 			config.Level = ClampLevel(config.Level, modelInfo, toFormat)
 		}
 	}
@@ -200,8 +213,10 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		// level-only models need the capability flags checked explicitly because
 		// their Min/Max range is zero.
 		cannotDisableLevelModel := !support.ZeroAllowed && !isLevelSupported(string(LevelNone), support.Levels)
-		if config.Mode == ModeNone && len(support.Levels) > 0 && (config.Budget > 0 || cannotDisableLevelModel) {
-			if lowest, ok := lowestSupportedLevel(support.Levels); ok {
+		if config.Mode == ModeNone && len(support.Levels) > 0 && (config.Budget > 0 || (!codexReference && cannotDisableLevelModel)) {
+			if codexReference {
+				config.Level = ThinkingLevel(support.Levels[0])
+			} else if lowest, ok := lowestSupportedLevel(support.Levels); ok {
 				config.Level = lowest
 			}
 		}

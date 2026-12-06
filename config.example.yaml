@@ -133,8 +133,6 @@ management:
   # base-url: "https://proxy.example.com"
 
   # GitHub repository for the management control panel. Accepts a repository URL or releases API URL.
-  # Images with MANAGEMENT_BUNDLED_PATH use their bundled panel for this default
-  # source. An explicit MANAGEMENT_STATIC_PATH or custom repository takes priority.
   panel-github-repository: "https://github.com/router-for-me/Cli-Proxy-API-Management-Center"
 
 # Client authentication for the proxy API. These are not upstream provider keys.
@@ -474,8 +472,10 @@ upstream:
     # Why: the upstream smuggles `server_is_overloaded` rejections *inside* an HTTP 200 stream,
     # right after those handshake events, instead of returning 503 on the wire. Buffering them
     # keeps the downstream response headers uncommitted long enough to transparently retry on
-    # another credential. Only overload/rate-limit rejections trigger failover; every other terminal
-    # failure is still delivered in-stream exactly as before. One pre-existing behaviour is worth
+    # another credential. Only overload/rate-limit rejections and structured billing quota exhaustion
+    # (`insufficient_quota` / `credit_balance_exhausted`) trigger failover while the bootstrap window
+    # is still uncommitted; every other terminal failure, and any error after output/tool events commit
+    # the stream, is still delivered in-stream with no replay. One pre-existing behaviour is worth
     # knowing, because this option makes the window it lives in much longer: if the stream ends while
     # the bootstrap is still holding, the attempt ends instead of the error reaching the client, and
     # whether another credential is then tried depends on how it ended. A clean end with no terminal
@@ -1263,17 +1263,19 @@ oauth:
 
     # Codex provider behavior.
     codex:
-      # Default for Codex OAuth credentials managed through auth files on Responses/compact.
-      # Runtime-injected records and upstream API keys are excluded. Client CPA keys are independent.
-      # off is the default. device stabilizes installation. session also fixes the external
-      # session per proven principal and the thread per caller and original conversation.
-      # full uses that same session as the thread. A file can override the global mode.
-      # See docs/codex-device-fingerprint.md for identity and carrier details.
-      # In device mode, ordinary OAuth requests fill missing installation IDs in the
-      # body and headers. SIWC and WS control frames only rewrite existing body fields.
-      # Administrator payload and header rules still run last.
-      device-fingerprint-mode: off
-
+      # A single mode controls identity and related reference-compatible request processing.
+      # device applies the CliRelay 0.7.0 account-scoped mapping.
+      # Existing client sessions/threads stay distinct; client turn IDs/times are preserved.
+      # Enabled modes include hosted image tool handling; no separate bridge switch is needed.
+      # Credential codex_image_generation_model optionally selects the image model (default: gpt-image-2).
+      # User payload rules retain final precedence. Off preserves the original request behavior.
+      # API-key and actual SIWC requests keep their existing behavior.
+      # Credential codex_convergence_mode overrides this default; empty/null inherits.
+      identity-convergence:
+        mode: off # off | device
+        # Optional operator-pinned installation identity; empty derives it from the account.
+        # This value does not enable convergence when the effective mode is off.
+        installation-id: ""
       # Terminate and relay Codex Live WebRTC audio and DataChannel traffic in this process.
       # This requires inbound UDP reachability. Keep disabled to preserve direct media behavior.
       # On Solaris and illumos, leave this disabled: in-process media relay is unsupported.
@@ -1310,9 +1312,14 @@ oauth:
       # These are used only for file-backed/OAuth Codex requests when the client
       # does not send the header. `user-agent` applies to HTTP and websocket requests;
       # `beta-features` only applies to websocket requests. They do not apply to api-keys.codex entries.
+      # `version` and `originator` are optional static client bundle values used only with
+      # identity-convergence enabled. They default to empty, do not enable convergence,
+      # and do not change off-mode behavior. The built-in bundle works without them.
       # header-defaults:
       #   user-agent: "codex_cli_rs/0.114.0 (Mac OS 14.2.0; x86_64) vscode/1.111.0"
       #   beta-features: "multi_agent"
+      #   version: ""
+      #   originator: ""
 
     # Antigravity provider behavior.
     antigravity:
@@ -1332,6 +1339,15 @@ oauth:
       #   max-idle-conns-per-host: 2  # max idle connections per host per credential (default: 2; <= 0 disables idle pooling)
       # tos-pause-window: "0"         # optional: pool-wide protective pause after the first 403 TOS_VIOLATION
                                     # (default "0" = disabled; set a positive duration such as "6h" to enable pool-wide pause)
+      # aicode-endpoint-mode: "v1internal" # optional: upstream inference protocol ("v1internal" | "auto" | "v1alpha")
+                                         # (default "v1internal"; "auto" also requires an upstream migration or endpoint flag, not just auth/aicode scope)
+                                         # ("v1alpha" prefers the v1alpha directory; authentication, permission, location, and quota denials never trigger directory fallback)
+                                         # (overridden by USE_AICODE=true|false)
+      # Administrators can set ANTIGRAVITY_MODEL_ENDPOINT_URL for v1internal or AICODE_ENDPOINT_URL for v1alpha.
+      # These are trusted service-wide origins. Endpoint URLs in credential metadata are not used.
+      # skip-refresh-on-tos-violation: false # optional: when true, skip periodic background OAuth /token refresh for Antigravity
+                                             # credentials suspended with 403 TOS_VIOLATION to avoid flagged accounts refreshing over shared proxy IPs
+                                             # (default false preserves self-healing refresh; explicit manual force-refresh still works)
       # Use credits as a last resort after free-tier Claude quota is exhausted.
       antigravity-credits: true
 

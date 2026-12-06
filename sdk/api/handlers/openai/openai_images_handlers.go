@@ -17,10 +17,12 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	codexrequest "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/request"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	log "github.com/sirupsen/logrus"
 )
@@ -347,11 +349,32 @@ func rejectUnsupportedImagesModel(c *gin.Context, model string) bool {
 
 	c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 		Error: handlers.ErrorDetail{
-			Message: fmt.Sprintf("Model %s is not supported on %s or %s. Use %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, or a configured openai-compatibility image model.", model, imagesGenerationsPath, imagesEditsPath, gptImage15Model, defaultImagesToolModel, gptImage25FlareModel, gptImage25SunburstModel, gptImage25Model, gptImage26FlareModel, gptImage26SunburstModel, gptImage26Model, defaultXAIImagesModel, xaiImagesQualityModel, xaiImages20Model),
+			Message: unsupportedImagesModelMessage(model),
 			Type:    "invalid_request_error",
 		},
 	})
 	return true
+}
+
+func unsupportedImagesModelMessage(model string) string {
+	return fmt.Sprintf("Model %s is not supported on %s or %s. Use %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, or a configured openai-compatibility image model.", model, imagesGenerationsPath, imagesEditsPath, gptImage15Model, defaultImagesToolModel, gptImage25FlareModel, gptImage25SunburstModel, gptImage25Model, gptImage26FlareModel, gptImage26SunburstModel, gptImage26Model, defaultXAIImagesModel, xaiImagesQualityModel, xaiImages20Model)
+}
+
+// deferCodexImagesAliasValidation uses published route metadata only as an
+// ingress candidate. The selected executor and resolved model remain decisive.
+func (h *OpenAIAPIHandler) deferCodexImagesAliasValidation(c *gin.Context, model string) bool {
+	if isSupportedImagesModel(model) || h == nil || h.BaseAPIHandler == nil || h.AuthManager == nil || !h.AuthManager.MayUseCodexConvergence() {
+		return false
+	}
+	for _, authID := range h.AuthManager.IDsByProvider("codex") {
+		info := registry.GetGlobalRegistry().LookupClientModelRoute(authID, model, thinking.ParseSuffix(model).ModelName)
+		if info.OAuthAlias == "" || !isCodexImagesToolModel(thinking.ParseSuffix(info.OAuthAliasSource).ModelName) {
+			continue
+		}
+		c.Request = c.Request.WithContext(codexrequest.WithDeferredImageModelValidation(c.Request.Context(), unsupportedImagesModelMessage(model)))
+		return true
+	}
+	return false
 }
 
 func normalizeImagesResponseFormat(responseFormat string) string {
@@ -803,12 +826,13 @@ func (h *OpenAIAPIHandler) ImagesGenerations(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
-	if rejectUnsupportedImagesModel(c, imageModel) {
+	codexAlias := h.deferCodexImagesAliasValidation(c, imageModel)
+	if !codexAlias && rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
 
 	prompt := strings.TrimSpace(ojson.GetBytesNoCopy(rawJSON, "prompt").String())
-	if prompt == "" {
+	if prompt == "" && !codexAlias {
 		c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 			Error: handlers.ErrorDetail{
 				Message: "Invalid request: prompt is required",
@@ -824,7 +848,7 @@ func (h *OpenAIAPIHandler) ImagesGenerations(c *gin.Context) {
 	}
 	stream := ojson.GetBytesNoCopy(rawJSON, "stream").Bool()
 
-	if isCodexImagesToolModel(imageModel) {
+	if codexAlias || isCodexImagesToolModel(imageModel) {
 		imageReq := buildOpenAICompatImagesJSONRequest(rawJSON, imageModel, stream)
 		h.handleRoutedImages(c, imageReq, imageModel, stream)
 		return
@@ -905,6 +929,22 @@ func (h *OpenAIAPIHandler) ImagesEdits(c *gin.Context) {
 }
 
 func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
+	var originalMultipart []byte
+	originalContentType := c.GetHeader("Content-Type")
+	if h != nil && h.BaseAPIHandler != nil && h.AuthManager != nil && h.AuthManager.MayUseCodexConvergence() {
+		raw, errRead := handlers.ReadRawRequestBody(c)
+		if errRead != nil {
+			c.JSON(clienterror.HTTPStatusFromErrorOr(errRead, http.StatusBadRequest), handlers.ErrorResponse{
+				Error: handlers.ErrorDetail{Message: fmt.Sprintf("Invalid request: %v", errRead), Type: "invalid_request_error"},
+			})
+			return
+		}
+		originalMultipart = raw
+		if errClose := c.Request.Body.Close(); errClose != nil {
+			log.Errorf("openai images: close captured multipart body error: %v", errClose)
+		}
+		c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+	}
 	form, err := c.MultipartForm()
 	if err != nil {
 		c.JSON(clienterror.HTTPStatusFromErrorOr(err, http.StatusBadRequest), handlers.ErrorResponse{
@@ -920,12 +960,13 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
-	if rejectUnsupportedImagesModel(c, imageModel) {
+	codexAlias := h.deferCodexImagesAliasValidation(c, imageModel)
+	if !codexAlias && rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
 
 	prompt := strings.TrimSpace(c.PostForm("prompt"))
-	if prompt == "" {
+	if prompt == "" && !codexAlias {
 		c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 			Error: handlers.ErrorDetail{
 				Message: "Invalid request: prompt is required",
@@ -942,13 +983,29 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 		imageFiles = files
 	}
 	if len(imageFiles) == 0 {
-		c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
-			Error: handlers.ErrorDetail{
-				Message: "Invalid request: image is required",
-				Type:    "invalid_request_error",
-			},
-		})
-		return
+		// Preserve legacy validation for every selected non-device credential.
+		// Only routed image requests can defer it; the device builder consumes
+		// the bound wire source to preserve order across all upload field names.
+		deferValidation := codexAlias
+		if len(originalMultipart) > 0 && (codexAlias || isCodexImagesToolModel(imageModel) || (!isXAIImagesModel(imageModel) && isOpenAICompatImagesModel(imageModel))) {
+			for name, files := range form.File {
+				if codexrequest.IsImageUploadField(name) && len(files) > 0 {
+					deferValidation = true
+					break
+				}
+			}
+		}
+		if deferValidation {
+			c.Request = c.Request.WithContext(codexrequest.WithDeferredImageValidation(c.Request.Context(), "Invalid request: image is required"))
+		} else {
+			c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
+				Error: handlers.ErrorDetail{
+					Message: "Invalid request: image is required",
+					Type:    "invalid_request_error",
+				},
+			})
+			return
+		}
 	}
 
 	images := make([]string, 0, len(imageFiles))
@@ -973,7 +1030,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 	}
 	stream := parseBoolField(c.PostForm("stream"), false)
 
-	if isCodexImagesToolModel(imageModel) {
+	if codexAlias || isCodexImagesToolModel(imageModel) {
 		imageReq, contentType, errBuild := buildOpenAICompatImagesMultipartRequest(form, imageModel, stream)
 		if errBuild != nil {
 			c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
@@ -985,6 +1042,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 			return
 		}
 		c.Request.Header.Set("Content-Type", contentType)
+		c.Request = c.Request.WithContext(codexrequest.WithMultipartSource(c.Request.Context(), originalMultipart, originalContentType, imageReq, contentType))
 		h.handleRoutedImages(c, imageReq, imageModel, stream)
 		return
 	}
@@ -1011,6 +1069,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 			return
 		}
 		c.Request.Header.Set("Content-Type", contentType)
+		c.Request = c.Request.WithContext(codexrequest.WithMultipartSource(c.Request.Context(), originalMultipart, originalContentType, compatReq, contentType))
 		h.handleOpenAICompatImages(c, compatReq, imageModel, responseFormat, "image_edit", stream)
 		return
 	}
@@ -1096,12 +1155,13 @@ func (h *OpenAIAPIHandler) imagesEditsFromJSON(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
-	if rejectUnsupportedImagesModel(c, imageModel) {
+	codexAlias := h.deferCodexImagesAliasValidation(c, imageModel)
+	if !codexAlias && rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
 
 	prompt := strings.TrimSpace(ojson.GetBytesNoCopy(rawJSON, "prompt").String())
-	if prompt == "" {
+	if prompt == "" && !codexAlias {
 		c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 			Error: handlers.ErrorDetail{
 				Message: "Invalid request: prompt is required",
@@ -1118,7 +1178,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromJSON(c *gin.Context) {
 	}
 	stream := ojson.GetBytesNoCopy(rawJSON, "stream").Bool()
 
-	if isCodexImagesToolModel(imageModel) {
+	if codexAlias || isCodexImagesToolModel(imageModel) {
 		imageReq := buildOpenAICompatImagesJSONRequest(rawJSON, imageModel, stream)
 		h.handleRoutedImages(c, imageReq, imageModel, stream)
 		return
@@ -1351,6 +1411,7 @@ func (h *OpenAIAPIHandler) collectRoutedImages(c *gin.Context, imageReq []byte, 
 	c.Header("Content-Type", "application/json")
 
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+	cliCtx = codexrequest.CopyMultipartSource(cliCtx, c.Request.Context())
 	cliCtx = handlers.WithDisallowFreeAuth(cliCtx)
 	stopKeepAlive := h.StartNonStreamingKeepAlive(c, cliCtx)
 
@@ -1385,6 +1446,7 @@ func (h *OpenAIAPIHandler) streamRoutedImages(c *gin.Context, imageReq []byte, i
 	}
 
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+	cliCtx = codexrequest.CopyMultipartSource(cliCtx, c.Request.Context())
 	cliCtx = handlers.WithDisallowFreeAuth(cliCtx)
 	model := strings.TrimSpace(imageModel)
 	execution, streamStarted, canceled := h.waitImagesStreamExecution(c, flusher, cliCancel, func() imagesStreamExecutionResult {
@@ -1548,6 +1610,7 @@ func (h *OpenAIAPIHandler) streamOpenAICompatImages(c *gin.Context, compatReq []
 	}
 
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+	cliCtx = codexrequest.CopyMultipartSource(cliCtx, c.Request.Context())
 	model := strings.TrimSpace(imageModel)
 	execution, streamStarted, canceled := h.waitImagesStreamExecution(c, flusher, cliCancel, func() imagesStreamExecutionResult {
 		dataChan, upstreamHeaders, errChan := h.ExecuteImageStreamWithAuthManager(cliCtx, xaiImagesHandlerType, model, compatReq, "")
@@ -1664,6 +1727,7 @@ func (h *OpenAIAPIHandler) collectImagesWithModelAndOriginal(c *gin.Context, ima
 	c.Header("Content-Type", "application/json")
 
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+	cliCtx = codexrequest.CopyMultipartSource(cliCtx, c.Request.Context())
 	if len(originalReq) > 0 {
 		cliCtx = handlers.WithOriginalRequest(cliCtx, originalReq)
 	}
@@ -1719,6 +1783,7 @@ func (h *OpenAIAPIHandler) streamImagesWithModel(c *gin.Context, imageReq []byte
 	}
 
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+	cliCtx = codexrequest.CopyMultipartSource(cliCtx, c.Request.Context())
 	if len(originalReq) > 0 {
 		cliCtx = handlers.WithOriginalRequest(cliCtx, originalReq)
 	}

@@ -4,6 +4,7 @@ package watcher
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -37,8 +38,16 @@ type Watcher struct {
 	authDir                    string
 	watchMu                    sync.Mutex
 	started                    bool
+	watchedConfigFile          string
+	watchedConfigTarget        string
+	watchedConfigIsSymlink     bool
+	watchedConfigInfo          os.FileInfo
+	watchedConfigDir           string
 	watchedAuthDir             string
-	watchedConfigTarget        string // Resolved symlink target; guarded by watchMu.
+	codexAuthFileWatches       map[string]codexAuthFileWatch // Guarded by watchMu.
+	codexAuthWatcher           *fsnotify.Watcher
+	codexAuthWatchContext      context.Context
+	codexAuthWatchLoops        sync.WaitGroup
 	config                     *config.Config
 	clientsMutex               sync.RWMutex
 	authRescanMu               sync.Mutex
@@ -168,7 +177,13 @@ func (w *Watcher) Stop() error {
 	w.stopDispatch()
 	w.stopConfigReloadTimer()
 	w.stopServerUpdateTimer()
-	return w.watcher.Close()
+	w.watchMu.Lock()
+	fileWatcher := w.detachCodexAuthWatcherLocked()
+	w.watchMu.Unlock()
+	closeCodexAuthWatcher(fileWatcher)
+	errClose := w.watcher.Close()
+	w.codexAuthWatchLoops.Wait()
+	return errClose
 }
 
 // SetConfig updates the current configuration
@@ -192,6 +207,7 @@ func (w *Watcher) SetConfig(cfg *config.Config) {
 	w.oldConfigYaml, _ = yaml.Marshal(cloned)
 	w.clientsMutex.Unlock()
 	w.syncAuthDirWatch()
+	w.pruneCodexAuthFileWatches()
 }
 
 func (w *Watcher) currentAuthDirLocked() string {

@@ -167,6 +167,7 @@ func (w *Watcher) refreshAuthState(force bool) {
 		w.clientsMutex.Unlock()
 
 		auths, incompleteFiles = snapshotCoreAuthsFunc(cfg, authDir, parser)
+		auths, incompleteFiles = w.protectCodexAuthScan(cfg, authDir, parser, auths, incompleteFiles)
 
 		w.clientsMutex.Lock()
 		w.activeAuthScans--

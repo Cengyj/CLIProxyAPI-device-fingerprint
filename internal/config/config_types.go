@@ -208,9 +208,12 @@ const (
 // CodexHeaderDefaults configures fallback header values injected into Codex
 // model requests for OAuth/file-backed auth when the client omits them.
 // UserAgent applies to HTTP and websocket requests; BetaFeatures only applies to websockets.
+// Version and Originator customize the static client bundle only when convergence is enabled.
 type CodexHeaderDefaults struct {
 	UserAgent    string `yaml:"user-agent" json:"user-agent"`
 	BetaFeatures string `yaml:"beta-features" json:"beta-features"`
+	Version      string `yaml:"version" json:"version"`
+	Originator   string `yaml:"originator" json:"originator"`
 }
 
 // XAIConfig configures provider-wide xAI request behavior.
@@ -267,6 +270,17 @@ type ProxyConnectionPoolConfig struct {
 	MaxIdleConnsPerHost *int `yaml:"max-idle-conns-per-host,omitempty" json:"max-idle-conns-per-host,omitempty"`
 }
 
+const (
+	// AntigravityAICodeEndpointModeV1Internal routes Antigravity inference to legacy daily-cloudcode-pa (v1internal).
+	AntigravityAICodeEndpointModeV1Internal = "v1internal"
+	// AntigravityAICodeEndpointModeAuto routes Antigravity inference to aicode.googleapis.com (v1alpha)
+	// only when an upstream migration or endpoint flag selects it and the credential can obtain auth/aicode scope.
+	AntigravityAICodeEndpointModeAuto = "auto"
+	// AntigravityAICodeEndpointModeV1Alpha routes Antigravity inference to aicode.googleapis.com (v1alpha),
+	// subject to upstream credential eligibility. Discovery prefers v1alpha and does not fall back on denials.
+	AntigravityAICodeEndpointModeV1Alpha = "v1alpha"
+)
+
 // AntigravityConfig configures provider-wide Antigravity request behavior.
 type AntigravityConfig struct {
 	// SensitiveWords is a list of words to obfuscate with invisible combining grapheme joiners in system instructions.
@@ -287,6 +301,16 @@ type AntigravityConfig struct {
 	// is explicitly configured. Set to "0", "off", "false", "none", or
 	// "disabled" to explicitly disable the pause.
 	TOSPauseWindow string `yaml:"tos-pause-window,omitempty" json:"tos-pause-window,omitempty"`
+
+	// AICodeEndpointMode selects the upstream Antigravity inference protocol.
+	// Supported values: "" / "v1internal" (default), "auto", "v1alpha".
+	// Overridden at runtime by the USE_AICODE=true|false environment variable.
+	AICodeEndpointMode string `yaml:"aicode-endpoint-mode,omitempty" json:"aicode-endpoint-mode,omitempty"`
+
+	// SkipRefreshOnTOSViolation disables periodic background OAuth /token refresh
+	// for Antigravity credentials suspended with 403 TOS_VIOLATION. Defaults to
+	// false to preserve existing self-healing refresh behavior.
+	SkipRefreshOnTOSViolation bool `yaml:"skip-refresh-on-tos-violation,omitempty" json:"skip-refresh-on-tos-violation,omitempty"`
 }
 
 // AntigravityConnectionPoolConfig controls upstream HTTP/1.1 connection pooling behavior for Antigravity.
@@ -327,9 +351,8 @@ func (c ResponseCompressionConfig) EffectiveMinBytes() int {
 
 // CodexConfig configures provider-wide Codex request behavior.
 type CodexConfig struct {
-	// DeviceFingerprintMode sets the default for eligible Codex OAuth file
-	// credentials on Responses requests. See ParseCodexDeviceFingerprintMode.
-	DeviceFingerprintMode string `yaml:"device-fingerprint-mode,omitempty" json:"device-fingerprint-mode,omitempty"`
+	// IdentityConvergence projects OAuth identity fields without changing internal session keys.
+	IdentityConvergence CodexIdentityConvergenceConfig `yaml:"identity-convergence,omitempty" json:"identity-convergence,omitempty"`
 	// WebsocketCompression controls upstream and downstream permessage-deflate; unset means enabled.
 	WebsocketCompression *bool `yaml:"websocket-compression,omitempty" json:"websocket-compression,omitempty"`
 	// UpstreamRequestCompression enables zstd request bodies for the ChatGPT Codex backend.
@@ -349,7 +372,10 @@ type CodexConfig struct {
 	// intervals rather than one, and can trip client or reverse-proxy read timeouts. The hold is
 	// bounded by a frame and a byte budget, not by wall-clock time, and neither budget is advanced
 	// by a websocket peer that sends only control frames or by an upstream that never terminates an
-	// SSE line. Only overload and rate-limit rejections fail over deliberately. A stream that ends
+	// SSE line. Only overload/rate-limit rejections and structured billing quota exhaustion
+	// (insufficient_quota / credit_balance_exhausted) fail over deliberately while the bootstrap
+	// window is uncommitted; once output or tool events commit the stream, errors are delivered
+	// in-stream with no replay. A stream that ends
 	// while the bootstrap is still holding ends the attempt rather than reaching the client, and
 	// what follows is pre-existing but now far more likely, since the hold can span the whole
 	// reasoning phase instead of ending at the first keepalive: a clean end with no terminal event
@@ -377,23 +403,6 @@ type CodexConfig struct {
 	// for Codex Sign in with ChatGPT (SIWC) OAuth authorization and API requests.
 	// Defaults to "CLIProxyAPI".
 	SignInWithChatGPTIdentifier string `yaml:"signin-with-chatgpt-identifier,omitempty" json:"signin-with-chatgpt-identifier,omitempty"`
-}
-
-// ParseCodexDeviceFingerprintMode resolves the supported modes without changing the
-// persisted value. An empty provider setting uses off. Unknown values are inactive.
-func ParseCodexDeviceFingerprintMode(raw string) (mode string, valid bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "off":
-		return "off", true
-	case "device":
-		return "device", true
-	case "session":
-		return "session", true
-	case "full":
-		return "full", true
-	default:
-		return "off", false
-	}
 }
 
 // WebsocketCompressionEnabled reports whether WebSocket compression is enabled.

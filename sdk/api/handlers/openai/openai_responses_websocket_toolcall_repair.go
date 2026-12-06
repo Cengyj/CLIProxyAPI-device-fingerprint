@@ -2,11 +2,7 @@ package openai
 
 import (
 	"bytes"
-	"fmt"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
-	coresession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,11 +37,14 @@ type websocketToolOutputSession struct {
 }
 
 type responsesWebsocketToolCacheTurn struct {
-	sessionKey  string
-	outputs     map[string]json.RawMessage
-	outputOrder []string
-	calls       map[string]json.RawMessage
-	callOrder   []string
+	redirect        atomic.Pointer[responsesWebsocketToolCacheTurn]
+	identityInput   *string
+	identityHistory *websocketIdentityHistory
+	sessionKey      string
+	outputs         map[string]json.RawMessage
+	outputOrder     []string
+	calls           map[string]json.RawMessage
+	callOrder       []string
 }
 
 func newWebsocketToolOutputCache(ttl time.Duration, maxPerSession int) *websocketToolOutputCache {
@@ -175,156 +174,6 @@ func websocketDownstreamSessionKey(req *http.Request) string {
 	return ""
 }
 
-// Share a client-supplied session hint only inside its authenticated domain.
-func websocketSharedToolKey(hint, socket string, caller responsesWebsocketCaller) string {
-	if hint == "" {
-		return ""
-	}
-	if !caller.bound || caller.principal == "" {
-		return socket
-	}
-	return "session:" + coresession.CallerScope(fmt.Sprintf("%q/%q/%q", caller.provider, caller.principal, hint))
-}
-
-type responsesWebsocketToolAttempt struct {
-	owner   string
-	payload []byte
-	turn    *responsesWebsocketToolCacheTurn
-}
-
-type responsesWebsocketToolPlan struct {
-	input            []byte
-	shared           string
-	native           bool
-	parentOwner      string
-	hasParent        bool
-	callerChanged    bool
-	unknownResponse  bool
-	independentFrame []byte // complete create before HTTP transcript normalization
-	active           atomic.Pointer[responsesWebsocketToolAttempt]
-}
-
-// The before/after-auth plugins can replace the input outright. Leave an
-// explicitly replaced input intact. Other fields are reconciled on the final
-// body and never discarded when selecting a different cache for a retry.
-func (p *responsesWebsocketToolPlan) prepare(owner string, payload []byte) ([]byte, error) {
-	if !p.native && p.hasParent && (owner != p.parentOwner || owner != "" && (p.callerChanged || p.unknownResponse)) {
-		conflict := responsesWebsocketPreviousResponseNotFoundError()
-		return nil, coreauth.NewRequestScopedError(conflict.Error.Error(), conflict.StatusCode)
-	}
-	inputSource := p.input
-	if !p.native && owner != p.parentOwner && len(p.independentFrame) != 0 {
-		inputSource = p.independentFrame
-		// HTTP fallback may have expanded an implicit create with the last
-		// response. A fresh owner receives only the client's complete input.
-		var err error
-		payload, err = p.removeInheritedTranscript(payload)
-		if err != nil {
-			return nil, err
-		}
-	}
-	key := p.shared
-	if key != "" && owner != "" {
-		key = "execution:" + owner
-	}
-	attempt := &responsesWebsocketToolAttempt{owner: owner, payload: payload}
-	if !p.native {
-		// A different model or an interceptor may replace the entire request.
-		// Compare only the input field so header/metadata edits keep tool repair.
-		sameInput := bytes.Equal(inputSource, payload) || sameWebsocketToolItems(inputSource, payload)
-		repaired, turn := prepareResponsesWebsocketFallbackTurn(key, payload)
-		attempt.turn = turn
-		if sameInput {
-			attempt.payload = repaired
-		}
-	} else if owner == "" {
-		// Native Codex continuations use the verified upstream response on this
-		// connection. They neither consume nor publish public repair entries.
-		attempt.turn = newResponsesWebsocketToolCacheTurn(key)
-	}
-	p.active.Store(attempt)
-	return attempt.payload, nil
-}
-
-// The normalizer inherits only the previous input/output transcript and
-// absent instructions. Keep the current model and all unrelated plugin fields.
-func (p *responsesWebsocketToolPlan) removeInheritedTranscript(payload []byte) ([]byte, error) {
-	doc := ojson.NewDoc(payload)
-	previousInput := ojson.GetBytesNoCopy(p.input, "input")
-	currentInput := doc.Get("input")
-	freshInput := ojson.GetBytesNoCopy(p.independentFrame, "input")
-	fresh := freshInput.Raw
-	if !freshInput.Exists() {
-		fresh = "[]"
-	}
-	if fresh != previousInput.Raw && currentInput.Raw != fresh {
-		// A plugin may edit the new message inside the merged array. Remove
-		// only a recognizable, unchanged inherited prefix in that case.
-		if currentInput.Raw != previousInput.Raw {
-			merged, own, edited := previousInput.Array(), freshInput.Array(), currentInput.Array()
-			inherited := len(merged) - len(own)
-			if inherited < 0 || len(edited) < inherited || !sameWebsocketItems(merged[inherited:], own) || !sameWebsocketItems(merged[:inherited], edited[:inherited]) {
-				conflict := responsesWebsocketPreviousResponseNotFoundError()
-				return nil, coreauth.NewRequestScopedError(conflict.Error.Error(), conflict.StatusCode)
-			}
-			raw := make([]json.RawMessage, 0, len(edited)-inherited)
-			for _, item := range edited[inherited:] {
-				raw = append(raw, json.RawMessage(item.Raw))
-			}
-			encoded, err := json.Marshal(raw)
-			if err != nil {
-				return nil, err
-			}
-			fresh = string(encoded)
-		}
-		if err := doc.SetRawBytes("input", []byte(fresh)); err != nil {
-			return nil, err
-		}
-	}
-	if !ojson.GetBytesNoCopy(p.independentFrame, "instructions").Exists() && doc.Get("instructions").Raw == ojson.GetBytesNoCopy(p.input, "instructions").Raw {
-		_ = doc.Delete("instructions")
-	}
-	return doc.Bytes(), nil
-}
-
-func sameWebsocketItems(left, right []ojson.Result) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for i := range left {
-		if left[i].Raw != right[i].Raw {
-			return false
-		}
-	}
-	return true
-}
-
-// A plugin may edit an unrelated message inside input. In that case repair
-// still operates on the selected cache. If the plugin replaced tool items,
-// its version is authoritative; restoring removed items would undo that edit.
-func sameWebsocketToolItems(before, after []byte) bool {
-	left, _, beforeOK := parseResponsesWebsocketRepairRequest(before)
-	right, _, afterOK := parseResponsesWebsocketRepairRequest(after)
-	if !beforeOK || !afterOK {
-		return false
-	}
-	if left.Raw == right.Raw {
-		return true
-	}
-	toolItems := func(input ojson.Result) []string {
-		var items []string
-		input.ForEach(func(_, item ojson.Result) bool {
-			kind := item.Get("type").String()
-			if isResponsesToolCallType(kind) || isResponsesToolCallOutputType(kind) {
-				items = append(items, item.Raw)
-			}
-			return true
-		})
-		return items
-	}
-	return slices.Equal(toolItems(left), toolItems(right))
-}
-
 type websocketToolSessionRefCounter struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -406,6 +255,13 @@ func (t *responsesWebsocketToolCacheTurn) recordResponse(payload []byte) {
 	if t == nil || len(payload) == 0 {
 		return
 	}
+	if current := t.redirect.Load(); current != nil {
+		current.recordResponse(payload)
+		return
+	}
+	if t.sessionKey == "" {
+		return
+	}
 	switch strings.TrimSpace(util.GetGJSONBytesNoCopy(payload, "type").String()) {
 	case "response.completed":
 		output := util.GetGJSONBytesNoCopy(payload, "response.output")
@@ -472,8 +328,22 @@ func (t *responsesWebsocketToolCacheTurn) recordRawItem(itemType string, callID 
 }
 
 func (t *responsesWebsocketToolCacheTurn) commit() {
-	if t == nil || t.sessionKey == "" {
+	if t == nil {
 		return
+	}
+	if current := t.redirect.Load(); current != nil {
+		current.commit()
+		return
+	}
+	if t.sessionKey == "" {
+		return
+	}
+	if t.identityHistory != nil {
+		t.identityHistory.mu.Lock()
+		defer t.identityHistory.mu.Unlock()
+		if t.identityHistory.closed {
+			return
+		}
 	}
 	defaultWebsocketToolCacheTransactionMu.Lock()
 	defer defaultWebsocketToolCacheTransactionMu.Unlock()

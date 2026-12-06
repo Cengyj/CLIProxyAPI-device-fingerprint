@@ -981,11 +981,21 @@ func (h *OpenAIResponsesAPIHandler) prepareCodexRequestPayload(c *gin.Context, p
 	doc := ojson.NewDoc(payload)
 	toolsChanged := h.prepareCodexMultiAgentV2ToolsDoc(c, doc)
 	orphanChanged := h.prepareCodexOrphanDelegationDoc(c, doc)
-	toolOutputChanged := translatorcommon.SanitizeOrphanResponsesToolOutputsDoc(doc)
+	toolOutputChanged := sanitizeResponsesToolOutputsWithProvenance(c, doc)
 	if len(payload) == 0 || (!toolsChanged && !orphanChanged && !toolOutputChanged) {
 		return payload
 	}
 	return doc.Bytes()
+}
+
+func sanitizeResponsesToolOutputsWithProvenance(c *gin.Context, doc *ojson.Doc) bool {
+	before := doc.Get("input").Raw
+	changed := translatorcommon.SanitizeOrphanResponsesToolOutputsDoc(doc)
+	if changed && c != nil && c.Request != nil {
+		ctx := translatorcommon.WithResponsesInputCompatibility(c.Request.Context(), before, doc.Get("input").Raw)
+		c.Request = c.Request.WithContext(ctx)
+	}
+	return changed
 }
 
 // Responses handles the /v1/responses endpoint.
@@ -1033,7 +1043,7 @@ func (h *OpenAIResponsesAPIHandler) Compact(c *gin.Context) {
 
 	doc := ojson.NewDoc(rawJSON)
 	orphanChanged := h.prepareCodexOrphanDelegationDoc(c, doc)
-	toolOutputChanged := translatorcommon.SanitizeOrphanResponsesToolOutputsDoc(doc)
+	toolOutputChanged := sanitizeResponsesToolOutputsWithProvenance(c, doc)
 
 	streamResult := doc.Get("stream")
 	if streamResult.Type == ojson.True {
@@ -1057,6 +1067,7 @@ func (h *OpenAIResponsesAPIHandler) Compact(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
 	modelName := strings.Clone(ojson.GetBytesNoCopy(rawJSON, "model").String())
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+	cliCtx = translatorcommon.CopyResponsesInputCompatibility(cliCtx, c.Request.Context())
 	stopKeepAlive := h.StartNonStreamingKeepAlive(c, cliCtx)
 	resp, upstreamHeaders, errMsg := h.ExecuteWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, "responses/compact")
 	stopKeepAlive()
@@ -1082,6 +1093,7 @@ func (h *OpenAIResponsesAPIHandler) handleNonStreamingResponse(c *gin.Context, r
 
 	modelName := strings.Clone(ojson.GetBytesNoCopy(rawJSON, "model").String())
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+	cliCtx = translatorcommon.CopyResponsesInputCompatibility(cliCtx, c.Request.Context())
 	stopKeepAlive := h.StartNonStreamingKeepAlive(c, cliCtx)
 
 	resp, upstreamHeaders, errMsg := h.ExecuteWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, "")
@@ -1121,6 +1133,7 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 	deliveryCtx, finishDelivery := usage.WithStreamDelivery(context.Background())
 	defer finishDelivery(context.Canceled)
 	cliCtx, cancelExecution := h.GetContextWithCancel(h, c, deliveryCtx)
+	cliCtx = translatorcommon.CopyResponsesInputCompatibility(cliCtx, c.Request.Context())
 	cliCancel := func(err error) {
 		finishDelivery(err)
 		cancelExecution(err)

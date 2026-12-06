@@ -3,7 +3,6 @@ package handlers
 import (
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 
@@ -82,24 +81,6 @@ func WithPinnedAuthID(ctx context.Context, authID string) context.Context {
 		ctx = context.Background()
 	}
 	return context.WithValue(ctx, pinnedAuthContextKey{}, authID)
-}
-
-// WithRegisteredAuthSelection carries opaque keys returned by the manager across turns.
-// Codex registration keys can be filenames that differ only by leading whitespace.
-func WithRegisteredAuthSelection(ctx context.Context, pinned string, excluded []string) context.Context {
-	if pinned == "" && len(excluded) == 0 {
-		return ctx
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if pinned != "" {
-		ctx = context.WithValue(ctx, pinnedAuthContextKey{}, pinned)
-	}
-	if len(excluded) != 0 {
-		ctx = context.WithValue(ctx, excludedAuthIDsContextKey{}, slices.Clone(excluded))
-	}
-	return ctx
 }
 
 // WithExcludedAuthIDs returns a child context that excludes specific auth IDs from selection.
@@ -257,7 +238,7 @@ func pinnedAuthIDFromContext(ctx context.Context) string {
 	raw := ctx.Value(pinnedAuthContextKey{})
 	switch v := raw.(type) {
 	case string:
-		return v
+		return strings.TrimSpace(v)
 	case []byte:
 		return strings.TrimSpace(string(v))
 	default:

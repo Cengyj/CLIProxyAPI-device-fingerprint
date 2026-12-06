@@ -45,6 +45,7 @@ const (
 )
 
 type codexOpenAIImagePreparedRequest struct {
+	Doc            *ojson.Doc
 	Body           []byte
 	ResponseFormat string
 	StreamPrefix   string
@@ -81,54 +82,104 @@ func (e *CodexExecutor) resolveGPTImage2BaseModel() string {
 	return resolveCodexGPTImage2BaseModel(e.cfg)
 }
 
-func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+func (e *CodexExecutor) executeOpenAIImagePrepared(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, reference *codexOpenAIImagePreparedRequest) (resp cliproxyexecutor.Response, err error) {
 	ctx = cliproxyauth.WithCodexClientRequest(ctx, true)
 	apiKey, baseURL := codexCredsForRequest(ctx, auth)
 	if errSIWC := ensureCodexSIWCCredentialsForRequest(ctx, auth, apiKey); errSIWC != nil {
 		return resp, errSIWC
 	}
-	if directEndpoint := codexDirectOpenAIImageEndpoint(req, opts); directEndpoint != "" {
-		return e.executeDirectOpenAIImage(ctx, auth, req, opts, directEndpoint)
+	var prepared codexOpenAIImagePreparedRequest
+	if reference != nil {
+		prepared = *reference
+	} else {
+		if directEndpoint := codexDirectOpenAIImageEndpoint(req, opts); directEndpoint != "" {
+			return e.executeDirectOpenAIImage(ctx, auth, req, opts, directEndpoint)
+		}
+		var errPrepare error
+		prepared, errPrepare = codexPrepareOpenAIImageRequest(req, opts)
+		if errPrepare != nil {
+			return resp, errPrepare
+		}
 	}
 
-	prepared, errPrepare := codexPrepareOpenAIImageRequest(req, opts)
-	if errPrepare != nil {
-		return resp, errPrepare
+	profileContext, errProfile := e.withConvergenceClientProfile(ctx, auth, opts.Headers)
+	if errProfile != nil {
+		return resp, errProfile
 	}
+	ctx = profileContext
 
 	if baseURL == "" {
 		baseURL = "https://chatgpt.com/backend-api/codex"
 	}
 
 	mainModel := e.resolveGPTImage2BaseModel()
+	var carrierOverride string
+	if e.cfg != nil {
+		carrierOverride = e.cfg.GPTImage2BaseModel
+	}
+	if carrier, enabled := helps.CodexConvergenceCarrier(ctx, carrierOverride); enabled {
+		mainModel = carrier
+	}
 	reporter := helps.NewExecutorUsageReporter(ctx, e, mainModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
 
-	doc, errBuild := e.prepareCodexOpenAIImageDoc(ctx, auth, prepared.Body, req, opts, mainModel)
-	if errBuild != nil {
-		return resp, errBuild
+	doc := prepared.Doc
+	if doc == nil {
+		var errBuild error
+		doc, errBuild = e.prepareCodexOpenAIImageDoc(ctx, auth, prepared.Body, req, opts, mainModel)
+		if errBuild != nil {
+			return resp, errBuild
+		}
+	} else if errModel := doc.Set("model", mainModel); errModel != nil {
+		return resp, errModel
 	}
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
 	payloadOpts := opts
 	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), mainModel, "codex", "", prepared.Body, req, payloadOpts))
-	httpReq, body, errCache := e.cacheHelperDoc(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, doc, auth, payloadOpts, prepared.Body)
+	var finalize helps.PayloadFinalizer
+	if reference != nil {
+		// Default rules need field presence from the decoded Images source.
+		// Conditions still match the final Responses document. Off keeps its view.
+		var errFinalize error
+		finalize, errFinalize = helps.NewMediaPayloadFinalizer(e.cfg, e.Identifier(), mainModel, "codex", req, payloadOpts)
+		if errFinalize != nil {
+			return resp, errFinalize
+		}
+	} else {
+		finalize = helps.NewPayloadFinalizer(e.cfg, e.Identifier(), mainModel, "codex", "", prepared.Body, req, payloadOpts)
+	}
+	ctx = helps.WithPayloadFinalizer(ctx, finalize)
+	httpReq, body, errCache := e.cacheHelperDocWithOptions(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, doc, auth, opts)
 	if errCache != nil {
 		return resp, errCache
 	}
 	reporter.SetTranslatedReasoningEffort(body, "codex")
-	prepareHeaders := func(request *http.Request) {
-		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
-		applyCodexResponseModelHeaderRules(request, mainModel)
-		alignCodexContentEncoding(request)
+	upstreamModel := mainModel
+	if helps.CodexIdentityFromContext(httpReq.Context()) != nil {
+		upstreamModel = strings.TrimSpace(doc.Get("model").String())
 	}
-	prepareHeaders(httpReq)
+	if upstreamModel != "" && upstreamModel != mainModel {
+		reporter.SetUpstreamModel(upstreamModel)
+	}
+	prepareHeaders := func(request *http.Request) error {
+		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
+		applyModelHeaderOverrides(request.Header, upstreamModel)
+		helps.ApplyCodexIdentityHeaders(request, auth, opts.Headers, upstreamModel, body)
+		if errProfile := helps.ApplyCodexClientProfileHeaders(request.Context(), request.Header, upstreamModel, false); errProfile != nil {
+			return errProfile
+		}
+		alignCodexContentEncoding(request)
+		return nil
+	}
+	if errHeaders := prepareHeaders(httpReq); errHeaders != nil {
+		return resp, errHeaders
+	}
 	recordCodexOpenAIImageRequest(ctx, e.cfg, e.Identifier(), auth, url, httpReq.Header.Clone(), body)
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
 	httpClient = reporter.TrackHTTPClient(httpClient)
-	httpResp, errDo := doCodexRequest(httpClient, httpReq, auth, body, prepareHeaders, nil)
+	httpResp, errDo := doCodexRequest(httpClient, httpReq, body, prepareHeaders, nil)
 	if errDo != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, errDo)
 		return resp, errDo
@@ -191,54 +242,102 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 	return resp, err
 }
 
-func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+func (e *CodexExecutor) executeOpenAIImageStreamPrepared(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, reference *codexOpenAIImagePreparedRequest) (_ *cliproxyexecutor.StreamResult, err error) {
 	ctx = cliproxyauth.WithCodexClientRequest(ctx, true)
 	apiKey, baseURL := codexCredsForRequest(ctx, auth)
 	if errSIWC := ensureCodexSIWCCredentialsForRequest(ctx, auth, apiKey); errSIWC != nil {
 		return nil, errSIWC
 	}
-	if directEndpoint := codexDirectOpenAIImageEndpoint(req, opts); directEndpoint != "" {
-		return e.executeDirectOpenAIImageStream(ctx, auth, req, opts, directEndpoint)
+	var prepared codexOpenAIImagePreparedRequest
+	if reference != nil {
+		prepared = *reference
+	} else {
+		if directEndpoint := codexDirectOpenAIImageEndpoint(req, opts); directEndpoint != "" {
+			return e.executeDirectOpenAIImageStream(ctx, auth, req, opts, directEndpoint)
+		}
+		var errPrepare error
+		prepared, errPrepare = codexPrepareOpenAIImageRequest(req, opts)
+		if errPrepare != nil {
+			return nil, errPrepare
+		}
 	}
 
-	prepared, errPrepare := codexPrepareOpenAIImageRequest(req, opts)
-	if errPrepare != nil {
-		return nil, errPrepare
+	profileContext, errProfile := e.withConvergenceClientProfile(ctx, auth, opts.Headers)
+	if errProfile != nil {
+		return nil, errProfile
 	}
+	ctx = profileContext
 
 	if baseURL == "" {
 		baseURL = "https://chatgpt.com/backend-api/codex"
 	}
 
 	mainModel := e.resolveGPTImage2BaseModel()
+	var carrierOverride string
+	if e.cfg != nil {
+		carrierOverride = e.cfg.GPTImage2BaseModel
+	}
+	if carrier, enabled := helps.CodexConvergenceCarrier(ctx, carrierOverride); enabled {
+		mainModel = carrier
+	}
 	reporter := helps.NewExecutorUsageReporter(ctx, e, mainModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
 
-	doc, errBuild := e.prepareCodexOpenAIImageDoc(ctx, auth, prepared.Body, req, opts, mainModel)
-	if errBuild != nil {
-		return nil, errBuild
+	doc := prepared.Doc
+	if doc == nil {
+		var errBuild error
+		doc, errBuild = e.prepareCodexOpenAIImageDoc(ctx, auth, prepared.Body, req, opts, mainModel)
+		if errBuild != nil {
+			return nil, errBuild
+		}
+	} else if errModel := doc.Set("model", mainModel); errModel != nil {
+		return nil, errModel
 	}
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
 	payloadOpts := opts
 	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), mainModel, "codex", "", prepared.Body, req, payloadOpts))
-	httpReq, body, errCache := e.cacheHelperDoc(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, doc, auth, payloadOpts, prepared.Body)
+	var finalize helps.PayloadFinalizer
+	if reference != nil {
+		var errFinalize error
+		finalize, errFinalize = helps.NewMediaPayloadFinalizer(e.cfg, e.Identifier(), mainModel, "codex", req, payloadOpts)
+		if errFinalize != nil {
+			return nil, errFinalize
+		}
+	} else {
+		finalize = helps.NewPayloadFinalizer(e.cfg, e.Identifier(), mainModel, "codex", "", prepared.Body, req, payloadOpts)
+	}
+	ctx = helps.WithPayloadFinalizer(ctx, finalize)
+	httpReq, body, errCache := e.cacheHelperDocWithOptions(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, doc, auth, opts)
 	if errCache != nil {
 		return nil, errCache
 	}
 	reporter.SetTranslatedReasoningEffort(body, "codex")
-	prepareHeaders := func(request *http.Request) {
-		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
-		applyCodexResponseModelHeaderRules(request, mainModel)
-		alignCodexContentEncoding(request)
+	upstreamModel := mainModel
+	if helps.CodexIdentityFromContext(httpReq.Context()) != nil {
+		upstreamModel = strings.TrimSpace(doc.Get("model").String())
 	}
-	prepareHeaders(httpReq)
+	if upstreamModel != "" && upstreamModel != mainModel {
+		reporter.SetUpstreamModel(upstreamModel)
+	}
+	prepareHeaders := func(request *http.Request) error {
+		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
+		applyModelHeaderOverrides(request.Header, upstreamModel)
+		helps.ApplyCodexIdentityHeaders(request, auth, opts.Headers, upstreamModel, body)
+		if errProfile := helps.ApplyCodexClientProfileHeaders(request.Context(), request.Header, upstreamModel, false); errProfile != nil {
+			return errProfile
+		}
+		alignCodexContentEncoding(request)
+		return nil
+	}
+	if errHeaders := prepareHeaders(httpReq); errHeaders != nil {
+		return nil, errHeaders
+	}
 	recordCodexOpenAIImageRequest(ctx, e.cfg, e.Identifier(), auth, url, httpReq.Header.Clone(), body)
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
 	httpClient = reporter.TrackHTTPClient(httpClient)
-	httpResp, errDo := doCodexRequest(httpClient, httpReq, auth, body, prepareHeaders, nil)
+	httpResp, errDo := doCodexRequest(httpClient, httpReq, body, prepareHeaders, nil)
 	if errDo != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, errDo)
 		return nil, errDo
@@ -338,6 +437,11 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 			helps.RecordAPIResponseError(ctx, e.cfg, errScan)
 			reporter.PublishFailure(ctx, errScan)
 			sendError(errScan)
+		} else if helps.CodexIdentityFromContext(httpReq.Context()) != nil {
+			errIncomplete := statusErr{code: http.StatusGatewayTimeout, msg: "stream error: stream disconnected before completion"}
+			helps.RecordAPIResponseError(ctx, e.cfg, errIncomplete)
+			reporter.PublishFailure(ctx, errIncomplete)
+			sendError(errIncomplete)
 		}
 	}()
 	return &cliproxyexecutor.StreamResult{Headers: httpResp.Header.Clone(), Chunks: out}, nil
@@ -345,12 +449,18 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 
 func (e *CodexExecutor) executeDirectOpenAIImage(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, endpointPath string) (resp cliproxyexecutor.Response, err error) {
 	ctx = cliproxyauth.WithCodexClientRequest(ctx, true)
-	body, contentType, model, errPrepare := e.prepareDirectOpenAIImageBody(auth, req, opts, false)
+	body, contentType, model, errPrepare := e.prepareDirectOpenAIImageBody(ctx, auth, req, opts, false)
 	if errPrepare != nil {
 		return resp, errPrepare
 	}
 
 	apiKey, baseURL := codexCredsForRequest(ctx, auth)
+	profileContext, errProfile := e.withConvergenceClientProfile(ctx, auth, opts.Headers)
+	if errProfile != nil {
+		return resp, errProfile
+	}
+	ctx = profileContext
+
 	if baseURL == "" {
 		baseURL = "https://chatgpt.com/backend-api/codex"
 	}
@@ -360,34 +470,63 @@ func (e *CodexExecutor) executeDirectOpenAIImage(ctx context.Context, auth *clip
 	reporter.SetTranslatedReasoningEffort(body, "openai")
 
 	url := strings.TrimSuffix(baseURL, "/") + endpointPath
-	httpReq, body, errCache := e.cacheHelper(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, body, auth, opts.Headers)
+	payloadOpts := opts
+	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
+	mode, _ := helps.CodexIdentityPolicy(e.cfg, auth, codexUseSIWCForRequest(ctx, auth, opts.Headers))
+	finalizeDoc := mode != config.CodexConvergenceOff && ojson.ValidBytes(body)
+	if finalizeDoc {
+		finalize, errFinalize := helps.NewMediaPayloadFinalizer(e.cfg, e.Identifier(), model, "openai", req, payloadOpts)
+		if errFinalize != nil {
+			return resp, errFinalize
+		}
+		ctx = helps.WithPayloadFinalizer(ctx, finalize)
+	}
+	cacheOpts := cliproxyexecutor.Options{Headers: opts.Headers, Metadata: req.Metadata}
+	httpReq, body, errCache := e.cacheHelperDocWithIdentityProjection(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, ojson.NewDoc(body), auth, cacheOpts, true)
 	if errCache != nil {
 		return resp, errCache
 	}
-	payloadOpts := opts
-	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
-	body, contentType, errPrepare = helps.ApplyMediaPayloadConfig(e.cfg, e.Identifier(), model, "openai", body, contentType, req, payloadOpts)
-	if errPrepare != nil {
-		return resp, errPrepare
+	if !finalizeDoc {
+		body, contentType, errPrepare = helps.ApplyMediaPayloadConfig(e.cfg, e.Identifier(), model, "openai", body, contentType, req, payloadOpts)
+		if errPrepare != nil {
+			return resp, errPrepare
+		}
+	}
+	if errIdentity := helps.CheckCodexIdentityFinal(helps.CodexIdentityFromContext(httpReq.Context()), body); errIdentity != nil {
+		return resp, errIdentity
 	}
 	httpReq.Body = io.NopCloser(bytes.NewReader(body))
 	httpReq.ContentLength = int64(len(body))
 	httpReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	httpReq.Header.Del("Content-Encoding")
-	prepareHeaders := func(request *http.Request) {
+	upstreamModel := model
+	if helps.CodexIdentityFromContext(httpReq.Context()) != nil {
+		upstreamModel = helps.CodexMediaPayloadModel(body, contentType)
+	}
+	if upstreamModel != "" && upstreamModel != model {
+		reporter.SetUpstreamModel(upstreamModel)
+	}
+	prepareHeaders := func(request *http.Request) error {
 		applyCodexDirectImageHeaders(request, auth, apiKey, false, e.cfg, opts.Headers)
-		applyModelHeaderOverrides(request.Header, model)
+		applyModelHeaderOverrides(request.Header, upstreamModel)
+		helps.ApplyCodexIdentityHeaders(request, auth, opts.Headers, upstreamModel, body)
+		if errProfile := helps.ApplyCodexClientProfileHeaders(request.Context(), request.Header, upstreamModel, false); errProfile != nil {
+			return errProfile
+		}
 		if contentType != "" {
 			request.Header.Set("Content-Type", contentType)
 		}
 		alignCodexContentEncoding(request)
+		return nil
 	}
-	prepareHeaders(httpReq)
+	if errHeaders := prepareHeaders(httpReq); errHeaders != nil {
+		return resp, errHeaders
+	}
 	recordCodexOpenAIImageRequest(ctx, e.cfg, e.Identifier(), auth, url, httpReq.Header.Clone(), body)
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
 	httpClient = reporter.TrackHTTPClient(httpClient)
-	httpResp, errDo := doCodexRequest(httpClient, httpReq, auth, body, prepareHeaders, nil)
+	httpResp, errDo := doCodexRequest(httpClient, httpReq, body, prepareHeaders, nil)
 	if errDo != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, errDo)
 		return resp, errDo
@@ -418,12 +557,18 @@ func (e *CodexExecutor) executeDirectOpenAIImage(ctx context.Context, auth *clip
 
 func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, endpointPath string) (_ *cliproxyexecutor.StreamResult, err error) {
 	ctx = cliproxyauth.WithCodexClientRequest(ctx, true)
-	body, contentType, model, errPrepare := e.prepareDirectOpenAIImageBody(auth, req, opts, true)
+	body, contentType, model, errPrepare := e.prepareDirectOpenAIImageBody(ctx, auth, req, opts, true)
 	if errPrepare != nil {
 		return nil, errPrepare
 	}
 
 	apiKey, baseURL := codexCredsForRequest(ctx, auth)
+	profileContext, errProfile := e.withConvergenceClientProfile(ctx, auth, opts.Headers)
+	if errProfile != nil {
+		return nil, errProfile
+	}
+	ctx = profileContext
+
 	if baseURL == "" {
 		baseURL = "https://chatgpt.com/backend-api/codex"
 	}
@@ -433,34 +578,63 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 	reporter.SetTranslatedReasoningEffort(body, "openai")
 
 	url := strings.TrimSuffix(baseURL, "/") + endpointPath
-	httpReq, body, errCache := e.cacheHelper(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, body, auth, opts.Headers)
+	payloadOpts := opts
+	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
+	mode, _ := helps.CodexIdentityPolicy(e.cfg, auth, codexUseSIWCForRequest(ctx, auth, opts.Headers))
+	finalizeDoc := mode != config.CodexConvergenceOff && ojson.ValidBytes(body)
+	if finalizeDoc {
+		finalize, errFinalize := helps.NewMediaPayloadFinalizer(e.cfg, e.Identifier(), model, "openai", req, payloadOpts)
+		if errFinalize != nil {
+			return nil, errFinalize
+		}
+		ctx = helps.WithPayloadFinalizer(ctx, finalize)
+	}
+	cacheOpts := cliproxyexecutor.Options{Headers: opts.Headers, Metadata: req.Metadata}
+	httpReq, body, errCache := e.cacheHelperDocWithIdentityProjection(ctx, sdktranslator.FromString(codexOpenAIImageSourceFormat), url, req, ojson.NewDoc(body), auth, cacheOpts, true)
 	if errCache != nil {
 		return nil, errCache
 	}
-	payloadOpts := opts
-	payloadOpts.SourceFormat = sdktranslator.FromString(codexOpenAIImageSourceFormat)
-	body, contentType, errPrepare = helps.ApplyMediaPayloadConfig(e.cfg, e.Identifier(), model, "openai", body, contentType, req, payloadOpts)
-	if errPrepare != nil {
-		return nil, errPrepare
+	if !finalizeDoc {
+		body, contentType, errPrepare = helps.ApplyMediaPayloadConfig(e.cfg, e.Identifier(), model, "openai", body, contentType, req, payloadOpts)
+		if errPrepare != nil {
+			return nil, errPrepare
+		}
+	}
+	if errIdentity := helps.CheckCodexIdentityFinal(helps.CodexIdentityFromContext(httpReq.Context()), body); errIdentity != nil {
+		return nil, errIdentity
 	}
 	httpReq.Body = io.NopCloser(bytes.NewReader(body))
 	httpReq.ContentLength = int64(len(body))
 	httpReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	httpReq.Header.Del("Content-Encoding")
-	prepareHeaders := func(request *http.Request) {
+	upstreamModel := model
+	if helps.CodexIdentityFromContext(httpReq.Context()) != nil {
+		upstreamModel = helps.CodexMediaPayloadModel(body, contentType)
+	}
+	if upstreamModel != "" && upstreamModel != model {
+		reporter.SetUpstreamModel(upstreamModel)
+	}
+	prepareHeaders := func(request *http.Request) error {
 		applyCodexDirectImageHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
-		applyModelHeaderOverrides(request.Header, model)
+		applyModelHeaderOverrides(request.Header, upstreamModel)
+		helps.ApplyCodexIdentityHeaders(request, auth, opts.Headers, upstreamModel, body)
+		if errProfile := helps.ApplyCodexClientProfileHeaders(request.Context(), request.Header, upstreamModel, false); errProfile != nil {
+			return errProfile
+		}
 		if contentType != "" {
 			request.Header.Set("Content-Type", contentType)
 		}
 		alignCodexContentEncoding(request)
+		return nil
 	}
-	prepareHeaders(httpReq)
+	if errHeaders := prepareHeaders(httpReq); errHeaders != nil {
+		return nil, errHeaders
+	}
 	recordCodexOpenAIImageRequest(ctx, e.cfg, e.Identifier(), auth, url, httpReq.Header.Clone(), body)
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
 	httpClient = reporter.TrackHTTPClient(httpClient)
-	httpResp, errDo := doCodexRequest(httpClient, httpReq, auth, body, prepareHeaders, nil)
+	httpResp, errDo := doCodexRequest(httpClient, httpReq, body, prepareHeaders, nil)
 	if errDo != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, errDo)
 		return nil, errDo
@@ -487,6 +661,31 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 		var streamUsage helps.StreamUsageBuffer
 		streamUsage.SetRequestPayload(body, contentType)
 		usageObserver := helps.NewOpenAIStreamUsageObserver(&streamUsage, streamScannerBuffer)
+		requireTerminal := helps.CodexIdentityFromContext(httpReq.Context()) != nil
+		imageTerminal := false
+		var imageFailure error
+		if requireTerminal {
+			usageObserver.ObserveNamedEvents(func(event string, payload []byte) {
+				if imageFailure != nil {
+					return
+				}
+				if failure := helps.CodexImageStreamFailureEvent(event, payload); failure != nil {
+					if upstreamErr, _, ok := codexTerminalFailureErrWithCooling(failure, e.modelLevelCooling()); ok {
+						imageTerminal = true
+						imageFailure = helps.NewCodexForwardedStreamError(upstreamErr)
+					}
+					return
+				}
+				if !ojson.ValidBytes(payload) {
+					return
+				}
+				root := ojson.ParseBytes(payload)
+				switch root.Get("type").String() {
+				case "image_generation.completed", "image_edit.completed":
+					imageTerminal = true
+				}
+			})
+		}
 		defer func() {
 			if errClose := httpResp.Body.Close(); errClose != nil {
 				log.Errorf("codex executor: close response body error: %v", errClose)
@@ -495,6 +694,24 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 			streamUsage.Publish(ctx, reporter)
 			reporter.EnsurePublished(ctx)
 		}()
+		imageFailurePublished := false
+		publishImageFailure := func() {
+			if imageFailurePublished {
+				return
+			}
+			imageFailurePublished = true
+			helps.RecordAPIResponseError(ctx, e.cfg, imageFailure)
+			if !streamUsage.PublishFailure(ctx, reporter, imageFailure) {
+				reporter.PublishFailure(ctx, imageFailure)
+			}
+		}
+		forwardImageFailure := func() {
+			publishImageFailure()
+			select {
+			case out <- cliproxyexecutor.StreamChunk{Err: imageFailure}:
+			case <-ctx.Done():
+			}
+		}
 
 		buffer := make([]byte, 32*1024)
 		for {
@@ -503,13 +720,30 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 				chunk := bytes.Clone(buffer[:n])
 				helps.AppendAPIResponseChunk(ctx, e.cfg, chunk)
 				usageObserver.Feed(chunk)
+				if imageFailure != nil {
+					publishImageFailure()
+				}
 				select {
 				case out <- cliproxyexecutor.StreamChunk{Payload: chunk}:
 				case <-ctx.Done():
 					return
 				}
+				if imageFailure != nil {
+					forwardImageFailure()
+					return
+				}
 			}
 			if errRead != nil {
+				if requireTerminal {
+					usageObserver.Finish()
+				}
+				if imageFailure != nil {
+					forwardImageFailure()
+					return
+				}
+				if errRead == io.EOF && requireTerminal && !imageTerminal {
+					errRead = statusErr{code: http.StatusGatewayTimeout, msg: "stream error: stream disconnected before completion"}
+				}
 				if errRead != io.EOF {
 					helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 					usageObserver.Finish()
@@ -542,28 +776,34 @@ func codexDirectOpenAIImageEndpoint(req cliproxyexecutor.Request, opts cliproxye
 	return ""
 }
 
-func (e *CodexExecutor) prepareDirectOpenAIImageBody(auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, stream bool) ([]byte, string, string, error) {
+func (e *CodexExecutor) prepareDirectOpenAIImageBody(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, stream bool) ([]byte, string, string, error) {
 	model := e.directOpenAIImageModel(auth, req, opts)
 	if model == "" {
 		return nil, "", "", fmt.Errorf("unsupported direct OpenAI image model %q", req.Model)
 	}
-	body, contentType, errPrepare := codexPrepareDirectOpenAIImagePayload(req, opts, model, stream)
+	mode, _ := helps.CodexIdentityPolicy(e.cfg, auth, codexUseSIWCForRequest(ctx, auth, opts.Headers))
+	body, contentType, errPrepare := codexPrepareDirectOpenAIImagePayload(req, opts, model, stream, mode != config.CodexConvergenceOff)
 	if errPrepare != nil {
 		return nil, "", "", errPrepare
+	}
+	if mode != config.CodexConvergenceOff && strings.HasSuffix(strings.TrimSpace(helps.PayloadRequestPath(opts)), codexImagesEditsPath) {
+		if errInput := helps.ValidateCodexDirectImageEditInput(body); errInput != nil {
+			return nil, "", "", errInput
+		}
 	}
 	return body, contentType, model, nil
 }
 
-func codexPrepareDirectOpenAIImagePayload(req cliproxyexecutor.Request, opts cliproxyexecutor.Options, model string, stream bool) ([]byte, string, error) {
+func codexPrepareDirectOpenAIImagePayload(req cliproxyexecutor.Request, opts cliproxyexecutor.Options, model string, stream, preserveUploadOrder bool) ([]byte, string, error) {
 	contentType := opts.Headers.Get("Content-Type")
 	path := strings.TrimSpace(helps.PayloadRequestPath(opts))
 	if strings.HasSuffix(path, codexImagesEditsPath) {
-		return codexPrepareDirectOpenAIImageEditPayload(req.Payload, model, contentType, stream)
+		return codexPrepareDirectOpenAIImageEditPayload(req.Payload, model, contentType, stream, preserveUploadOrder)
 	}
 	return prepareOpenAICompatImagesPayload(req.Payload, model, contentType, stream)
 }
 
-func codexPrepareDirectOpenAIImageEditPayload(payload []byte, model string, contentType string, stream bool) ([]byte, string, error) {
+func codexPrepareDirectOpenAIImageEditPayload(payload []byte, model string, contentType string, stream, preserveUploadOrder bool) ([]byte, string, error) {
 	if json.Valid(payload) {
 		return prepareOpenAICompatImagesPayload(payload, model, contentType, stream)
 	}
@@ -576,20 +816,44 @@ func codexPrepareDirectOpenAIImageEditPayload(payload []byte, model string, cont
 	if boundary == "" {
 		return nil, "", fmt.Errorf("multipart boundary is missing")
 	}
-	return codexRewriteOpenAIImageEditMultipartToJSON(payload, model, boundary, stream)
+	return codexRewriteOpenAIImageEditMultipartToJSON(payload, model, boundary, stream, preserveUploadOrder)
 }
 
-func codexRewriteOpenAIImageEditMultipartToJSON(payload []byte, model string, boundary string, stream bool) ([]byte, string, error) {
-	reader := multipart.NewReader(bytes.NewReader(payload), boundary)
-	form, errRead := reader.ReadForm(openAICompatMultipartMemory)
-	if errRead != nil {
-		return nil, "", fmt.Errorf("read multipart form failed: %w", errRead)
-	}
-	defer func() {
-		if errRemove := form.RemoveAll(); errRemove != nil {
-			log.Errorf("codex openai images: remove multipart form files error: %v", errRemove)
+func codexRewriteOpenAIImageEditMultipartToJSON(payload []byte, model string, boundary string, stream, preserveUploadOrder bool) ([]byte, string, error) {
+	var media helps.CodexDirectImageMultipart
+	if preserveUploadOrder {
+		var errRead error
+		media, errRead = helps.ReadCodexDirectImageMultipart(payload, boundary)
+		if errRead != nil {
+			return nil, "", errRead
 		}
-	}()
+	} else {
+		reader := multipart.NewReader(bytes.NewReader(payload), boundary)
+		form, errRead := reader.ReadForm(openAICompatMultipartMemory)
+		if errRead != nil {
+			return nil, "", fmt.Errorf("read multipart form failed: %w", errRead)
+		}
+		defer func() {
+			if errRemove := form.RemoveAll(); errRemove != nil {
+				log.Errorf("codex openai images: remove multipart form files error: %v", errRemove)
+			}
+		}()
+		media.Values = form.Value
+		if maskFiles := form.File["mask"]; len(maskFiles) > 0 && maskFiles[0] != nil {
+			var errData error
+			media.Mask, errData = codexMultipartFileToDataURL(maskFiles[0])
+			if errData != nil {
+				return nil, "", errData
+			}
+		}
+		for _, fileHeader := range codexMultipartImageFiles(form) {
+			dataURL, errData := codexMultipartFileToDataURL(fileHeader)
+			if errData != nil {
+				return nil, "", errData
+			}
+			media.Images = append(media.Images, dataURL)
+		}
+	}
 
 	doc := ojson.NewDoc([]byte(`{}`))
 	_ = doc.Set("model", model)
@@ -597,7 +861,7 @@ func codexRewriteOpenAIImageEditMultipartToJSON(payload []byte, model string, bo
 		_ = doc.Set("stream", true)
 	}
 
-	for key, values := range form.Value {
+	for key, values := range media.Values {
 		key = strings.TrimSpace(key)
 		if key == "" || key == "model" || key == "stream" {
 			continue
@@ -605,38 +869,25 @@ func codexRewriteOpenAIImageEditMultipartToJSON(payload []byte, model string, bo
 		codexSetOpenAIImageEditFormValuesDoc(doc, key, values)
 	}
 
-	if maskFiles := form.File["mask"]; len(maskFiles) > 0 && maskFiles[0] != nil {
-		dataURL, errData := codexMultipartFileToDataURL(maskFiles[0])
-		if errData != nil {
-			return nil, "", errData
-		}
-		_ = doc.Set("mask.image_url", dataURL)
+	if media.Mask != "" {
+		_ = doc.Set("mask.image_url", media.Mask)
 	}
-
-	imageFiles := codexMultipartImageFiles(form)
 	if existingImages := doc.Get("images"); !existingImages.Exists() || existingImages.IsArray() {
 		existingItems := existingImages.Array()
-		imageItems := make([][]byte, 0, len(existingItems)+len(imageFiles))
+		imageItems := make([][]byte, 0, len(existingItems)+len(media.Images))
 		for _, image := range existingItems {
 			imageItems = append(imageItems, []byte(image.Raw))
 		}
-		for _, fileHeader := range imageFiles {
-			dataURL, errData := codexMultipartFileToDataURL(fileHeader)
-			if errData != nil {
-				return nil, "", errData
-			}
-			item, _ := ojson.SetBytes([]byte(`{"image_url":""}`), "image_url", dataURL)
-			imageItems = append(imageItems, item)
+		for _, dataURL := range media.Images {
+			item := ojson.NewDocString(`{"image_url":""}`)
+			_ = item.Set("image_url", dataURL)
+			imageItems = append(imageItems, item.Bytes())
 		}
-		if len(imageFiles) > 0 {
+		if len(media.Images) > 0 {
 			_ = doc.SetRawBytes("images", helps.JoinRawJSONArray(imageItems))
 		}
 	} else {
-		for _, fileHeader := range imageFiles {
-			dataURL, errData := codexMultipartFileToDataURL(fileHeader)
-			if errData != nil {
-				return nil, "", errData
-			}
+		for _, dataURL := range media.Images {
 			_ = doc.Set("images.-1.image_url", dataURL)
 		}
 	}

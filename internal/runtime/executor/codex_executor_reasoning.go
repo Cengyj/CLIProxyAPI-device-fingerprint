@@ -3,7 +3,6 @@ package executor
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"hash"
 	"io"
@@ -18,9 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/signature"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
-	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
@@ -41,15 +38,15 @@ func applyCodexReasoningReplayCache(ctx context.Context, from sdktranslator.Form
 
 func applyCodexReasoningReplayCacheRequired(ctx context.Context, from sdktranslator.Format, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, body []byte) ([]byte, codexReasoningReplayScope, error) {
 	doc := ojson.NewDoc(body)
-	scope, changed, errReplay := applyCodexReasoningReplayCacheRequiredDoc(ctx, from, req, opts, doc, codexReplayOwner{})
+	scope, changed, errReplay := applyCodexReasoningReplayCacheRequiredDoc(ctx, from, req, opts, doc)
 	if errReplay != nil || !changed {
 		return body, scope, errReplay
 	}
 	return doc.Bytes(), scope, nil
 }
 
-func applyCodexReasoningReplayCacheRequiredDoc(ctx context.Context, from sdktranslator.Format, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, doc *ojson.Doc, owner codexReplayOwner) (codexReasoningReplayScope, bool, error) {
-	scope := codexReasoningReplayScopeFromRequestDoc(ctx, from, req, opts, doc, owner)
+func applyCodexReasoningReplayCacheRequiredDoc(ctx context.Context, from sdktranslator.Format, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, doc *ojson.Doc) (codexReasoningReplayScope, bool, error) {
+	scope := codexReasoningReplayScopeFromRequestDoc(ctx, from, req, opts, doc)
 	if !scope.valid() {
 		return scope, false, nil
 	}
@@ -72,12 +69,12 @@ func codexReasoningReplayScopeFromRequest(ctx context.Context, from sdktranslato
 	inputItems := ojson.GetBytesNoCopy(body, "input").Array()
 	return codexReasoningReplayScope{
 		modelName:          modelName,
-		sessionKey:         codexReasoningReplaySessionKey(ctx, from, req, opts, body),
+		sessionKey:         helps.CodexIdentityOwnedSession(ctx, codexReasoningReplaySessionKey(ctx, from, req, opts, body)),
 		requestFingerprint: codexReplayInputPrefixFingerprint(inputItems, len(inputItems)),
 	}
 }
 
-func codexReasoningReplayScopeFromRequestDoc(ctx context.Context, from sdktranslator.Format, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, doc *ojson.Doc, owner codexReplayOwner) codexReasoningReplayScope {
+func codexReasoningReplayScopeFromRequestDoc(ctx context.Context, from sdktranslator.Format, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, doc *ojson.Doc) codexReasoningReplayScope {
 	if !codexReasoningReplayEnabledForSource(from) || doc == nil {
 		return codexReasoningReplayScope{}
 	}
@@ -85,85 +82,12 @@ func codexReasoningReplayScopeFromRequestDoc(ctx context.Context, from sdktransl
 	if modelName == "" {
 		modelName = thinking.ParseSuffix(req.Model).ModelName
 	}
-	sessionKey := owner.sessionKey(ctx, from, req, opts, doc)
-	if sessionKey == "" {
-		return codexReasoningReplayScope{}
-	}
 	inputItems := doc.Get("input").Array()
 	return codexReasoningReplayScope{
 		modelName:          modelName,
-		sessionKey:         sessionKey,
+		sessionKey:         helps.CodexIdentityOwnedSession(ctx, codexReasoningReplaySessionKeyDoc(ctx, from, req, opts, doc)),
 		requestFingerprint: codexReplayInputPrefixFingerprint(inputItems, len(inputItems)),
 	}
-}
-
-// codexReplayOwner identifies the selected transport and credential before any
-// wire fields or administrator rules are applied. Local execution ownership
-// uses authenticated callers and original session/agent hints.
-type codexReplayOwner struct {
-	policy helps.CodexDevicePolicy
-	auth   *cliproxyauth.Auth
-	route  string
-}
-
-func (owner codexReplayOwner) sessionKey(ctx context.Context, from sdktranslator.Format, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, doc *ojson.Doc) string {
-	if !owner.policy.Enabled {
-		return codexReasoningReplaySessionKeyDoc(ctx, from, req, opts, doc)
-	}
-	originalHint := func(key string) string {
-		if value := metadataString(opts.Metadata, key); value != "" {
-			return value
-		}
-		return metadataString(req.Metadata, key)
-	}
-	caller := originalHint(cliproxyexecutor.CallerScopeMetadataKey)
-	if caller == "" {
-		caller = cliproxysession.CallerScope(helps.APIKeyFromContext(ctx))
-	}
-	if caller == "" || owner.auth == nil {
-		return ""
-	}
-	executionID := originalHint(cliproxyexecutor.ExecutionSessionMetadataKey)
-	kind, session := "claude", helps.ExtractClaudeCodeSessionID(ctx, req.Payload, opts.Headers)
-	if session == "" {
-		kind, session = "fallback", codexReasoningReplaySessionKeyDoc(ctx, from, req, opts, doc)
-	}
-	if session == "" {
-		return ""
-	}
-	agent := helps.ExtractClaudeCodeAgentID(ctx, opts.Headers)
-	canonical, parent := originalHint(cliproxyexecutor.CanonicalSessionIDMetadataKey), originalHint(cliproxyexecutor.ParentSessionIDMetadataKey)
-	// The conductor reconciles payload-only agents and parent threads before
-	// dispatch. Standalone callers may still supply that hierarchy in the body.
-	if canonical == "" {
-		if info, ok := cliproxysession.ExtractSessionInfo(opts.Headers, req.Payload, req.Metadata); ok {
-			canonical = info.SessionID
-			if parent == "" {
-				parent = info.ParentSessionID
-			}
-		}
-	}
-	h := sha256.New()
-	subject := owner.policy.CredentialSubject()
-	h.Write(subject[:])
-	var encoded [8]byte
-	binary.BigEndian.PutUint64(encoded[:], owner.auth.RegistrationEpoch)
-	h.Write(encoded[:])
-	// The same caller can choose session and agent IDs containing separators.
-	// Length prefixes preserve each boundary even for arbitrarily long hints.
-	writeField := func(field string) {
-		binary.BigEndian.PutUint64(encoded[:], uint64(len(field)))
-		h.Write(encoded[:])
-		io.WriteString(h, field)
-	}
-	for _, field := range [...]string{caller, owner.auth.ID, owner.route, executionID, kind, session, agent, owner.auth.CodexFileCredentialScope()} {
-		writeField(field)
-	}
-	if canonical != "" || parent != "" {
-		writeField(canonical)
-		writeField(parent)
-	}
-	return "codex:replay-owner:v1:" + hex.EncodeToString(h.Sum(nil))
 }
 
 func codexReasoningReplayEnabledForSource(from sdktranslator.Format) bool {

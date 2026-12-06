@@ -55,6 +55,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}()
 
 	s.startModelCatalogUpdaters(ctx)
+	s.startCodexClientVersionSource(ctx, helps.CodexClientVersionSourceOptions{})
 
 	usage.StartDefault(ctx)
 	cfg := s.currentConfig()
@@ -105,6 +106,8 @@ func (s *Service) Run(ctx context.Context) error {
 		s.coreManager.StartAutoRefresh(ctx, interval)
 		log.Infof("core auth auto-refresh started (interval=%s)", interval)
 	}
+
+	s.codexClientVersionConfigReady(s.currentConfig())
 
 	if !homeEnabled {
 		s.startCopilotCatalogRefresh(ctx)
@@ -261,11 +264,29 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.stopCodexClientVersionSource()
+
+	var refreshErr error
+	if s.coreManager != nil {
+		s.shutdownRefreshWaiters.Add(1)
+		errStopRefresh := s.coreManager.StopAutoRefreshContext(ctx)
+		if errStopRefresh != nil {
+			log.Errorf("failed to stop auth auto-refresh: %v", errStopRefresh)
+			refreshErr = errStopRefresh
+			if s.shutdownRefreshWaiters.Add(-1) > 0 || !s.shutdownCleanupStarted.CompareAndSwap(false, true) {
+				return refreshErr
+			}
+		} else {
+			s.shutdownRefreshWaiters.Add(-1)
+		}
+	}
+
 	var shutdownErr error
 	s.shutdownOnce.Do(func() {
-		if ctx == nil {
-			ctx = context.Background()
-		}
+		s.shutdownCleanupStarted.Store(true)
 
 		s.homeMu.Lock()
 		runCancel := s.runCancel
@@ -339,13 +360,10 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		if watcherCancel != nil {
 			watcherCancel()
 		}
-		if s.coreManager != nil {
-			s.coreManager.StopAutoRefresh()
-		}
 		if watcher := s.currentWatcher(); watcher != nil {
 			if err := watcher.Stop(); err != nil {
 				log.Errorf("failed to stop file watcher: %v", err)
-				shutdownErr = err
+				shutdownErr = errors.Join(shutdownErr, err)
 			}
 		}
 		if s.wsGateway != nil {
@@ -411,10 +429,11 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			}
 		}
 
+		s.shutdownAntigravitySnapshotTracking()
 		helps.RetireProxyPoolPublisher(s.proxyPoolPublisher)
 		usage.StopDefault()
 	})
-	return shutdownErr
+	return errors.Join(refreshErr, shutdownErr)
 }
 
 func (s *Service) ensureAuthDir() error {

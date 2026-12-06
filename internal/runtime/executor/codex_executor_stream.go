@@ -13,6 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
@@ -20,6 +21,14 @@ import (
 )
 
 func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	ctx, req, opts, err = helps.PrepareCodexReferenceInput(ctx, e.cfg, auth, req, opts)
+	if err != nil {
+		return nil, err
+	}
+	ctx, req, opts, err = helps.PrepareCodexIdentityWebsocketHistory(ctx, e.cfg, auth, req, opts)
+	if err != nil {
+		return nil, err
+	}
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	ctx = helps.WithCodexCommentaryPolicy(ctx, e.cfg)
 	if opts.Alt == "responses/compact" {
@@ -47,6 +56,12 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	if errSIWC := ensureCodexSIWCCredentialsForRequest(ctx, auth, apiKey, opts.Headers); errSIWC != nil {
 		return nil, errSIWC
 	}
+	profileContext, errProfile := e.withConvergenceClientProfile(ctx, auth, opts.Headers)
+	if errProfile != nil {
+		return nil, errProfile
+	}
+	ctx = profileContext
+	ctx, referenceRequest := helps.WithCodexReferenceRequest(ctx, e.cfg, auth, codexUseSIWCForRequest(ctx, auth, opts.Headers), translatorcommon.CodexReferenceHTTP)
 	if baseURL == "" {
 		baseURL = "https://chatgpt.com/backend-api/codex"
 	}
@@ -69,75 +84,114 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	if err != nil {
 		return nil, err
 	}
-	originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
+	if !referenceRequest {
+		originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
+	}
 	doc := ojson.NewDoc(body)
 	if shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers) {
 		originalTranslated = helps.PreserveCodexOpenAIResponsesInclude(originalTranslated, originalPayload, from)
 		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
 	}
-	normalizeCodexOutputBudgetDoc(doc)
-	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
+	if !referenceRequest {
+		normalizeCodexOutputBudgetDoc(doc)
+	}
+	helps.PrepareCodexRequestModelDoc(ctx, doc, baseModel)
 
-	if err = helps.ApplyRequestThinkingDoc(doc, req, opts, from.String(), to.String(), e.Identifier(), updatesChanged); err != nil {
+	if err = helps.ApplyCodexRequestThinkingDoc(ctx, doc, req, opts, from.String(), to.String(), e.Identifier(), updatesChanged); err != nil {
 		return nil, err
 	}
 
+	if errReference := helps.PrepareCodexReferenceRequestDoc(ctx, doc, req.Payload, from); errReference != nil {
+		return nil, errReference
+	}
 	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts, auth))
 	_ = doc.Delete("previous_response_id")
-	_ = doc.Delete("generate")
+	if !referenceRequest {
+		_ = doc.Delete("generate")
+	}
 	_ = doc.Delete("prompt_cache_retention")
 	_ = doc.Delete("safety_identifier")
-	reasoningSummaryDelivery := doc.Get("stream_options.reasoning_summary_delivery")
-	hasReasoningSummaryDelivery := reasoningSummaryDelivery.Exists()
-	var reasoningSummaryDeliveryVal any
-	if hasReasoningSummaryDelivery {
-		reasoningSummaryDeliveryVal = reasoningSummaryDelivery.Value()
+	if !referenceRequest {
+		reasoningSummaryDelivery := doc.Get("stream_options.reasoning_summary_delivery")
+		hasReasoningSummaryDelivery := reasoningSummaryDelivery.Exists()
+		var reasoningSummaryDeliveryVal any
+		if hasReasoningSummaryDelivery {
+			reasoningSummaryDeliveryVal = reasoningSummaryDelivery.Value()
+		}
+		_ = doc.Delete("stream_options")
+		if hasReasoningSummaryDelivery {
+			_ = doc.Set("stream_options.reasoning_summary_delivery", reasoningSummaryDeliveryVal)
+		}
 	}
-	_ = doc.Delete("stream_options")
-	if hasReasoningSummaryDelivery {
-		_ = doc.Set("stream_options.reasoning_summary_delivery", reasoningSummaryDeliveryVal)
-	}
-	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
+	helps.PrepareCodexRequestModelDoc(ctx, doc, baseModel)
 	useSIWC := codexUseSIWCForRequest(ctx, auth, opts.Headers)
+	identityMode, _ := helps.CodexIdentityPolicy(e.cfg, auth, useSIWC)
+	if identityMode != config.CodexConvergenceOff {
+		policy := helps.ResolveCodexReferenceServiceTierPolicy(auth.Attributes, auth.Metadata)
+		if errTier := helps.ApplyCodexReferenceServiceTierDoc(doc, ojson.GetBytesNoCopy(req.Payload, "service_tier"), policy); errTier != nil {
+			return nil, errTier
+		}
+	}
 	instructionsResult := ojson.GetBytesNoCopy(req.Payload, "instructions")
 	hasExplicitInstructions := instructionsResult.Exists() && strings.TrimSpace(instructionsResult.String()) != ""
-	ensureWebSearchToolForHistoryDoc(doc, opts.Headers)
+	if !referenceRequest {
+		ensureWebSearchToolForHistoryDoc(doc, opts.Headers)
+	}
+	var bridgeInstructions bool
 	if !useSIWC {
-		normalizeCodexInstructionsDoc(doc, preserveNativeOutput)
+		if referenceRequest {
+			helps.PrepareCodexReferenceInstructionsDoc(ctx, doc, req.Payload)
+		} else {
+			normalizeCodexInstructionsDoc(doc, preserveNativeOutput)
+		}
 		if e.cfg == nil || e.cfg.DisableImageGeneration == config.DisableImageGenerationOff {
 			checkModel := req.Model
 			if strings.TrimSpace(checkModel) == "" {
 				checkModel = baseModel
 			}
-			ensureImageGenerationToolDoc(doc, checkModel, auth, opts.Headers)
-			if !codexAuthUsesAPIKey(auth) {
-				normalizeCodexImageGenerationToolsDoc(doc)
+			var errImages error
+			bridgeInstructions, errImages = prepareCodexImageGenerationToolsDoc(ctx, doc, e.cfg, checkModel, auth, opts.Headers)
+			if errImages != nil {
+				return nil, errImages
 			}
 		}
 	} else {
 		applyCodexSIWCRequestBodyRulesDoc(doc, hasExplicitInstructions, cliproxyexecutor.Options{KeepTopLevelEffort: thinking.HasThinkingSuffix(req.Model)})
 	}
-	normalizeCodexParallelToolCallsDoc(doc, opts.Headers)
-	helps.NormalizeCodexToolSchemasDoc(doc)
-	optimizeMultiAgentV2 := helps.OptimizeCodexMultiAgentV2RequestForAuthDoc(doc, ctx, opts.Headers, e.cfg, auth, isCompat)
-	url := strings.TrimSuffix(baseURL, "/") + "/responses"
-	devicePolicy, retired := e.resolveStreamDeviceAttempt(ctx, auth, useSIWC, url)
-	if retired {
-		return nil, errCodexFileRetired
+	if !referenceRequest {
+		normalizeCodexParallelToolCallsDoc(doc, opts.Headers)
 	}
-	replayOwner := codexReplayOwner{policy: devicePolicy, auth: auth, route: url}
-	replayScope, _, errReplay := applyCodexReasoningReplayCacheRequiredDoc(ctx, from, req, opts, doc, replayOwner)
+	if !referenceRequest {
+		helps.NormalizeCodexToolSchemasDoc(doc)
+	}
+	optimizeMultiAgentV2 := helps.OptimizeCodexMultiAgentV2RequestForAuthDoc(doc, ctx, opts.Headers, e.cfg, auth, isCompat)
+	ctx = helps.WithCodexIdentityOwner(ctx, e.cfg, auth, useSIWC)
+	if errHistory := helps.ApplyCodexIdentityHistoryBoundaryDoc(ctx, e.cfg, auth, useSIWC, req, opts, doc); errHistory != nil {
+		return nil, errHistory
+	}
+	replayScope, _, errReplay := applyCodexReasoningReplayCacheRequiredDoc(ctx, from, req, opts, doc)
 	if errReplay != nil {
 		return nil, errReplay
 	}
-	sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLDoc(ctx, "codex executor", doc, isCompat, targetModel, baseURL)
+	if referenceRequest {
+		if errReasoning := helps.PrepareCodexReferenceReasoningDoc(doc, baseURL); errReasoning != nil {
+			return nil, errReasoning
+		}
+	} else {
+		sanitizeOpenAIResponsesReasoningEncryptedContentWithCompatModelAndBaseURLDoc(ctx, "codex executor", doc, isCompat, targetModel, baseURL)
+	}
 
-	root := e.prepareCodexHTTPLogicalTurn(ctx, auth, req, opts, &devicePolicy, true)
-	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, codexCompactionSummaryFromContext(ctx), devicePolicy.InstructionOwner(auth, root))
+	sessionInstructions, errSession := helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, codexCompactionSummaryFromContext(ctx))
 	if errSession != nil {
 		return nil, errSession
 	}
-	httpReq, upstreamBody, err := e.cacheHelperDocWithPolicy(ctx, from, url, req, doc, auth, opts, body, devicePolicy)
+	if bridgeInstructions {
+		if _, errInstructions := helps.MergeCodexHostedImageBridgeInstructionsDoc(doc); errInstructions != nil {
+			return nil, errInstructions
+		}
+	}
+	url := strings.TrimSuffix(baseURL, "/") + "/responses"
+	httpReq, upstreamBody, err := e.cacheHelperDocWithOptions(ctx, from, url, req, doc, auth, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -150,14 +204,26 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 		reporter.SetUpstreamModel(upstreamModel)
 	}
 	reporter.SetTranslatedReasoningEffort(upstreamBody, to.String())
-	prepareHeaders := func(request *http.Request) {
+	prepareHeaders := func(request *http.Request) error {
 		applyCodexHeaders(request, auth, apiKey, true, e.cfg, opts.Headers)
-		applyCodexRoutingHint(ctx, request.Header, auth, upstreamModel, upstreamBody, opts.Headers)
-		applyCodexResponseModelHeaderRules(request, upstreamModel)
+		if identityMode == config.CodexConvergenceOff {
+			applyCodexRoutingHint(ctx, request.Header, auth, upstreamModel, upstreamBody, opts.Headers)
+		}
+		applyModelHeaderOverrides(request.Header, upstreamModel)
+		if identityMode != config.CodexConvergenceOff {
+			helps.ApplyCodexReferenceRoutingHintDoc(request.Header, doc)
+		}
+		helps.ApplyCodexIdentityHeaders(request, auth, opts.Headers, upstreamModel, upstreamBody)
+		if errProfile := helps.ApplyCodexClientProfileHeaders(request.Context(), request.Header, upstreamModel, false); errProfile != nil {
+			return errProfile
+		}
 		alignCodexContentEncoding(request)
+		return nil
 	}
-	prepareHeaders(httpReq)
-	if errValidate := helps.ValidateCodexHostedImageGenerationDoc(doc, httpReq.Header, e.cfg, !useSIWC && !codexAuthUsesAPIKey(auth)); errValidate != nil {
+	if errHeaders := prepareHeaders(httpReq); errHeaders != nil {
+		return nil, errHeaders
+	}
+	if errValidate := helps.ValidateCodexHostedImageGenerationDoc(doc, httpReq.Header, e.cfg, !useSIWC && !codexAuthUsesAPIKey(auth), identityMode); errValidate != nil {
 		return nil, errValidate
 	}
 	var authID, authLabel, authType, authValue string
@@ -192,7 +258,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 			bootstrapStart = nowCodexBootstrap()
 		}
 	}
-	httpResp, err := doCodexRequest(httpClient, httpReq, auth, upstreamBody, prepareHeaders, responseReady)
+	httpResp, err := doCodexRequest(httpClient, httpReq, upstreamBody, prepareHeaders, responseReady)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return nil, err
@@ -299,14 +365,20 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 					}
 					helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 					reporter.PublishFailure(ctx, streamErr)
-					if isCodexOverloadBootstrapFailure(terminalBody) {
+					overloadFailover := isCodexOverloadBootstrapFailure(terminalBody)
+					billingQuotaFailover := isCodexBillingQuotaError(terminalBody)
+					if overloadFailover || billingQuotaFailover {
 						timeSinceStart := nowCodexBootstrap().Sub(bootstrapStart)
 						timeoutReached := bootstrapTimeout > 0 && timeSinceStart >= bootstrapTimeout
 						if !timeoutReached {
-							// Transient capacity rejection smuggled into an HTTP 200 stream. Fail the
-							// attempt before the downstream headers are committed so the conductor can
-							// transparently retry on another credential, and report the status the
-							// upstream refused to put on the wire.
+							// Transient capacity or structured billing quota rejection smuggled into
+							// an HTTP 200 stream. Fail the attempt before the downstream headers are
+							// committed so the conductor can transparently retry on another credential,
+							// and report the status the upstream refused to put on the wire.
+							if billingQuotaFailover {
+								helps.LogWithRequestID(ctx).Debugf("codex executor: bootstrap billing quota rejection after %d buffered lines, failing over", bufferedFrames)
+								return nil, streamErr
+							}
 							helps.LogWithRequestID(ctx).Debugf("codex executor: bootstrap overload rejection after %d buffered lines, failing over", bufferedFrames)
 							if streamErr.StatusCode() == http.StatusTooManyRequests && streamErr.RetryAfter() != nil {
 								return nil, streamErr

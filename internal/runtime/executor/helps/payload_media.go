@@ -24,16 +24,12 @@ func ApplyMediaPayloadConfig(cfg *config.Config, executor, model, protocol strin
 	if errDecode != nil {
 		return nil, "", errDecode
 	}
-	original := req.Payload
-	if len(opts.OriginalRequest) > 0 {
-		original = opts.OriginalRequest
-	}
-	originalView, _, errOriginal := mediaPayloadJSON(original, opts.Headers.Get("Content-Type"))
-	if errOriginal != nil {
-		return nil, "", errOriginal
+	finalize, errFinalize := NewMediaPayloadFinalizer(cfg, executor, model, protocol, req, opts)
+	if errFinalize != nil {
+		return nil, "", errFinalize
 	}
 	doc := ojson.NewDoc(view)
-	NewPayloadFinalizer(cfg, executor, model, protocol, "", originalView, req, opts).FinalizeDoc(doc)
+	finalize.FinalizeDoc(doc)
 	out := doc.Bytes()
 	if !multipartBody || bytes.Equal(out, view) {
 		return outOrBody(out, body, multipartBody), contentType, nil
@@ -70,6 +66,20 @@ func ApplyMediaPayloadConfig(cfg *config.Config, executor, model, protocol strin
 		return nil, "", errClose
 	}
 	return buffer.Bytes(), writer.FormDataContentType(), nil
+}
+
+// NewMediaPayloadFinalizer snapshots the source media view while allowing JSON
+// request builders to share one document through normalization and user rules.
+func NewMediaPayloadFinalizer(cfg *config.Config, executor, model, protocol string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (PayloadFinalizer, error) {
+	original := req.Payload
+	if len(opts.OriginalRequest) > 0 {
+		original = opts.OriginalRequest
+	}
+	originalView, _, errOriginal := mediaPayloadJSON(original, opts.Headers.Get("Content-Type"))
+	if errOriginal != nil {
+		return nil, errOriginal
+	}
+	return NewPayloadFinalizer(cfg, executor, model, protocol, "", originalView, req, opts), nil
 }
 
 func outOrBody(out, body []byte, multipartBody bool) []byte {

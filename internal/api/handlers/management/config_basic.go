@@ -106,14 +106,6 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 }
 
 func WriteConfig(path string, data []byte) error {
-	return writeConfig(path, data, false)
-}
-
-var errInvalidCodexFingerprintMode = errors.New("invalid Codex device fingerprint mode")
-
-// The legacy management endpoint accepts both config layouts, but shares the
-// v8 rule for new mode values. SDK callers retain WriteConfig's existing API.
-func writeConfig(path string, data []byte, validateFingerprintMode bool) error {
 	doc, err := config.DecodeFirstConfigDocument(data)
 	if err != nil {
 		return err
@@ -130,23 +122,6 @@ func writeConfig(path string, data []byte, validateFingerprintMode bool) error {
 		data, commented = normalized, sections
 	}
 	onDisk, err := config.ReadConfigFileSnapshot(path)
-	if validateFingerprintMode && (err == nil || errors.Is(err, os.ErrNotExist)) {
-		after, errProject := fingerprintConfigRoot(data)
-		if errProject != nil {
-			return errProject
-		}
-		if !config.ValidCodexFingerprintModeUpdate(nil, after) {
-			// Only an invalid new value needs historical evidence. A valid
-			// upload may still repair an unreadable previous configuration.
-			var before *yaml.Node
-			if err == nil {
-				before, errProject = fingerprintConfigRoot(onDisk.Bytes())
-			}
-			if errProject != nil || !config.ValidCodexFingerprintModeUpdate(before, after) {
-				return errInvalidCodexFingerprintMode
-			}
-		}
-	}
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		err = config.CreateConfigFile(path, data)
@@ -158,18 +133,6 @@ func writeConfig(path string, data []byte, validateFingerprintMode bool) error {
 	}
 	config.WarnUnrecognizedV8Sections(commented)
 	return nil
-}
-
-func fingerprintConfigRoot(data []byte) (*yaml.Node, error) {
-	canonical, _, err := config.ProjectV8ConfigLayout(data)
-	if err != nil {
-		return nil, err
-	}
-	doc, err := config.DecodeFirstConfigDocument(canonical)
-	if err != nil {
-		return nil, err
-	}
-	return doc.Content[0], nil
 }
 
 func (h *Handler) PutConfigYAML(c *gin.Context) {
@@ -212,11 +175,7 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if errWrite := writeConfig(h.configFilePath, body, true); errWrite != nil {
-		if errors.Is(errWrite, errInvalidCodexFingerprintMode) {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid_config", "field": config.CodexFingerprintModePath, "message": config.CodexFingerprintModePath + " must be off, device, session, or full"})
-			return
-		}
+	if WriteConfig(h.configFilePath, body) != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "write_failed", "message": "failed to write config"})
 		return
 	}

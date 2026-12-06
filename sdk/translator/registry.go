@@ -159,7 +159,7 @@ func (r *Registry) TranslateRequestEnvelope(ctx context.Context, from, to Format
 		return req
 	}
 
-	if req.Model != "" && ojson.GetBytesNoCopy(req.Body, "model").String() != req.Model {
+	if !req.PreserveFallbackModel && req.Model != "" && ojson.GetBytesNoCopy(req.Body, "model").String() != req.Model {
 		if updated, err := ojson.SetBytes(req.Body, "model", req.Model); err != nil {
 			log.Warnf("translator: failed to normalize model in request fallback: %v", err)
 		} else {

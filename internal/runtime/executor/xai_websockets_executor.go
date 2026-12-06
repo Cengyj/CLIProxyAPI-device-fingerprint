@@ -1613,8 +1613,8 @@ func readXAIWebsocketMessage(ctx context.Context, sess *codexWebsocketSession, c
 			if ev.conn != conn {
 				continue
 			}
-			if ev.err() != nil {
-				return 0, nil, ev.err()
+			if ev.err != nil {
+				return 0, nil, ev.err
 			}
 			return ev.msgType, ev.payload, nil
 		}
@@ -1635,7 +1635,7 @@ func (e *XAIWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, co
 			invalidated := false
 			ch, done := sess.activeForConn(conn)
 			if ch != nil {
-				invalidated = sendTerminalWebsocketRead(ch, done, websocketReadError(conn, errRead), invalidate)
+				invalidated = sendTerminalWebsocketRead(ch, done, codexWebsocketRead{conn: conn, err: errRead}, invalidate)
 				if sess.clearActive(conn, ch) {
 					close(ch)
 				}
@@ -1656,7 +1656,7 @@ func (e *XAIWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, co
 				invalidated := false
 				ch, done := sess.activeForConn(conn)
 				if ch != nil {
-					invalidated = sendTerminalWebsocketRead(ch, done, websocketReadError(conn, errBinary), invalidate)
+					invalidated = sendTerminalWebsocketRead(ch, done, codexWebsocketRead{conn: conn, err: errBinary}, invalidate)
 					if sess.clearActive(conn, ch) {
 						close(ch)
 					}

@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -129,7 +130,7 @@ func (o *CodexAuth) journal(ctx context.Context) RefreshJournal {
 
 // journalRefresh returns a saved successful receipt to late callers. An incomplete
 // claim is deliberately not reclaimed, even after a crash or a storage timeout.
-func journalRefreshLocal[T any](ctx context.Context, journal RefreshJournal, clientID, grant string, run func() (T, error), decode func(ojson.Result) (T, error)) (T, error) {
+func journalRefresh[T any](ctx context.Context, journal RefreshJournal, clientID, grant string, run func() (T, error), decode func(ojson.Result) (T, error)) (T, error) {
 	var zero T
 	key := refreshGrantKey(clientID, grant)
 	claimed, errClaim := journal.RefreshClaim(ctx, key)
@@ -139,7 +140,6 @@ func journalRefreshLocal[T any](ctx context.Context, journal RefreshJournal, cli
 	if !claimed {
 		var value T
 		var expires string
-		expectedIdentity := refreshIdentityFromContext(ctx)
 		seen := make(map[string]bool)
 		for len(seen) < 1024 {
 			if seen[key] {
@@ -160,21 +160,13 @@ func journalRefreshLocal[T any](ctx context.Context, journal RefreshJournal, cli
 				return zero, &RefreshOutcomeUnknownError{Stage: "pending"}
 			}
 			doc := ojson.ParseBytes(receipt)
-			kind, kindValid := decodeRefreshTokenKind(doc)
-			if !kindValid || kind != "" && kind != refreshTokenKind[T]() {
-				return zero, &RefreshOutcomeUnknownError{Stage: "receipt-partition-mismatch"}
-			}
-			recordedIdentity, errIdentity := decodeRefreshIdentity(doc)
-			if errIdentity != nil {
-				return zero, &RefreshOutcomeUnknownError{Stage: "receipt-identity-invalid", Cause: errIdentity}
-			}
-			if !refreshIdentityCompatible(expectedIdentity, recordedIdentity) {
-				return zero, &RefreshOutcomeUnknownError{Stage: "receipt-identity-mismatch"}
-			}
 			if stage := doc.Get("stage").String(); stage != "" {
 				return zero, &RefreshOutcomeUnknownError{Stage: stage}
 			}
 			if code := doc.Get("rejected").String(); code != "" {
+				if doc.Get("converged_rejection").Bool() {
+					return zero, &RefreshGrantRejection{Code: code, HTTPStatus: int(doc.Get("status").Int()), Cause: fmt.Errorf("token refresh rejected: %s", code)}
+				}
 				return zero, fmt.Errorf("token refresh rejected: %s", code)
 			}
 			var errDecode error
@@ -183,9 +175,6 @@ func journalRefreshLocal[T any](ctx context.Context, journal RefreshJournal, cli
 				return zero, &RefreshOutcomeUnknownError{Stage: "receipt-decode", Cause: errDecode}
 			}
 			expires = doc.Get("value.expired").String()
-			if metadata, err := DecodeFileMetadata([]byte(doc.Get("value").Raw)); err == nil {
-				expectedIdentity = advanceRefreshIdentity(expectedIdentity, metadata)
-			}
 			nextGrant := doc.Get("value.refresh_token").String()
 			if nextGrant == "" || refreshGrantKey(clientID, nextGrant) == key {
 				return usableRefreshReceipt(value, expires)
@@ -198,9 +187,6 @@ func journalRefreshLocal[T any](ctx context.Context, journal RefreshJournal, cli
 	value, errRun := run()
 	completeCtx, cancelComplete := context.WithTimeout(context.WithoutCancel(ctx), codexRefreshTimeout)
 	defer cancelComplete()
-	if phase, ok := journal.(interface{ refreshCompletionPhase(context.Context) }); ok {
-		phase.refreshCompletionPhase(completeCtx)
-	}
 	if errRun != nil && IsRefreshPreSendError(errRun) {
 		if errRelease := journal.RefreshRelease(completeCtx, key); errRelease != nil {
 			return zero, errors.Join(errRun, &RefreshOutcomeUnknownError{Stage: "claim-release", Cause: errRelease})
@@ -217,13 +203,14 @@ func journalRefreshLocal[T any](ctx context.Context, journal RefreshJournal, cli
 			errSet = doc.Set("stage", outcome.Stage)
 		} else {
 			errSet = doc.Set("rejected", refreshRejectionCode(errRun))
+			var rejection *RefreshGrantRejection
+			if errSet == nil && errors.As(errRun, &rejection) {
+				errSet = doc.Set("converged_rejection", true)
+				if errSet == nil {
+					errSet = doc.Set("status", rejection.HTTPStatus)
+				}
+			}
 		}
-	}
-	if errSet == nil && len(refreshIdentityFromContext(ctx)) > 0 {
-		errSet = doc.Set("request_identity", refreshIdentityFromContext(ctx))
-	}
-	if errSet == nil && refreshTokenKind[T]() != "" {
-		errSet = doc.Set("token_kind", refreshTokenKind[T]())
 	}
 	if errSet != nil {
 		return zero, &RefreshOutcomeUnknownError{Stage: "receipt-encode", Cause: errSet}
@@ -234,66 +221,6 @@ func journalRefreshLocal[T any](ctx context.Context, journal RefreshJournal, cli
 		return zero, errors.Join(errRun, &RefreshOutcomeUnknownError{Stage: "receipt-write", Cause: errComplete})
 	}
 	return value, errRun
-}
-
-func decodeRefreshTokenKind(doc ojson.Result) (string, bool) {
-	kind, seen, valid := "", false, true
-	doc.ForEach(func(key, value ojson.Result) bool {
-		if key.Str != "token_kind" {
-			return true
-		}
-		if seen || value.Type != ojson.String || value.Str != "oauth" && value.Str != "siwc" {
-			valid = false
-			return false
-		}
-		seen, kind = true, value.Str
-		return true
-	})
-	return kind, valid
-}
-
-// Only absence denotes a legacy receipt. A damaged binding must not silently
-// become an unbound receipt, even if its surrounding JSON remains valid.
-func decodeRefreshIdentity(doc ojson.Result) (map[string]string, error) {
-	var identity map[string]string
-	seen, valid := false, true
-	doc.ForEach(func(key, value ojson.Result) bool {
-		if key.Str != "request_identity" {
-			return true
-		}
-		if seen || !value.IsObject() {
-			valid = false
-			return false
-		}
-		seen = true
-		identity = make(map[string]string)
-		value.ForEach(func(dimension, digest ojson.Result) bool {
-			switch dimension.Str {
-			case "issuer", "subject", "account_id", "chatgpt_user_id", "id_token_state":
-			default:
-				valid = false
-				return false
-			}
-			if _, duplicate := identity[dimension.Str]; duplicate || digest.Type != ojson.String || len(digest.Str) != sha256.Size*2 {
-				valid = false
-				return false
-			}
-			for _, char := range digest.Str {
-				if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'f') {
-					valid = false
-					return false
-				}
-			}
-			identity[dimension.Str] = digest.Str
-			return true
-		})
-		valid = valid && len(identity) > 0
-		return valid
-	})
-	if !valid {
-		return nil, errors.New("invalid refresh receipt identity binding")
-	}
-	return identity, nil
 }
 
 func usableRefreshReceipt[T any](value T, expires string) (T, error) {
@@ -310,14 +237,13 @@ func decodeRefreshReceipt(value ojson.Result) (*CodexTokenData, error) {
 		return nil, fmt.Errorf("invalid refresh receipt")
 	}
 	return &CodexTokenData{
-		AccessToken:       value.Get("access_token").String(),
-		RefreshToken:      value.Get("refresh_token").String(),
-		IDToken:           value.Get("id_token").String(),
-		AccountID:         value.Get("account_id").String(),
-		Email:             value.Get("email").String(),
-		Expire:            value.Get("expired").String(),
-		PlanType:          value.Get("plan_type").String(),
-		PlanTypeDefaulted: value.Get("plan_type_defaulted").Bool(),
+		AccessToken:  value.Get("access_token").String(),
+		RefreshToken: value.Get("refresh_token").String(),
+		IDToken:      value.Get("id_token").String(),
+		AccountID:    value.Get("account_id").String(),
+		Email:        value.Get("email").String(),
+		Expire:       value.Get("expired").String(),
+		PlanType:     value.Get("plan_type").String(),
 	}, nil
 }
 
@@ -342,6 +268,10 @@ func decodeSIWCRefreshReceipt(value ojson.Result) (*CodexSIWCTokenData, error) {
 }
 
 func refreshRejectionCode(err error) string {
+	var rejection *RefreshGrantRejection
+	if errors.As(err, &rejection) {
+		return rejection.Code
+	}
 	raw := strings.ToLower(err.Error())
 	for _, code := range []string{"refresh_token_reused", "refresh_token_expired", "refresh_token_invalidated", "token_revoked", "invalid_grant", "invalid_client"} {
 		if strings.Contains(raw, code) {
@@ -421,6 +351,119 @@ func (r *refreshBodyReadTracker) Close() error {
 	return r.body.Close()
 }
 
+type refreshCountingConn struct {
+	net.Conn
+	inFlight atomic.Int64
+	written  atomic.Int64
+	closed   atomic.Bool
+}
+
+func (c *refreshCountingConn) Write(p []byte) (int, error) {
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	c.inFlight.Add(1)
+	defer c.inFlight.Add(-1)
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	n, errWrite := c.Conn.Write(p)
+	if n > 0 {
+		c.written.Add(int64(n))
+	}
+	return n, errWrite
+}
+
+func (c *refreshCountingConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+func (c *refreshCountingConn) zeroBytesWrittenSince(startWritten int64) bool {
+	if c == nil {
+		return false
+	}
+	_ = c.Close()
+	// Any in-flight Write may have already transmitted bytes without updating written yet.
+	if c.inFlight.Load() != 0 {
+		return false
+	}
+	return c.written.Load() == startWritten
+}
+
+func cloneIsolatedRefreshTransport(base http.RoundTripper, activeConn *atomic.Pointer[refreshCountingConn]) (*http.Transport, bool) {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	baseTransport, ok := base.(*http.Transport)
+	if !ok || baseTransport == nil {
+		return nil, false
+	}
+	cloned := baseTransport.Clone()
+	// Refresh requests must not reuse stale idle connections from the shared pool.
+	cloned.DisableKeepAlives = true
+
+	// Preserve custom TLS dialers and HTTP/2-only configs verbatim: wrapping a custom
+	// *tls.Conn breaks net/http's ALPN type assertion and counts plaintext rather than
+	// wire bytes, and HTTP/2 control frames can also write independently of requests.
+	hasCustomTLSDialer := cloned.DialTLSContext != nil || cloned.DialTLS != nil
+	canTrackHTTP1Wire := !hasCustomTLSDialer && (cloned.Protocols == nil || cloned.Protocols.HTTP1())
+	if !canTrackHTTP1Wire {
+		return cloned, true
+	}
+
+	if cloned.TLSClientConfig != nil && len(cloned.TLSClientConfig.NextProtos) > 0 {
+		filtered := make([]string, 0, len(cloned.TLSClientConfig.NextProtos))
+		for _, proto := range cloned.TLSClientConfig.NextProtos {
+			if proto != "h2" {
+				filtered = append(filtered, proto)
+			}
+		}
+		if len(filtered) == 0 {
+			// Caller explicitly restricted ALPN to HTTP/2 only; keep transport intact.
+			return cloned, true
+		}
+		tlsCfg := cloned.TLSClientConfig.Clone()
+		tlsCfg.NextProtos = filtered
+		cloned.TLSClientConfig = tlsCfg
+	}
+
+	var http1Only http.Protocols
+	http1Only.SetHTTP1(true)
+	cloned.Protocols = &http1Only
+	cloned.ForceAttemptHTTP2 = false
+	cloned.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
+
+	wrapConn := func(conn net.Conn, errDial error) (net.Conn, error) {
+		if errDial != nil || conn == nil {
+			return conn, errDial
+		}
+		tracked := &refreshCountingConn{Conn: conn}
+		activeConn.Store(tracked)
+		return tracked, nil
+	}
+	if cloned.DialContext != nil {
+		baseDialContext := cloned.DialContext
+		cloned.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, errDial := baseDialContext(ctx, network, addr)
+			return wrapConn(conn, errDial)
+		}
+	} else if cloned.Dial != nil {
+		baseDial := cloned.Dial
+		cloned.Dial = func(network, addr string) (net.Conn, error) {
+			conn, errDial := baseDial(network, addr)
+			return wrapConn(conn, errDial)
+		}
+	} else {
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		cloned.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, errDial := dialer.DialContext(ctx, network, addr)
+			return wrapConn(conn, errDial)
+		}
+	}
+	return cloned, true
+}
+
 func isTypedPreConnectRefreshError(err error) bool {
 	if err == nil {
 		return false
@@ -434,10 +477,13 @@ func isTypedPreConnectRefreshError(err error) bool {
 }
 
 // doRefreshRequest forbids 307/308 redirects from silently replaying a POST body
-// and classifies errors that occurred strictly before a connection could carry
-// any request bytes.
+// and classifies errors that occurred strictly before any request bytes left the
+// process.
 func (o *CodexAuth) doRefreshRequest(req *http.Request) (*http.Response, error) {
 	var sawPreConn, sawConnReady, sawBodyRead atomic.Bool
+	var haveStartWritten atomic.Bool
+	var startWritten atomic.Int64
+	var activeConn atomic.Pointer[refreshCountingConn]
 	if req != nil {
 		// Prevent net/http.Transport from internally replaying the POST body across connections.
 		req.GetBody = nil
@@ -449,10 +495,22 @@ func (o *CodexAuth) doRefreshRequest(req *http.Request) (*http.Response, error) 
 			DNSStart:          func(httptrace.DNSStartInfo) { sawPreConn.Store(true) },
 			ConnectStart:      func(string, string) { sawPreConn.Store(true) },
 			TLSHandshakeStart: func() { sawPreConn.Store(true) },
-			GotConn:           func(httptrace.GotConnInfo) { sawConnReady.Store(true) },
-			WroteHeaderField:  func(string, []string) { sawConnReady.Store(true) },
-			WroteHeaders:      func() { sawConnReady.Store(true) },
-			WroteRequest:      func(httptrace.WroteRequestInfo) { sawConnReady.Store(true) },
+			GotConn: func(info httptrace.GotConnInfo) {
+				sawConnReady.Store(true)
+				if !info.Reused {
+					if tracked := activeConn.Load(); tracked != nil && tracked.inFlight.Load() == 0 {
+						startWritten.Store(tracked.written.Load())
+						haveStartWritten.Store(true)
+					}
+				}
+			},
+			WroteHeaderField: func(string, []string) { sawConnReady.Store(true) },
+			WroteHeaders:     func() { sawConnReady.Store(true) },
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					sawConnReady.Store(true)
+				}
+			},
 		}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}
@@ -460,11 +518,20 @@ func (o *CodexAuth) doRefreshRequest(req *http.Request) (*http.Response, error) 
 	if o != nil && o.httpClient != nil {
 		client = *o.httpClient
 	}
+	if isolated, okIsolated := cloneIsolatedRefreshTransport(client.Transport, &activeConn); okIsolated {
+		client.Transport = isolated
+		defer isolated.CloseIdleConnections()
+	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, errDo := client.Do(req)
 	if errDo != nil {
 		if !sawConnReady.Load() && !sawBodyRead.Load() && (sawPreConn.Load() || isTypedPreConnectRefreshError(errDo)) {
 			return nil, &RefreshPreSendError{Stage: "connect", Cause: errDo}
+		}
+		if haveStartWritten.Load() {
+			if tracked := activeConn.Load(); tracked.zeroBytesWrittenSince(startWritten.Load()) {
+				return nil, &RefreshPreSendError{Stage: "write-zero", Cause: errDo}
+			}
 		}
 		return nil, &RefreshOutcomeUnknownError{Stage: "transport", Cause: errDo}
 	}

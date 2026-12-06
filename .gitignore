@@ -30,8 +30,6 @@ auths/*
 
 # Documentation
 docs/*
-!docs/codex-device-audit/
-!docs/codex-device-fingerprint.md
 !docs/management-api-v8.md
 !docs/websocket-tunnel.md
 !docs/websocket-tunnel_CN.md

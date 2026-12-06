@@ -581,7 +581,8 @@ func normalizeConfigLayout(data []byte, migrate bool, originalSecrets map[string
 		return nil, false, nil, err
 	}
 	if !migrate {
-		if !removeConflictingConfigPaths(root) {
+		changed := removeConflictingConfigPaths(root)
+		if !changed {
 			return data, false, nil, nil
 		}
 		out, errEncode := encodeConfigDocument(doc, data, docs)
@@ -1198,6 +1199,9 @@ func ValidateV8Config(data []byte) error {
 	if err != nil {
 		return err
 	}
+	if errMode := validateCodexConvergenceModeEdits(root); errMode != nil {
+		return errMode
+	}
 	root = expandConfigAliases(root)
 	allowedRoots := v8AllowedRoots()
 	for _, path := range append(append([]configPath(nil), v8Paths...), v8Aliases...) {
@@ -1252,5 +1256,11 @@ func ValidateV8Config(data []byte) error {
 	if errDecode := decoder.Decode(&cfg); errDecode != nil {
 		return errDecode
 	}
-	return cfg.Models.Validate()
+	if errModels := cfg.Models.Validate(); errModels != nil {
+		return errModels
+	}
+	if errAntigravity := cfg.Antigravity.Validate(); errAntigravity != nil {
+		return errAntigravity
+	}
+	return nil
 }

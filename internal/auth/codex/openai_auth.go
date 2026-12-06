@@ -5,6 +5,7 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sync/singleflight"
 )
 
 // OAuth configuration constants for OpenAI Codex
@@ -37,7 +39,10 @@ type CodexAuth struct {
 	httpClient        *http.Client
 	siwcAgentNameHint string
 	refreshJournal    RefreshJournal
+	refreshPolicy     *refreshRequestPolicy
 }
+
+var codexRefreshGroup singleflight.Group
 
 // NewCodexAuth creates a new CodexAuth service instance.
 // It initializes an HTTP client with proxy settings from the provided configuration.
@@ -170,24 +175,21 @@ func (o *CodexAuth) ExchangeCodeForTokensWithRedirect(ctx context.Context, code,
 	accountID := ""
 	email := ""
 	planType := DefaultPlanType
-	planTypeDefaulted := true
 	if claims != nil {
 		accountID = claims.GetAccountID()
 		email = claims.GetUserEmail()
 		planType = claims.GetPlanType()
-		planTypeDefaulted = strings.TrimSpace(claims.CodexAuthInfo.ChatgptPlanType) == ""
 	}
 
 	// Create token data
 	tokenData := CodexTokenData{
-		IDToken:           tokenResp.IDToken,
-		AccessToken:       tokenResp.AccessToken,
-		RefreshToken:      tokenResp.RefreshToken,
-		AccountID:         accountID,
-		Email:             email,
-		PlanType:          planType,
-		PlanTypeDefaulted: planTypeDefaulted,
-		Expire:            time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
+		IDToken:      tokenResp.IDToken,
+		AccessToken:  tokenResp.AccessToken,
+		RefreshToken: tokenResp.RefreshToken,
+		AccountID:    accountID,
+		Email:        email,
+		PlanType:     planType,
+		Expire:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
 	}
 
 	// Create auth bundle
@@ -210,14 +212,24 @@ func (o *CodexAuth) RefreshTokens(ctx context.Context, refreshToken string) (*Co
 		ctx = context.Background()
 	}
 
-	refreshCtx, cancelRefresh := context.WithTimeout(context.WithoutCancel(ctx), codexRefreshTimeout)
-	defer cancelRefresh()
-	if errReadiness := codexRefreshReadiness(refreshCtx, "Codex"); errReadiness != nil {
-		return nil, errReadiness
+	result, err, _ := codexRefreshGroup.Do(refreshToken, func() (interface{}, error) {
+		refreshCtx, cancelRefresh := context.WithTimeout(context.WithoutCancel(ctx), codexRefreshTimeout)
+		defer cancelRefresh()
+		if errReadiness := codexRefreshReadiness(refreshCtx, "Codex"); errReadiness != nil {
+			return nil, errReadiness
+		}
+		return journalRefresh(refreshCtx, o.journal(ctx), ClientID, refreshToken, func() (*CodexTokenData, error) {
+			return o.refreshTokensSingleFlight(refreshCtx, refreshToken)
+		}, decodeRefreshReceipt)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return journalRefresh(refreshCtx, o.journal(ctx), ClientID, refreshToken, func() (*CodexTokenData, error) {
-		return o.refreshTokensSingleFlight(refreshCtx, refreshToken)
-	}, decodeRefreshReceipt)
+	tokenData, ok := result.(*CodexTokenData)
+	if !ok || tokenData == nil {
+		return nil, fmt.Errorf("token refresh failed: invalid single-flight result")
+	}
+	return tokenData, nil
 }
 
 func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken string) (*CodexTokenData, error) {
@@ -228,13 +240,27 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken 
 		"scope":         {"openid profile email"},
 	}
 
-	req, errReq := http.NewRequestWithContext(ctx, "POST", TokenURL, strings.NewReader(data.Encode()))
+	var bodyReader io.Reader = strings.NewReader(data.Encode())
+	contentType := "application/x-www-form-urlencoded"
+	if o.refreshPolicy != nil {
+		body, errBody := o.refreshPolicy.body(refreshToken)
+		if errBody != nil {
+			return nil, &RefreshPreSendError{Stage: "request-create", Cause: errBody}
+		}
+		bodyReader = bytes.NewReader(body)
+		contentType = "application/json"
+	}
+	req, errReq := http.NewRequestWithContext(ctx, "POST", TokenURL, bodyReader)
 	if errReq != nil {
 		return nil, &RefreshPreSendError{Stage: "request-create", Cause: errReq}
 	}
 
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
+	if o.refreshPolicy != nil {
+		req.Header.Set("User-Agent", o.refreshPolicy.userAgent)
+		req.Header.Set("Originator", o.refreshPolicy.originator)
+	}
 
 	resp, errDo := o.doRefreshRequest(req)
 	if errDo != nil {
@@ -253,6 +279,11 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken 
 
 	if resp.StatusCode != http.StatusOK {
 		errResponse := fmt.Errorf("token refresh failed with status %d: %s", resp.StatusCode, string(body))
+		if o.refreshPolicy != nil {
+			if rejection := convergenceRefreshRejection(resp.StatusCode, errResponse); rejection != nil {
+				return nil, rejection
+			}
+		}
 		if isNonRetryableRefreshErr(errResponse) {
 			return nil, errResponse
 		}
@@ -288,23 +319,20 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken 
 	accountID := ""
 	email := ""
 	planType := DefaultPlanType
-	planTypeDefaulted := true
 	if claims != nil {
 		accountID = claims.GetAccountID()
 		email = claims.Email
 		planType = claims.GetPlanType()
-		planTypeDefaulted = strings.TrimSpace(claims.CodexAuthInfo.ChatgptPlanType) == ""
 	}
 
 	return &CodexTokenData{
-		IDToken:           tokenResp.IDToken,
-		AccessToken:       tokenResp.AccessToken,
-		RefreshToken:      tokenResp.RefreshToken,
-		AccountID:         accountID,
-		Email:             email,
-		PlanType:          planType,
-		PlanTypeDefaulted: planTypeDefaulted,
-		Expire:            time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
+		IDToken:      tokenResp.IDToken,
+		AccessToken:  tokenResp.AccessToken,
+		RefreshToken: tokenResp.RefreshToken,
+		AccountID:    accountID,
+		Email:        email,
+		PlanType:     planType,
+		Expire:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
 	}, nil
 }
 
@@ -312,20 +340,18 @@ func (o *CodexAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken 
 // It populates the storage struct with token data, user information, and timestamps.
 func (o *CodexAuth) CreateTokenStorage(bundle *CodexAuthBundle) *CodexTokenStorage {
 	planType := DefaultPlanType
-	planTypeDefaulted := bundle == nil || bundle.TokenData.PlanTypeDefaulted || strings.TrimSpace(bundle.TokenData.PlanType) == ""
 	if bundle != nil && strings.TrimSpace(bundle.TokenData.PlanType) != "" {
 		planType = strings.TrimSpace(bundle.TokenData.PlanType)
 	}
 	storage := &CodexTokenStorage{
-		IDToken:           bundle.TokenData.IDToken,
-		AccessToken:       bundle.TokenData.AccessToken,
-		RefreshToken:      bundle.TokenData.RefreshToken,
-		AccountID:         bundle.TokenData.AccountID,
-		LastRefresh:       bundle.LastRefresh,
-		Email:             bundle.TokenData.Email,
-		Expire:            bundle.TokenData.Expire,
-		PlanType:          planType,
-		PlanTypeDefaulted: planTypeDefaulted,
+		IDToken:      bundle.TokenData.IDToken,
+		AccessToken:  bundle.TokenData.AccessToken,
+		RefreshToken: bundle.TokenData.RefreshToken,
+		AccountID:    bundle.TokenData.AccountID,
+		LastRefresh:  bundle.LastRefresh,
+		Email:        bundle.TokenData.Email,
+		Expire:       bundle.TokenData.Expire,
+		PlanType:     planType,
 	}
 
 	return storage
@@ -376,6 +402,10 @@ func isNonRetryableRefreshErr(err error) bool {
 	if IsRefreshOutcomeUnknown(err) {
 		return true
 	}
+	var rejection *RefreshGrantRejection
+	if errors.As(err, &rejection) {
+		return true
+	}
 	raw := strings.ToLower(err.Error())
 	for _, token := range []string{
 		"refresh_token_reused",
@@ -413,5 +443,4 @@ func (o *CodexAuth) UpdateTokenStorage(storage *CodexTokenStorage, tokenData *Co
 		planType = strings.TrimSpace(tokenData.PlanType)
 	}
 	storage.PlanType = planType
-	storage.PlanTypeDefaulted = tokenData.PlanTypeDefaulted || strings.TrimSpace(tokenData.PlanType) == ""
 }

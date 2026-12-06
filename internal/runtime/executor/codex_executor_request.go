@@ -21,6 +21,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -56,7 +57,10 @@ func translateCodexRequestPairWithUpdateIntentContext(ctx context.Context, from,
 			body, err := helps.TranslateRequestReturningError(ctx, nil, nil, from, to, model, raw, stream, true)
 			return body, false, err
 		}
-		translated := sdktranslator.TranslateRequestEnvelope(ctx, from, to, sdktranslator.RequestEnvelope{Format: from, Model: model, Stream: stream, Body: raw})
+		translated := sdktranslator.TranslateRequestEnvelope(ctx, from, to, sdktranslator.RequestEnvelope{
+			Format: from, Model: model, Stream: stream, Body: raw,
+			PreserveFallbackModel: translatorcommon.CodexRequestPathFromContext(ctx) == translatorcommon.CodexReferenceCompact,
+		})
 		return translated.Body, translated.ConfigurationUpdatesChanged, translated.Err
 	}
 	if bytes.Equal(originalPayload, payload) {
@@ -152,84 +156,48 @@ func (e *CodexExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.Auth
 
 func (e *CodexExecutor) cacheHelper(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, rawJSON []byte, auth *cliproxyauth.Auth, headerSets ...http.Header) (*http.Request, []byte, error) {
 	doc := ojson.NewDoc(rawJSON)
-	var headers http.Header
+	return e.cacheHelperDoc(ctx, from, url, req, doc, auth, headerSets...)
+}
+
+func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, headerSets ...http.Header) (*http.Request, []byte, error) {
+	var opts cliproxyexecutor.Options
 	if len(headerSets) > 0 {
-		headers = headerSets[0]
+		opts.Headers = headerSets[0]
 	}
-	return e.cacheHelperDoc(ctx, from, url, req, doc, auth, cliproxyexecutor.Options{SourceFormat: from, Headers: headers}, rawJSON)
+	opts.Metadata = req.Metadata
+	return e.cacheHelperDocWithOptions(ctx, from, url, req, doc, auth, opts)
 }
 
-// resolveDeviceAttempt also recognizes a file selection retired before preparation.
-func (e *CodexExecutor) resolveDeviceAttempt(auth *cliproxyauth.Auth, useSIWC bool, url string) (helps.CodexDevicePolicy, bool) {
-	policy := e.deviceResolver.Resolve(e.cfg, auth, useSIWC, url)
-	return policy, !policy.Enabled && e.deviceResolver.RetiredAttempt(e.cfg, auth, url)
+func (e *CodexExecutor) cacheHelperDocWithOptions(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options) (*http.Request, []byte, error) {
+	return e.cacheHelperDocWithIdentityProjection(ctx, from, url, req, doc, auth, opts, false)
 }
 
-// A public Responses socket can repair tool pairs after selecting its executor.
-// Save that attempt's policy so the stream uses the same grant and route.
-type codexToolAttemptContextKey struct{}
-
-type codexToolAttempt struct {
-	executor *CodexExecutor
-	auth     *cliproxyauth.Auth
-	route    string
-	policy   helps.CodexDevicePolicy
-}
-
-func (e *CodexExecutor) PrepareCodexWebsocketToolOwner(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (context.Context, string) {
-	if e == nil || !auth.IsActiveCodexFileCredential() || opts.Alt != "" {
-		return ctx, ""
-	}
-	_, baseURL := codexCredsForRequest(ctx, auth, opts.Headers)
-	if baseURL == "" {
-		baseURL = "https://chatgpt.com/backend-api/codex"
-	}
-	route := strings.TrimSuffix(baseURL, "/") + "/responses"
-	useSIWC := codexUseSIWCForRequest(ctx, auth, opts.Headers)
-	policy, _ := e.resolveDeviceAttempt(auth, useSIWC, route)
-	if !policy.Enabled {
-		return ctx, ""
-	}
-	ctx = context.WithValue(ctx, codexToolAttemptContextKey{}, &codexToolAttempt{e, auth, route, policy})
-	if !policy.SessionMode() {
-		return ctx, ""
-	}
-	if cliproxyauth.CodexTurnSourceFromContext(ctx) == nil {
-		ctx = cliproxyauth.WithCodexTurnSource(ctx, []string{"codex"}, req, opts)
-	}
-	turn := codexLogicalTurn(ctx, req, opts)
-	return ctx, policy.WebsocketToolOwner(auth, turn.Root, executionSessionIDFromOptions(opts), route)
-}
-
-func (e *CodexExecutor) resolveStreamDeviceAttempt(ctx context.Context, auth *cliproxyauth.Auth, useSIWC bool, url string) (helps.CodexDevicePolicy, bool) {
-	if attempt, _ := ctx.Value(codexToolAttemptContextKey{}).(*codexToolAttempt); attempt != nil &&
-		attempt.executor == e && attempt.auth == auth && attempt.route == url && attempt.policy.SIWC == useSIWC && auth.IsActiveCodexFileCredential() {
-		return attempt.policy, false
-	}
-	return e.resolveDeviceAttempt(auth, useSIWC, url)
-}
-
-var errCodexFileRetired = statusErr{code: http.StatusConflict, msg: "selected Codex credential file is no longer active", requestScoped: true}
-
-func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options, originalBody ...[]byte) (*http.Request, []byte, error) {
-	sourceBody := req.Payload
-	if len(originalBody) > 0 {
-		sourceBody = originalBody[0]
-	}
-	devicePolicy, retired := e.resolveDeviceAttempt(auth, codexUseSIWCForRequest(ctx, auth, opts.Headers), url)
-	if retired {
-		return nil, nil, errCodexFileRetired
-	}
-	return e.cacheHelperDocWithPolicy(ctx, from, url, req, doc, auth, opts, sourceBody, devicePolicy)
-}
-
-func (e *CodexExecutor) cacheHelperDocWithPolicy(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options, sourceBody []byte, devicePolicy helps.CodexDevicePolicy) (*http.Request, []byte, error) {
+func (e *CodexExecutor) cacheHelperDocWithIdentityProjection(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options, directImageBody bool) (*http.Request, []byte, error) {
 	headers := opts.Headers
-	if devicePolicy.SessionMode() && devicePolicy.PreparedSessionIDs.IsZero() {
-		e.prepareCodexHTTPLogicalTurn(ctx, auth, req, opts, &devicePolicy, false)
+	identityOriginal := req.Payload
+	if sourceFormatEqual(from, sdktranslator.FromString(codexOpenAIImageSourceFormat)) && strings.HasPrefix(strings.ToLower(headers.Get("Content-Type")), "multipart/form-data") {
+		// The image builder has already decoded the media fields into this doc.
+		identityOriginal = nil
 	}
+	projectionDoc := doc
+	if sourceFormatEqual(from, sdktranslator.FromString(codexOpenAIImageSourceFormat)) && !directImageBody {
+		// The reference Responses image bridge has no client identity body.
+		// Direct Images requests preserve caller metadata and must project it.
+		projectionDoc = nil
+	}
+	identity, errIdentity := helps.PrepareCodexIdentity(ctx, e.cfg, auth, codexUseSIWCForRequest(ctx, auth, headers), headers, identityOriginal, projectionDoc)
+	if errIdentity != nil {
+		return nil, nil, errIdentity
+	}
+	// A missing subject skips projection, not the selected device policy.
+	mode := identity.Mode()
 	var cache helps.CodexCache
-	if sourceFormatEqual(from, sdktranslator.FormatClaude) {
+	if identity.UsesReferenceProjection() {
+		cache.ID, errIdentity = identity.ReferenceCacheID(ctx, from, req, headers, opts.Metadata, false)
+		if errIdentity != nil {
+			return nil, nil, errIdentity
+		}
+	} else if sourceFormatEqual(from, sdktranslator.FormatClaude) {
 		modelName := ""
 		if doc != nil {
 			modelName = strings.TrimSpace(doc.Get("model").String())
@@ -262,40 +230,24 @@ func (e *CodexExecutor) cacheHelperDocWithPolicy(ctx context.Context, from sdktr
 			}
 		}
 	}
-	if cache.ID == "" {
+	if cache.ID == "" && !identity.UsesReferenceProjection() {
 		cache.ID = helps.ProviderSessionUUID("codex", req.Metadata)
 	}
 
-	// cache.ID is the ordinary CPA candidate. Replace only the outgoing copy,
-	// after private cache/continuation ownership and before final payload rules.
-	ids := devicePolicy.PreparedSessionIDs
-	if ids.OriginalSessionCacheKey != "" && ids.OriginalSessionCacheKey == cache.ID {
-		cache.ID = ids.SessionID
-	}
 	if cache.ID != "" {
 		helps.SetStringIfDifferentDoc(doc, "prompt_cache_key", cache.ID)
 	}
-	helps.SanitizeCodexInputItemIDsDoc(doc)
-	ctx = helps.WithCodexDevicePolicy(ctx, devicePolicy)
-	if errDevice := devicePolicy.ValidateInput(req.Payload); errDevice != nil {
-		return nil, nil, errDevice
+	if mode == config.CodexConvergenceOff {
+		helps.SanitizeCodexInputItemIDsDoc(doc)
 	}
-	if errDevice := devicePolicy.ApplyDoc(doc, false, sourceBody); errDevice != nil {
-		return nil, nil, errDevice
-	}
-	// session and full modes: stable session/thread/window IDs derived from credential subject.
-	if devicePolicy.SessionMode() {
-		if errSession := devicePolicy.ApplySessionDoc(doc, devicePolicy.PreparedSessionIDs, sourceBody); errSession != nil {
-			return nil, nil, errSession
-		}
-	}
+	ctx = helps.WithCodexIdentity(ctx, identity)
 	helps.FinalizePayloadDoc(ctx, doc)
 	var rawJSON []byte
 	if doc != nil {
 		rawJSON = doc.Bytes()
 	}
-	if errDevice := devicePolicy.ValidateInput(rawJSON); errDevice != nil {
-		return nil, nil, errDevice
+	if errIdentity := helps.CheckCodexIdentityFinal(identity, rawJSON); errIdentity != nil {
+		return nil, nil, errIdentity
 	}
 	if errMarker := helps.ValidateCodexSessionInstructionMarker(rawJSON, from); errMarker != nil {
 		return nil, nil, errMarker
@@ -329,7 +281,24 @@ func (e *CodexExecutor) cacheHelperDocWithPolicy(ctx context.Context, from sdktr
 		httpReq.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
 	}
 	if cache.ID != "" {
-		httpReq.Header.Set("Session-Id", cache.ID)
+		if identity.UsesReferenceProjection() {
+			// The reference emits both cache aliases before identity projection.
+			// User-finalized cache fields stay final; no body mutation follows.
+			httpReq.Header.Set("Session_id", cache.ID)
+			if !sourceFormatEqual(from, sdktranslator.FormatOpenAI) {
+				httpReq.Header.Set("Conversation_id", cache.ID)
+			}
+		} else {
+			httpReq.Header.Set("Session-Id", cache.ID)
+		}
+	} else if identity.UsesReferenceProjection() {
+		// Match the reference's enabled/per-request session-header policy,
+		// independently of static UA cloaking and without adding a cache body.
+		sessionID, errSession := identity.ReferenceSessionHeader()
+		if errSession != nil {
+			return nil, nil, errSession
+		}
+		httpReq.Header.Set("Session_id", sessionID)
 	}
 	return httpReq, rawJSON, nil
 }
@@ -419,22 +388,13 @@ func decodeCodexUpstreamResponse(resp *http.Response) error {
 }
 
 // doCodexRequest retries a rejected zstd body once without rerunning payload rules.
-func doCodexRequest(client *http.Client, req *http.Request, auth *cliproxyauth.Auth, upstreamBody []byte, prepareHeaders func(*http.Request), responseReady func(*http.Response)) (*http.Response, error) {
+func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte, prepareHeaders func(*http.Request) error, responseReady func(*http.Response)) (*http.Response, error) {
 	alignCodexContentEncoding(req)
+	if errHeaders := helps.CheckCodexIdentityFinalHeaders(req.Context(), req.Header); errHeaders != nil {
+		return nil, errHeaders
+	}
 	compressed := req.Header.Get("Content-Encoding") == "zstd"
-	var fileDone <-chan struct{}
-	if device, _ := helps.CodexDevicePolicyFromContext(req.Context()); device.Enabled {
-		fileDone = auth.CodexFileCredentialDone()
-	}
-	send := func(r *http.Request) (*http.Response, error) {
-		select {
-		case <-fileDone:
-			return nil, errCodexFileRetired
-		default:
-			return client.Do(r)
-		}
-	}
-	resp, errDo := send(req)
+	resp, errDo := client.Do(req)
 	if errDo != nil {
 		return nil, errDo
 	}
@@ -456,15 +416,16 @@ func doCodexRequest(client *http.Client, req *http.Request, auth *cliproxyauth.A
 	}
 	plainReq.Header = req.Header.Clone()
 	plainReq.Header.Del("Content-Encoding")
-	policy, _ := helps.CodexDevicePolicyFromContext(req.Context())
-	if !policy.OrdinaryHTTPHeaders && policy.PreparedSessionIDs.IsZero() {
-		prepareHeaders(plainReq)
-	} else {
-		// Both payload rules and final credential/model headers belong to this attempt.
-		plainReq.Host = req.Host
+	if prepareHeaders != nil {
+		if errHeaders := prepareHeaders(plainReq); errHeaders != nil {
+			return nil, errHeaders
+		}
 	}
 	alignCodexContentEncoding(plainReq)
-	resp, errDo = send(plainReq)
+	if errHeaders := helps.CheckCodexIdentityFinalHeaders(plainReq.Context(), plainReq.Header); errHeaders != nil {
+		return nil, errHeaders
+	}
+	resp, errDo = client.Do(plainReq)
 	if errDo != nil {
 		return nil, errDo
 	}
@@ -492,38 +453,14 @@ func applyModelHeaderOverrides(headers http.Header, modelName string) {
 	if headers == nil {
 		return
 	}
-	applyCodexModelHeaderRules(headers, modelName, false)
-}
-
-func applyCodexResponseModelHeaderRules(req *http.Request, modelName string) {
-	policy, _ := helps.CodexDevicePolicyFromContext(req.Context())
-	applyCodexModelHeaderPolicy(req.Header, modelName, policy.UsesSessionHeaderRules() || policy.OrdinaryHTTPHeaders, !policy.OrdinaryHTTPHeaders)
-}
-
-func applyCodexModelHeaderRules(headers http.Header, modelName string, sessionAliases bool) {
-	applyCodexModelHeaderPolicy(headers, modelName, sessionAliases, true)
-}
-
-func applyCodexModelHeaderPolicy(headers http.Header, modelName string, sessionAliases, allowMacSessionFallback bool) {
 	overrides := registry.ModelOverrideHeaders(modelName)
 	if len(overrides) == 0 {
 		return
 	}
-	// A model rule replaces lower-priority credential and built-in values
-	// even when it uses the other spelling of the session header.
-	if sessionAliases {
-		for key := range overrides {
-			if codexSessionHeaderKey(key) {
-				deleteHeaderCaseInsensitive(headers, "Session-Id")
-				deleteHeaderCaseInsensitive(headers, "Session_id")
-				break
-			}
-		}
-	}
 	for key, value := range overrides {
 		headers.Set(key, value)
 	}
-	if allowMacSessionFallback && strings.Contains(headers.Get("User-Agent"), "Mac OS") && codexSessionHeaderValue(headers) == "" {
+	if strings.Contains(headers.Get("User-Agent"), "Mac OS") && codexSessionHeaderValue(headers) == "" {
 		headers.Set("Session_id", uuid.NewString())
 	}
 }
@@ -657,10 +594,6 @@ func applyCodexHeadersFromSources(r *http.Request, auth *cliproxyauth.Auth, toke
 }
 
 func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC bool, token string, stream bool, cfg *config.Config, ginHeaders http.Header) {
-	policy, _ := helps.CodexDevicePolicyFromContext(r.Context())
-	if policy.Enabled {
-		useSIWC = policy.SIWC
-	}
 	r.Header.Set("Content-Type", "application/json")
 	if strings.TrimSpace(token) != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -685,7 +618,7 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 		if auth != nil {
 			attrs = auth.Attributes
 		}
-		applyCodexCredentialHeaders(r, attrs, ginHeaders, policy, policy.PreparedSessionIDs)
+		util.ApplyCustomHeadersFromAttrs(r, attrs, ginHeaders)
 		return
 	}
 
@@ -694,12 +627,16 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 	}
 	misc.EnsureHeader(r.Header, ginHeaders, "Version", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Turn-Metadata", "")
-	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Turn-State", "")
+	if helps.CodexIdentityFromContext(r.Context()).Mode() == config.CodexConvergenceOff {
+		// The reference HTTP builder never forwards these client hints. Keep
+		// the original behavior outside the enabled reference adapter.
+		misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Turn-State", "")
+		misc.EnsureHeader(r.Header, ginHeaders, "X-Openai-Internal-Codex-Responses-Lite", "")
+	}
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Client-Request-Id", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Window-Id", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "Thread-Id", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "Session-Id", "")
-	misc.EnsureHeader(r.Header, ginHeaders, "X-Openai-Internal-Codex-Responses-Lite", "")
 
 	cfgUserAgent, _ := codexHeaderDefaults(cfg, auth)
 	ensureHeaderWithConfigPrecedence(r.Header, ginHeaders, "User-Agent", cfgUserAgent, codexUserAgent)
@@ -718,7 +655,13 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 		r.Header.Set("Originator", codexOriginator)
 	}
 	if !isAPIKey {
-		if auth != nil && auth.Metadata != nil {
+		if helps.CodexIdentityFromContext(r.Context()).Mode() == config.CodexConvergenceDevice {
+			// Use the same trusted metadata account as fingerprint projection.
+			// Operator header overrides still run after this built-in default.
+			if accountID, _ := cliproxyauth.CodexMetadataSubject(auth); accountID != "" {
+				r.Header.Set("Chatgpt-Account-Id", accountID)
+			}
+		} else if auth != nil && auth.Metadata != nil {
 			if accountID, ok := auth.Metadata["account_id"].(string); ok {
 				r.Header.Set("Chatgpt-Account-Id", accountID)
 			}
@@ -728,46 +671,8 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 	if auth != nil {
 		attrs = auth.Attributes
 	}
-	applyCodexCredentialHeaders(r, attrs, ginHeaders, policy, policy.PreparedSessionIDs)
+	util.ApplyCustomHeadersFromAttrs(r, attrs, ginHeaders)
 	applyCodexCloakingHeaders(r.Header, cfg, auth)
-}
-
-// Session-id and session_id are independent wire names. A resolved
-// administrator rule for either spelling takes precedence over both built-ins.
-func applyCodexCredentialHeaders(req *http.Request, attrs map[string]string, source http.Header, policy helps.CodexDevicePolicy, ids helps.CodexDeviceSessionIDs) {
-	policy.ApplyHeadersFromSource(req.Header, source)
-	if !ids.IsZero() && !policy.SIWC && !policy.OrdinaryHTTPHeaders {
-		for _, name := range []string{"Session-Id", "Session_id"} {
-			if values := helps.HeaderValuesCaseInsensitive(source, name); len(values) != 0 {
-				deleteHeaderCaseInsensitive(req.Header, name)
-				req.Header[name] = values
-			}
-		}
-	}
-	policy.ApplySessionHeaders(req.Header, ids)
-	policy.ApplyResponsesHeaders(req.Header, ids)
-	var builtinAliases http.Header
-	if policy.UsesSessionHeaderRules() || policy.OrdinaryHTTPHeaders {
-		for attr := range attrs {
-			name, ok := strings.CutPrefix(attr, "header:")
-			if ok && codexSessionHeaderKey(strings.TrimSpace(name)) {
-				builtinAliases = make(http.Header, 2)
-				for key, values := range req.Header {
-					if codexSessionHeaderKey(key) {
-						builtinAliases[key] = values
-						delete(req.Header, key)
-					}
-				}
-				break
-			}
-		}
-	}
-	util.ApplyCustomHeadersFromAttrs(req, attrs, source)
-	if builtinAliases != nil && codexSessionHeaderValue(req.Header) == "" {
-		for key, values := range builtinAliases {
-			req.Header[key] = values
-		}
-	}
 }
 
 const codexRoutingHintHeader = "X-Codex-Routing-Hint"
@@ -1049,6 +954,49 @@ func ensureImageGenerationToolDoc(doc *ojson.Doc, baseModel string, auth *clipro
 		return false
 	}
 	return appendImageGenerationToolDoc(doc)
+}
+
+// prepareCodexImageGenerationToolsDoc runs built-in image adaptation before the payload finalizer.
+// Callers exclude SIWC and non-create business paths before entering this function.
+func prepareCodexImageGenerationToolsDoc(ctx context.Context, doc *ojson.Doc, cfg *config.Config, baseModel string, auth *cliproxyauth.Auth, headers http.Header) (instructions bool, err error) {
+	isAPIKey := codexAuthUsesAPIKey(auth)
+	mode, _ := helps.CodexIdentityPolicy(cfg, auth, codexUseSIWCForRequest(ctx, auth, headers))
+	if mode != config.CodexConvergenceOff && !codexCompactionSummaryFromContext(ctx) {
+		bridgeModel := strings.TrimSpace(thinking.ParseSuffix(baseModel).ModelName)
+		if bridgeModel == "" {
+			bridgeModel = strings.TrimSpace(thinking.ParseSuffix(doc.Get("model").String()).ModelName)
+		}
+		// The reference repairs image models used as a Responses carrier before
+		// local-tool and internal-subagent early returns. Keep tool.model intact.
+		if strings.HasPrefix(strings.ToLower(bridgeModel), "gpt-image-") {
+			var override string
+			if cfg != nil {
+				override = cfg.GPTImage2BaseModel
+			}
+			carrier, captured := helps.CodexConvergenceCarrier(ctx, override)
+			if !captured {
+				carrier = (helps.CodexClientVersionSnapshot{}).Carrier(override)
+			}
+			helps.SetStringIfDifferentDoc(doc, "model", carrier)
+		}
+		_, instructions, err = helps.PrepareCodexHostedImageBridgeDoc(doc, helps.CodexHostedImageBridgeOptions{
+			Enabled: true, Eligible: true, ImageModel: helps.CodexConvergenceImageModel(auth), RequestModel: bridgeModel,
+			Headers: headers, FreePlan: isCodexFreePlanAuth(auth),
+			AllowHostedInjection: true, AllowForcedChoice: true,
+		})
+		if err != nil {
+			return false, fmt.Errorf("prepare codex hosted image bridge: %w", err)
+		}
+		// The reference preserves existing hosted tool parameters, including
+		// complexity. Only its conditional outer reasoning rule applies here.
+		return instructions, nil
+	} else {
+		ensureImageGenerationToolDoc(doc, baseModel, auth, headers)
+	}
+	if !isAPIKey {
+		normalizeCodexImageGenerationToolsDoc(doc)
+	}
+	return instructions, nil
 }
 
 func resolveCodexGPTImage2BaseModel(cfg *config.Config) string {

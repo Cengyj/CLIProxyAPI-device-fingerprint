@@ -122,7 +122,7 @@ func (s *Service) handleAuthUpdates(ctx context.Context, updates []watcher.AuthU
 	startedRegs := make([]authRegistrationWait, 0)
 	startedWaitByID := make(map[string]authRegistrationWait)
 	for _, update := range updates {
-		id := s.authUpdateID(update)
+		id := authUpdateID(update)
 		if id == "" {
 			filtered = append(filtered, update)
 			continue
@@ -155,7 +155,7 @@ func (s *Service) handleAuthUpdates(ctx context.Context, updates []watcher.AuthU
 		waitAuthRegistrations(skippedWaits)
 		return
 	}
-	updates = s.coalesceAuthUpdates(filtered)
+	updates = coalesceAuthUpdates(filtered)
 	s.cfgMu.RLock()
 	cfg := s.cfg
 	s.cfgMu.RUnlock()
@@ -208,8 +208,7 @@ func (s *Service) handleAuthUpdates(ctx context.Context, updates []watcher.AuthU
 			if id == "" {
 				continue
 			}
-			existing, _ := s.coreManager.GetByID(id)
-			if existing != nil {
+			if existing, ok := s.coreManager.GetByID(id); ok && existing != nil {
 				if update.Auth != nil && isStaleCoreAuth(existing, update.Auth) {
 					log.Debugf("skipping stale auth delete for %s: incoming gen=%d, existing gen=%d", id, update.Auth.Generation, existing.Generation)
 					continue
@@ -234,19 +233,7 @@ func (s *Service) handleAuthUpdates(ctx context.Context, updates []watcher.AuthU
 					}
 				}
 			}
-			codexDelete := isCodexWatcherAuth(existing) || isCodexWatcherAuth(update.Auth)
-			// A late whole-file notification for a missing exact filename cannot
-			// identify a differently named credential or its model registration.
-			exactID := codexDelete || (existing == nil && update.IsFileRemoval())
-			s.applyCoreAuthRemovalIf(registrationCtx, id, exactID, func(current *coreauth.Auth) bool {
-				// File checks run outside the mutation gate. A same-name SDK
-				// registration may have finished its Save while this delete waited.
-				if !codexDelete && !isCodexWatcherAuth(current) {
-					return true
-				}
-				return existing != nil && current != nil && current.ID == existing.ID && current.RegistrationEpoch == existing.RegistrationEpoch &&
-					!isStaleCoreAuth(current, update.Auth)
-			})
+			s.applyCoreAuthRemoval(registrationCtx, id)
 			needsAliasRebuild = true
 		default:
 			log.Debugf("received unknown auth update action: %v", update.Action)
@@ -307,7 +294,7 @@ func authIDMatches(snapshotID, id string, foldCase bool) bool {
 	return snapshotID == id
 }
 
-func (s *Service) coalesceAuthUpdates(updates []watcher.AuthUpdate) []watcher.AuthUpdate {
+func coalesceAuthUpdates(updates []watcher.AuthUpdate) []watcher.AuthUpdate {
 	if len(updates) <= 1 {
 		return updates
 	}
@@ -315,7 +302,7 @@ func (s *Service) coalesceAuthUpdates(updates []watcher.AuthUpdate) []watcher.Au
 	byID := make(map[string]watcher.AuthUpdate, len(updates))
 	unkeyed := make([]watcher.AuthUpdate, 0)
 	for _, update := range updates {
-		id := s.authUpdateID(update)
+		id := authUpdateID(update)
 		if id == "" {
 			unkeyed = append(unkeyed, update)
 			continue
@@ -336,34 +323,14 @@ func (s *Service) coalesceAuthUpdates(updates []watcher.AuthUpdate) []watcher.Au
 	return out
 }
 
-func (s *Service) authUpdateID(update watcher.AuthUpdate) string {
-	id := update.ID
-	trimmed := strings.TrimSpace(id)
-	if trimmed == "" && update.Auth != nil {
-		id = update.Auth.ID
-		trimmed = strings.TrimSpace(id)
+func authUpdateID(update watcher.AuthUpdate) string {
+	if strings.TrimSpace(update.ID) != "" {
+		return strings.TrimSpace(update.ID)
 	}
-	if id == trimmed || trimmed == "" {
-		return trimmed
+	if update.Auth != nil {
+		return strings.TrimSpace(update.Auth.ID)
 	}
-	// Watcher revisions are keyed by the exact filename. Whole-file removals
-	// lack an auth payload; use the known Codex registration or its revision.
-	if isCodexWatcherAuth(update.Auth) {
-		return id
-	}
-	if update.IsFileRemoval() && s.coreManager != nil {
-		if s.authRevisions[id] != 0 {
-			return id
-		}
-		if auth, ok := s.coreManager.GetByID(id); !ok || isCodexWatcherAuth(auth) {
-			return id
-		}
-	}
-	return trimmed
-}
-
-func isCodexWatcherAuth(a *coreauth.Auth) bool {
-	return a != nil && strings.EqualFold(strings.TrimSpace(a.Provider), "codex")
+	return ""
 }
 
 func (s *Service) ensureWebsocketGateway() {
@@ -455,64 +422,125 @@ func (s *Service) prepareCoreAuthForModelRegistration(ctx context.Context, auth 
 	// IMPORTANT: Update coreManager FIRST, before model registration.
 	// This ensures that configuration changes (proxy_url, prefix, etc.) take effect
 	// immediately for API calls, rather than waiting for model registration to complete.
-	op := "register"
-	var err error
-	if existing, ok := s.coreManager.GetByID(auth.ID); ok {
-		if isStaleCoreAuth(existing, auth) {
-			log.Debugf("skipping stale auth update for %s: incoming gen=%d, existing gen=%d", auth.ID, auth.Generation, existing.Generation)
-			return existing
-		}
-		auth.CreatedAt = existing.CreatedAt
-		if existing.Metadata != nil {
-			if persistedHints, hasHints := existing.Metadata[antigravityPersistedHintsMetaKey]; hasHints {
-				if auth.Metadata == nil {
-					auth.Metadata = make(map[string]any)
+	if existing, ok := s.coreManager.GetByID(auth.ID); ok && existing != nil {
+		return s.updateCoreAuthForModelRegistration(ctx, existing, auth)
+	}
+	var (
+		registered *coreauth.Auth
+		err        error
+	)
+	if auth.HasFileSnapshot() {
+		var exists bool
+		registered, exists, err = s.coreManager.RegisterFileSnapshotIfAbsent(ctx, auth)
+		if err == nil {
+			if exists {
+				// Auth was registered concurrently after GetByID; delegate to the
+				// update path so the existing file-snapshot fence handles it.
+				return s.updateCoreAuthForModelRegistration(ctx, registered, auth)
+			}
+			if registered == nil {
+				log.Debugf("skipping stale auth register for %s: file snapshot no longer matches disk", auth.ID)
+				if w := s.currentWatcher(); w != nil {
+					w.RereadDiscardedFileSnapshot(auth)
 				}
-				auth.Metadata[antigravityPersistedHintsMetaKey] = persistedHints
+				return nil
 			}
-		}
-		if !auth.HasFileSnapshot() && !existing.Disabled && existing.Status != coreauth.StatusDisabled && !auth.Disabled && auth.Status != coreauth.StatusDisabled {
-			if !coreauth.CredentialsChanged(existing, auth) {
-				auth.LastRefreshedAt = existing.LastRefreshedAt
-				auth.NextRefreshAfter = existing.NextRefreshAfter
-			}
-			if len(auth.ModelStates) == 0 && len(existing.ModelStates) > 0 {
-				auth.ModelStates = existing.ModelStates
-			}
-		}
-		op = "update"
-		var updated *coreauth.Auth
-		updated, err = s.coreManager.Update(ctx, auth)
-		if err == nil && updated != nil {
-			if auth.HasFileSnapshot() || updated.Generation == existing.Generation {
-				log.Debugf("skipping stale auth update for %s: incoming snapshot did not advance generation (gen=%d)", auth.ID, existing.Generation)
-				if auth.HasFileSnapshot() {
-					if w := s.currentWatcher(); w != nil {
-						w.RereadDiscardedFileSnapshot(auth)
-					}
-				}
-				return updated
-			}
-			auth = updated
+			s.cancelStaleAntigravityProbes(registered.ID)
+			return registered
 		}
 	} else {
-		var registered *coreauth.Auth
 		registered, err = s.coreManager.Register(ctx, auth)
 		if err == nil && registered != nil {
 			auth = registered
 		}
 	}
 	if err != nil {
-		log.Errorf("failed to %s auth %s: %v", op, auth.ID, err)
+		log.Errorf("failed to register auth %s: %v", auth.ID, err)
 		current, ok := s.coreManager.GetByID(auth.ID)
 		if !ok || current.Disabled {
 			GlobalModelRegistry().UnregisterClient(auth.ID)
+			regEpoch := auth.RegistrationEpoch
+			if ok && current != nil {
+				regEpoch = current.RegistrationEpoch
+				s.clearAntigravityPublishedSnapshotForDisabledAuth(auth.ID, regEpoch, current.Generation)
+			} else {
+				s.clearAntigravityPublishedSnapshotForAuth(auth.ID, regEpoch, true)
+			}
 			return nil
 		}
 		auth = current
 	}
 	s.cancelStaleAntigravityProbes(auth.ID)
 	return auth
+}
+
+func (s *Service) updateCoreAuthForModelRegistration(ctx context.Context, existing, auth *coreauth.Auth) *coreauth.Auth {
+	if existing == nil {
+		return nil
+	}
+	if isStaleCoreAuth(existing, auth) {
+		log.Debugf("skipping stale auth update for %s: incoming gen=%d, existing gen=%d", auth.ID, auth.Generation, existing.Generation)
+		return existing
+	}
+	auth.CreatedAt = existing.CreatedAt
+	if existing.Metadata != nil && coreauth.AntigravityAuthGrantFingerprint(existing) == coreauth.AntigravityAuthGrantFingerprint(auth) {
+		if persistedHints, hasHints := existing.Metadata[antigravityPersistedHintsMetaKey]; hasHints {
+			if auth.Metadata == nil {
+				auth.Metadata = make(map[string]any)
+			}
+			auth.Metadata[antigravityPersistedHintsMetaKey] = persistedHints
+		}
+	}
+	if !auth.HasFileSnapshot() && !existing.Disabled && existing.Status != coreauth.StatusDisabled && !auth.Disabled && auth.Status != coreauth.StatusDisabled {
+		if !coreauth.CredentialsChanged(existing, auth) {
+			auth.LastRefreshedAt = existing.LastRefreshedAt
+			auth.NextRefreshAfter = existing.NextRefreshAfter
+		}
+		if len(auth.ModelStates) == 0 && len(existing.ModelStates) > 0 {
+			auth.ModelStates = existing.ModelStates
+		}
+	}
+	updated, errUpdate := s.coreManager.Update(ctx, auth)
+	if errUpdate != nil {
+		log.Errorf("failed to update auth %s: %v", auth.ID, errUpdate)
+		current, ok := s.coreManager.GetByID(auth.ID)
+		if !ok || current.Disabled {
+			GlobalModelRegistry().UnregisterClient(auth.ID)
+			regEpoch := auth.RegistrationEpoch
+			if regEpoch == 0 {
+				regEpoch = existing.RegistrationEpoch
+			}
+			if ok && current != nil {
+				regEpoch = current.RegistrationEpoch
+				s.clearAntigravityPublishedSnapshotForDisabledAuth(auth.ID, regEpoch, current.Generation)
+			} else {
+				s.clearAntigravityPublishedSnapshotForAuth(auth.ID, regEpoch, true)
+			}
+			return nil
+		}
+		s.cancelStaleAntigravityProbes(current.ID)
+		return current
+	}
+	if updated == nil {
+		log.Debugf("skipping stale auth update for %s: auth no longer exists", auth.ID)
+		if auth.HasFileSnapshot() {
+			if w := s.currentWatcher(); w != nil {
+				w.RereadDiscardedFileSnapshot(auth)
+			}
+		}
+		return nil
+	}
+	if auth.HasFileSnapshot() || updated.Generation == existing.Generation {
+		log.Debugf("skipping stale auth update for %s: incoming snapshot did not advance generation (gen=%d)", auth.ID, existing.Generation)
+		if auth.HasFileSnapshot() {
+			if w := s.currentWatcher(); w != nil {
+				w.RereadDiscardedFileSnapshot(auth)
+			}
+		}
+		return updated
+	}
+	s.cancelStaleAntigravityProbes(updated.ID)
+	return updated
 }
 
 type authRegistrationWait struct {
@@ -672,55 +700,29 @@ func (s *Service) completeModelRegistrationForAuthWithCache(ctx context.Context,
 }
 
 func (s *Service) applyCoreAuthRemoval(ctx context.Context, id string) {
-	s.applyCoreAuthRemovalIf(ctx, id, false, nil)
-}
-
-func (s *Service) applyCoreAuthRemovalIf(ctx context.Context, id string, exactID bool, accept func(*coreauth.Auth) bool) {
 	if s == nil || id == "" {
 		return
 	}
 	if s.coreManager == nil {
 		return
 	}
-	if !exactID {
-		id = strings.TrimSpace(id)
-	}
-	registry := GlobalModelRegistry()
+	id = strings.TrimSpace(id)
 	var provider string
-	var removedEpoch, registryEpoch uint64
-	accepted := true
-	orphan := false
-	// Capture the registration being deleted under the Manager's mutation gate.
-	// A later registration can already be serving while its predecessor is closing.
-	s.coreManager.RemoveExactIf(ctx, id, func(existing *coreauth.Auth) bool {
-		if accept != nil && !accept(existing) {
-			accepted = false
-			return false
-		}
-		if existing == nil {
-			orphan = true
-			registryEpoch = registry.ClientRegistrationEpoch(id)
-		} else {
-			provider = strings.TrimSpace(existing.Provider)
-			if strings.EqualFold(provider, "codex") {
-				removedEpoch = existing.RegistrationEpoch
-				registryEpoch = registry.ClientRegistrationEpoch(id)
-			}
-		}
-		return true
-	})
-	if !accepted {
-		return
+	var existingRegistration uint64
+	if existing, ok := s.coreManager.GetByID(id); ok && existing != nil {
+		provider = strings.TrimSpace(existing.Provider)
+		existingRegistration = existing.RegistrationEpoch
 	}
-	if orphan || strings.EqualFold(provider, "codex") {
-		registry.UnregisterClientIfEpochCurrent(id, registryEpoch, func() bool { return true })
-	} else {
-		registry.UnregisterClient(id)
-	}
-	if strings.EqualFold(provider, "codex") {
-		executor.CloseCodexWebsocketSessionsForManager(id, "auth_removed", removedEpoch, s.coreManager)
-	}
+	// Invalidate the auth before advancing the registry epoch. Otherwise a
+	// refresh can adopt the tombstone epoch while the auth still exists and
+	// republish its cached models after the registry has been cleared.
+	s.coreManager.Remove(ctx, id)
+	GlobalModelRegistry().UnregisterClient(id)
 	s.cancelStaleAntigravityProbes(id)
+	s.clearAntigravityPublishedSnapshotForAuth(id, existingRegistration, true)
+	if strings.EqualFold(provider, "codex") {
+		executor.CloseCodexWebsocketSessionsForAuthID(id, "auth_removed")
+	}
 	if strings.EqualFold(provider, "xai") {
 		executor.CloseXAIWebsocketSessionsForAuthID(id, "auth_removed")
 	}

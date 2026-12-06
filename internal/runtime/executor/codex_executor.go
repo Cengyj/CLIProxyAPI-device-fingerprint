@@ -2,47 +2,50 @@ package executor
 
 import (
 	"context"
-	"strings"
+	"net/http"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
-// CodexExecutor executes Codex requests and retains bounded device identity hints.
+// CodexExecutor is a stateless executor for Codex (OpenAI Responses API entrypoint).
 // If api_key is unavailable on auth, it falls back to legacy via ClientAdapter.
 type CodexExecutor struct {
-	cfg            *config.Config
-	deviceResolver *helps.CodexDeviceResolver
+	cfg           *config.Config
+	versionSource *helps.CodexClientVersionSource
 }
 
-func NewCodexExecutor(cfg *config.Config) *CodexExecutor {
-	return &CodexExecutor{cfg: cfg, deviceResolver: &helps.CodexDeviceResolver{}}
+func NewCodexExecutor(cfg *config.Config) *CodexExecutor { return &CodexExecutor{cfg: cfg} }
+
+// WithClientVersionSource injects the service-owned discovery snapshot before
+// registration. Executors never start discovery or retain credential workers.
+func (e *CodexExecutor) WithClientVersionSource(source *helps.CodexClientVersionSource) *CodexExecutor {
+	e.versionSource = source
+	return e
+}
+
+func (e *CodexExecutor) withConvergenceClientProfile(ctx context.Context, auth *cliproxyauth.Auth, headers http.Header) (context.Context, error) {
+	if !e.UsesCodexConvergence(ctx, auth, headers) {
+		return ctx, nil
+	}
+	var defaults config.CodexHeaderDefaults
+	if e.cfg != nil {
+		defaults = e.cfg.CodexHeaderDefaults
+	}
+	return helps.WithCodexClientProfile(ctx, defaults, e.versionSource.Snapshot())
 }
 
 func (e *CodexExecutor) Identifier() string { return "codex" }
 
-// ShouldPrepareRequestAuth limits Home identity adoption to OAuth snapshots.
-func (e *CodexExecutor) ShouldPrepareRequestAuth(auth *cliproxyauth.Auth) bool {
-	return e != nil && e.cfg != nil && e.cfg.Home.Enabled && auth != nil &&
-		(auth.Provider == "" || strings.EqualFold(strings.TrimSpace(auth.Provider), "codex")) &&
-		auth.AuthKind() != cliproxyauth.AuthKindAPIKey && strings.TrimSpace(auth.Attributes["api_key"]) == ""
-}
-
-// PrepareRequestAuth applies the same identity source rules to first Home
-// dispatch and refresh before a transport resolves its immutable device policy.
-func (e *CodexExecutor) PrepareRequestAuth(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
-	if ctx != nil {
-		if errContext := ctx.Err(); errContext != nil {
-			return nil, errContext
-		}
+// UsesCodexConvergence lets the manager capture history ownership with the same
+// configuration snapshot as the selected executor, including embedded use.
+func (e *CodexExecutor) UsesCodexConvergence(ctx context.Context, auth *cliproxyauth.Auth, headers http.Header) bool {
+	if e == nil {
+		return false
 	}
-	if !e.ShouldPrepareRequestAuth(auth) {
-		return auth, nil
-	}
-	prepared := auth.Clone()
-	helps.AdoptCodexHomeIdentity(prepared, auth)
-	return prepared, nil
+	mode, _ := cliproxyauth.CodexConvergencePolicy(e.cfg, auth, cliproxyauth.IsCodexUseSIWCForRequest(ctx, auth, headers))
+	return mode != config.CodexConvergenceOff
 }
 
 func (e *CodexExecutor) modelLevelCooling() bool {

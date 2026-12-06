@@ -103,16 +103,6 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 		}
 		return nil, false, nil
 	}
-	if provider, _ := metadata["type"].(string); strings.EqualFold(strings.TrimSpace(provider), "codex") {
-		var errDecode error
-		metadata, errDecode = codex.DecodeFileMetadata(data)
-		if errDecode != nil {
-			if ctx.StrictFileParsing {
-				return nil, false, fmt.Errorf("parse Codex auth file: %w", errDecode)
-			}
-			return nil, false, nil
-		}
-	}
 	coreauth.NormalizeCredentialMetadata(metadata)
 	if errWeight := coreauth.ValidateAuthWeight(&coreauth.Auth{Metadata: metadata}); errWeight != nil {
 		return nil, false, fmt.Errorf("invalid weight in %s: %w", filepath.Base(fullPath), errWeight)
@@ -337,19 +327,11 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 	if provider == "codex" {
 		if ptRaw, ok := metadata["plan_type"].(string); ok && strings.TrimSpace(ptRaw) != "" {
 			a.Attributes["plan_type"] = strings.TrimSpace(ptRaw)
-			if defaulted, _ := metadata["plan_type_defaulted"].(bool); defaulted {
-				a.Attributes["plan_type_defaulted"] = "true"
-			}
 		} else if idTokenRaw, ok := metadata["id_token"].(string); ok && strings.TrimSpace(idTokenRaw) != "" {
-			a.Attributes["plan_type"] = codex.DefaultPlanType
-			a.Attributes["plan_type_defaulted"] = "true"
 			if claims, errParse := codex.ParseJWTToken(idTokenRaw); errParse == nil && claims != nil {
-				account, _ := metadata["account_id"].(string)
-				claimAccount := strings.TrimSpace(claims.CodexAuthInfo.ChatgptAccountID)
-				if strings.TrimSpace(account) == "" || claimAccount == "" || strings.TrimSpace(account) == claimAccount {
-					a.Attributes["plan_type"] = claims.GetPlanType()
-					a.Attributes["plan_type_defaulted"] = strconv.FormatBool(strings.TrimSpace(claims.CodexAuthInfo.ChatgptPlanType) == "")
-				}
+				a.Attributes["plan_type"] = claims.GetPlanType()
+			} else {
+				a.Attributes["plan_type"] = codex.DefaultPlanType
 			}
 		}
 	}

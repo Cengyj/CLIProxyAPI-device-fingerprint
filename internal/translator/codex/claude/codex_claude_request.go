@@ -54,19 +54,21 @@ func ConvertClaudeRequestToCodexWithCompat(modelName string, inputRawJSON []byte
 }
 
 func ConvertClaudeRequestToCodexContext(ctx context.Context, modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertClaudeRequestToCodex(modelName, inputRawJSON, stream, true, false, translatorcommon.VisibleCodexCommentary(ctx))
+	referenceTools := translatorcommon.CodexRequestPathFromContext(ctx) != translatorcommon.CodexOriginalRequest
+	return convertClaudeRequestToCodex(modelName, inputRawJSON, stream, true, false, translatorcommon.VisibleCodexCommentary(ctx), referenceTools)
 }
 
 func ConvertClaudeRequestToCodexWithCompatContext(ctx context.Context, modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertClaudeRequestToCodex(modelName, inputRawJSON, stream, true, true, translatorcommon.VisibleCodexCommentary(ctx))
+	referenceTools := translatorcommon.CodexRequestPathFromContext(ctx) != translatorcommon.CodexOriginalRequest
+	return convertClaudeRequestToCodex(modelName, inputRawJSON, stream, true, true, translatorcommon.VisibleCodexCommentary(ctx), referenceTools)
 }
 
 // ConvertClaudeRequestToResponses uses the common Responses message and tool shapes without Codex wire defaults.
 func ConvertClaudeRequestToResponses(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertClaudeRequestToCodex(modelName, inputRawJSON, stream, false, false, false)
+	return convertClaudeRequestToCodex(modelName, inputRawJSON, stream, false, false, false, false)
 }
 
-func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, stream, codex, preserveEmptyThinkingBlocks, visibleCommentary bool) ([]byte, error) {
+func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, stream, codex, preserveEmptyThinkingBlocks, visibleCommentary, referenceTools bool) ([]byte, error) {
 	rawJSON := inputRawJSON
 	var drops translatorcommon.UserTurnDrops
 
@@ -94,7 +96,7 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, stream, 
 		toolArr := toolsResult.Array()
 		for i := 0; i < len(toolArr); i++ {
 			tool := toolArr[i]
-			if isClaudeWebSearchToolType(tool.Get("type").String()) || tool.Get("defer_loading").Bool() {
+			if isClaudeWebSearchToolType(tool.Get("type").String()) || (!referenceTools && tool.Get("defer_loading").Bool()) {
 				continue
 			}
 			if name := strings.TrimSpace(tool.Get("name").String()); name != "" {
@@ -580,13 +582,13 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, stream, 
 				toolItems = append(toolItems, convertClaudeWebSearchToolToCodex(toolResult))
 				continue
 			}
-			if toolResult.Get("defer_loading").Bool() {
+			if !referenceTools && toolResult.Get("defer_loading").Bool() {
 				name := strings.TrimSpace(toolResult.Get("name").String())
 				if _, alreadyEmitted := emittedToolNames[name]; alreadyEmitted || forcedToolName == "" || name != forcedToolName {
 					continue
 				}
 			}
-			toolItems = append(toolItems, convertClaudeFunctionToolToCodex(toolResult, toolNameMap, codex))
+			toolItems = append(toolItems, convertClaudeFunctionToolToCodexWithPolicy(toolResult, toolNameMap, codex, referenceTools))
 		}
 	}
 
@@ -868,6 +870,10 @@ func buildShortNameMap(names []string) map[string]string {
 }
 
 func convertClaudeFunctionToolToCodex(toolResult ojson.Result, toolNameMap map[string]string, codex bool) []byte {
+	return convertClaudeFunctionToolToCodexWithPolicy(toolResult, toolNameMap, codex, false)
+}
+
+func convertClaudeFunctionToolToCodexWithPolicy(toolResult ojson.Result, toolNameMap map[string]string, codex, referenceTools bool) []byte {
 	toolDoc := ojson.NewDocString(toolResult.Raw)
 	if toolResult.Get("type").Type != ojson.String || toolResult.Get("type").String() != "function" {
 		_ = toolDoc.Set("type", "function")
@@ -885,20 +891,46 @@ func convertClaudeFunctionToolToCodex(toolResult ojson.Result, toolNameMap map[s
 			_ = toolDoc.Set("name", name)
 		}
 	}
-	normalizedParams := normalizeToolParameters(toolResult.Get("input_schema").Raw)
-	_ = toolDoc.SetRawBytes("parameters", []byte(normalizedParams))
-	for _, path := range []string{"input_schema", "cache_control", "defer_loading"} {
+	if referenceTools {
+		setReferenceClaudeToolParametersDoc(toolDoc, toolResult.Get("input_schema"))
+	} else {
+		_ = toolDoc.SetRaw("parameters", normalizeToolParameters(toolResult.Get("input_schema").Raw))
+	}
+	for _, path := range []string{"input_schema", "defer_loading"} {
 		if toolResult.Get(path).Exists() {
 			_ = toolDoc.Delete(path)
 		}
 	}
-	if ojson.GetBytesNoCopy([]byte(normalizedParams), "$schema").Exists() {
+	if !referenceTools && toolResult.Get("cache_control").Exists() {
+		_ = toolDoc.Delete("cache_control")
+	}
+	if toolDoc.Get("parameters.$schema").Exists() {
 		_ = toolDoc.Delete("parameters.$schema")
 	}
 	if strict := toolResult.Get("strict").Type; strict != ojson.False && (codex || strict != ojson.True) {
 		_ = toolDoc.Set("strict", false)
 	}
 	return toolDoc.Bytes()
+}
+
+// setReferenceClaudeToolParametersDoc preserves schema constraints and dialect
+// metadata, supplying only the reference converter's missing object defaults.
+// Explicitly discovered definitions retain the existing additional_tools policy.
+func setReferenceClaudeToolParametersDoc(toolDoc *ojson.Doc, schema ojson.Result) {
+	raw := strings.TrimSpace(schema.Raw)
+	if raw == "" || raw == "null" || !ojson.Valid(raw) {
+		_ = toolDoc.SetRaw("parameters", `{"type":"object","properties":{}}`)
+		return
+	}
+	_ = toolDoc.SetRaw("parameters", raw)
+	schemaType := schema.Get("type").String()
+	if schemaType == "" {
+		_ = toolDoc.Set("parameters.type", "object")
+		schemaType = "object"
+	}
+	if schemaType == "object" && !schema.Get("properties").Exists() {
+		_ = toolDoc.SetRaw("parameters.properties", `{}`)
+	}
 }
 
 func ensureClaudeDeclaredToolsIndexed(toolsResult ojson.Result, declaredToolsByName *map[string]ojson.Result, declaredToolsIndexed *bool) {

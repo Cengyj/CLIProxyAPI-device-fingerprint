@@ -3,6 +3,7 @@
 package watcher
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,9 +27,6 @@ import (
 )
 
 func (w *Watcher) reloadClients(rescanAuth bool, affectedOAuthProviders []string, forceAuthRefresh bool) {
-	if w.stopped.Load() {
-		return
-	}
 	log.Debugf("starting full client load process")
 
 	w.clientsMutex.RLock()
@@ -216,11 +214,6 @@ func (w *Watcher) reloadClients(rescanAuth bool, affectedOAuthProviders []string
 
 	totalNewClients := authFileCount + geminiAPIKeyCount + vertexCompatAPIKeyCount + claudeAPIKeyCount + codexAPIKeyCount + xaiAPIKeyCount + metaAPIKeyCount + openAICompatCount
 
-	// A plugin auth parser or filesystem scan may have outlived Stop. Do not
-	// rebuild runtime clients after the service has started shutting down.
-	if w.stopped.Load() {
-		return
-	}
 	if w.reloadCallback != nil {
 		log.Debugf("triggering server update callback before auth refresh")
 		w.reloadCallback(cfg)
@@ -374,16 +367,6 @@ func (w *Watcher) addOrUpdateClientLocked(path string) {
 	}
 	w.clientsMutex.Unlock()
 
-	// Compute and log field changes
-	if cacheAuthContents {
-		if changes := diff.BuildAuthChangeDetails(oldAuth, &newAuth); len(changes) > 0 {
-			log.Debugf("auth field changes for %s:", filepath.Base(path))
-			for _, c := range changes {
-				log.Debugf("  %s", c)
-			}
-		}
-	}
-
 	// Build synthesized auth entries for this single file only.
 	sctx := &synthesizer.SynthesisContext{
 		Config:           cfg,
@@ -393,8 +376,39 @@ func (w *Watcher) addOrUpdateClientLocked(path string) {
 		PluginAuthParser: parser,
 	}
 	generated, errSynthesize := synthesizer.SynthesizeAuthFile(sctx, path, data)
+	if errSynthesize == nil {
+		latest, errWatch := w.watchCodexAuthFile(path, cfg, generated)
+		if errWatch != nil {
+			log.WithError(errWatch).Warnf("deferring Codex auth file update: %s", filepath.Base(path))
+			return
+		}
+		if latest != nil && !bytes.Equal(data, latest) {
+			if len(latest) == 0 {
+				return
+			}
+			newAuth = coreauth.Auth{}
+			if errParse := json.Unmarshal(latest, &newAuth); errParse != nil {
+				log.Errorf("failed to parse watched auth file %s: %v", filepath.Base(path), errParse)
+				return
+			}
+			data = latest
+			sum = sha256.Sum256(data)
+			curHash = hex.EncodeToString(sum[:])
+			generated, errSynthesize = synthesizer.SynthesizeAuthFile(sctx, path, data)
+		}
+	}
 	if errSynthesize != nil {
 		log.WithError(errSynthesize).Warnf("skipping auth file %s", filepath.Base(path))
+	}
+	w.releaseDisabledCodexAuthFileWatch(path, cfg, generated)
+	// Compute field changes from the snapshot actually being published.
+	if cacheAuthContents {
+		if changes := diff.BuildAuthChangeDetails(oldAuth, &newAuth); len(changes) > 0 {
+			log.Debugf("auth field changes for %s:", filepath.Base(path))
+			for _, c := range changes {
+				log.Debugf("  %s", c)
+			}
+		}
 	}
 	newByID := authSliceToMap(generated)
 	w.clientsMutex.Lock()
@@ -445,6 +459,7 @@ func (w *Watcher) removeClientLocked(path string) {
 	if !w.isPathInCurrentAuthDir(path) {
 		return
 	}
+	w.removeCodexAuthFileWatch(path)
 	w.observeAuthFile(path)
 	normalized := w.normalizeAuthPath(path)
 	w.clientsMutex.Lock()

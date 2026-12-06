@@ -32,6 +32,8 @@ var pluginHostHasAuthModelProvider = func(host *pluginhost.Host, provider string
 
 type openAICompatibilityRegistrationEntry struct {
 	providerKey string
+	compatName  string
+	baseURL     string
 	models      []*ModelInfo
 }
 
@@ -65,6 +67,8 @@ func newOpenAICompatibilityRegistrationCacheForConfig(cfg *config.Config) *openA
 		}
 		entry := &openAICompatibilityRegistrationEntry{
 			providerKey: util.OpenAICompatibleProviderKey(providerName),
+			compatName:  compatName,
+			baseURL:     strings.TrimSpace(compat.BaseURL),
 			models:      buildOpenAICompatibilityConfigModels(compat),
 		}
 		cache.byIndex[i] = entry
@@ -84,12 +88,21 @@ func (c *openAICompatibilityRegistrationCache) lookup(auth *coreauth.Auth, compa
 	}
 	if auth != nil && auth.AuthSourceKind() == coreauth.AuthSourceConfig && auth.Attributes != nil {
 		if index, errIndex := strconv.Atoi(strings.TrimSpace(auth.Attributes[coreauth.AttributeConfigIndex])); errIndex == nil {
-			entry, ok := c.byIndex[index]
-			return entry, ok
+			if entry, ok := c.byIndex[index]; ok && openAICompatMatchesAuth(entry.compatName, entry.baseURL, compatName, auth) {
+				return entry, true
+			}
 		}
 	}
 	entry, ok := c.byName[strings.ToLower(strings.TrimSpace(compatName))]
-	return entry, ok
+	if !ok || entry == nil {
+		return nil, false
+	}
+	if auth != nil && auth.Attributes != nil {
+		if attrBase := strings.TrimSpace(auth.Attributes["base_url"]); attrBase != "" && !configBaseURLsEqual(entry.baseURL, attrBase) {
+			return nil, false
+		}
+	}
+	return entry, true
 }
 
 func (s *Service) hasNativeOpenAICompatExecutorConfig(a *coreauth.Auth, providerKey string, cfg *config.Config) bool {
@@ -272,10 +285,10 @@ func (s *Service) registerAvailableExecutors(ctx context.Context, opts executorR
 	// Keep all Service-owned executor registration paths here so native, Home,
 	// auth-derived, and plugin executors stay in the same binding order.
 	if opts.includeBaseline {
-		s.registerExecutorsForAuths(baselineExecutorAuths(), opts)
+		s.registerExecutorsForAuths(baselineExecutorAuths(), opts.forceReplaceAuths)
 	}
 	if len(opts.auths) > 0 {
-		s.registerExecutorsForAuths(opts.auths, opts)
+		s.registerExecutorsForAuths(opts.auths, opts.forceReplaceAuths)
 	}
 	if opts.includePlugins && s.pluginHost != nil {
 		registerPluginExecutors(s.pluginHost, s.coreManager)
@@ -314,32 +327,23 @@ func baselineExecutorAuths() []*coreauth.Auth {
 	return auths
 }
 
-func (s *Service) registerExecutorsForAuths(auths []*coreauth.Auth, opts executorRegistrationOptions) {
+func (s *Service) registerExecutorsForAuths(auths []*coreauth.Auth, forceReplace bool) {
 	reboundCodex := false
 	reboundXAI := false
 	for _, auth := range auths {
 		if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-			if reboundCodex && opts.forceReplaceAuths {
+			if reboundCodex && forceReplace {
 				continue
 			}
 			reboundCodex = true
-			// A concurrent auth update can bind the newly committed config before
-			// its reload reaches this stage. Keep the resolver already serving it.
-			if cfg := opts.updatedConfig; cfg != nil && cfg == s.currentConfig() {
-				owned, _ := s.ownedExecutors["codex"].(*executor.CodexAutoExecutor)
-				revision := s.ownedRevisions["codex"]
-				if owned.UsesConfig(cfg) && revision != 0 && revision == s.coreManager.ExecutorRevision("codex") {
-					continue
-				}
-			}
 		}
 		if auth != nil && !auth.Disabled && strings.EqualFold(strings.TrimSpace(auth.Provider), "xai") {
-			if reboundXAI && opts.forceReplaceAuths {
+			if reboundXAI && forceReplace {
 				continue
 			}
 			reboundXAI = true
 		}
-		s.registerExecutorForAuth(auth, opts.forceReplaceAuths)
+		s.registerExecutorForAuth(auth, forceReplace)
 	}
 }
 
@@ -351,16 +355,17 @@ func (s *Service) registerExecutorForAuth(a *coreauth.Auth, forceReplace bool) {
 	cfg := s.cfg
 	s.cfgMu.RUnlock()
 	if strings.EqualFold(strings.TrimSpace(a.Provider), "codex") {
+		versionSource := s.codexClientVersionSource()
 		if !forceReplace {
 			existingExecutor, hasExecutor := s.ownedExecutor("codex")
 			if hasExecutor {
 				existingCodexAutoExecutor, isCodexAutoExecutor := existingExecutor.(*executor.CodexAutoExecutor)
-				if isCodexAutoExecutor && existingCodexAutoExecutor.UsesConfig(cfg) {
+				if isCodexAutoExecutor && existingCodexAutoExecutor.UsesConfig(cfg) && existingCodexAutoExecutor.UsesClientVersionSource(versionSource) {
 					return
 				}
 			}
 		}
-		s.registerExecutor(executor.NewCodexAutoExecutor(cfg))
+		s.registerExecutor(executor.NewCodexAutoExecutor(cfg).WithClientVersionSource(versionSource))
 		return
 	}
 	// Skip disabled auth entries when (re)binding executors.

@@ -58,8 +58,8 @@ func (m *Manager) BindCodexSIWC(ctx context.Context, id string, expectedEpoch ui
 		if errRead != nil {
 			return fmt.Errorf("bind SIWC: read backing file: %w", errRead)
 		}
-		disk, errDecode := codex.DecodeFileMetadata(data)
-		if errDecode != nil || !codexBindingHasOuter(disk) {
+		var disk map[string]any
+		if json.Unmarshal(data, &disk) != nil || !codexBindingHasOuter(disk) {
 			return fmt.Errorf("bind SIWC: invalid Codex OAuth file")
 		}
 		kind, _ := disk["type"].(string)
@@ -158,7 +158,6 @@ func (m *Manager) BindCodexSIWC(ctx context.Context, id string, expectedEpoch ui
 		updated.CredentialVersion = max(current.CredentialVersion, 1) + 1
 		updated.UpdatedAt = now
 		updated.ClearFileSnapshot()
-		updated.publishCodexFileCredential(current, true, false)
 		m.auths[id] = updated
 		m.notifyAuthChangeLocked(id)
 		committed = updated.Clone()

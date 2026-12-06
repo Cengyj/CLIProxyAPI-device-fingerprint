@@ -106,7 +106,12 @@ func CodexRequestHasReasoningForHostedImageDoc(doc *ojson.Doc, model string) boo
 // after all outbound headers, including credential and model overrides, are resolved.
 // Native Codex Responses Lite cannot serve forced hosted images, while API-key, SIWC,
 // explicit passthrough, and standalone Images API requests retain their own contracts.
-func ValidateCodexHostedImageGenerationDoc(doc *ojson.Doc, upstreamHeaders http.Header, cfg *config.Config, nativeCodex bool) error {
+func ValidateCodexHostedImageGenerationDoc(doc *ojson.Doc, upstreamHeaders http.Header, cfg *config.Config, nativeCodex bool, convergence ...config.CodexConvergenceMode) error {
+	// Enabled convergence follows the reference's Lite image handling. Keep
+	// the original local rejection unchanged for off and unrelated callers.
+	if len(convergence) > 0 && convergence[0] != config.CodexConvergenceOff && convergence[0] != "" {
+		return nil
+	}
 	if !nativeCodex || doc == nil || (cfg != nil && cfg.DisableImageGeneration == config.DisableImageGenerationPassthrough) {
 		return nil
 	}

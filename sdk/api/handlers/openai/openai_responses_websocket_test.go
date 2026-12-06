@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executionregistry"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -715,6 +717,7 @@ type websocketDirectCaptureExecutor struct {
 	streamItems               bool
 	failStatus                int
 	authIDs                   []string
+	callerScopes              []string
 	models                    []string
 	payloads                  [][]byte
 	requiredUpstreamWebsocket []bool
@@ -814,13 +817,16 @@ func (e *websocketDirectCaptureExecutor) Execute(context.Context, *coreauth.Auth
 	return coreexecutor.Response{}, errors.New("not implemented")
 }
 
-func (e *websocketDirectCaptureExecutor) ExecuteStream(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, _ coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+func (e *websocketDirectCaptureExecutor) ExecuteStream(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (*coreexecutor.StreamResult, error) {
 	authID := ""
 	if auth != nil {
 		authID = auth.ID
 	}
 	e.mu.Lock()
 	e.authIDs = append(e.authIDs, authID)
+	if opts.WebsocketCallerScope != nil {
+		e.callerScopes = append(e.callerScopes, *opts.WebsocketCallerScope)
+	}
 	e.models = append(e.models, req.Model)
 	e.payloads = append(e.payloads, bytes.Clone(req.Payload))
 	e.requiredUpstreamWebsocket = append(e.requiredUpstreamWebsocket, coreexecutor.RequiredUpstreamWebsocket(ctx))
@@ -4370,26 +4376,6 @@ func TestResponsesWebsocketPinnedAuthMatchesModel(t *testing.T) {
 	}
 	if handler.responsesWebsocketPinnedAuthMatchesModel(unregisteredAuth, modelB, modelA, true) {
 		t.Fatal("Home runtime auth matched a different model")
-	}
-}
-
-func TestCodexDeviceFingerprintWebsocketMemberModelEligibility(t *testing.T) {
-	manager := coreauth.NewManager(nil, nil, nil)
-	models := registry.GetGlobalRegistry()
-	h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
-	for _, member := range []struct{ id, model, ws string }{
-		{"ws-model-member.json", "device-response-a", "false"},
-		{" ws-model-member.json", "device-response-b", "true"},
-	} {
-		auth := &coreauth.Auth{ID: member.id, Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{"websockets": member.ws}}
-		if _, err := manager.Register(t.Context(), auth); err != nil {
-			t.Fatal(err)
-		}
-		models.RegisterClient(member.id, auth.Provider, []*registry.ModelInfo{{ID: member.model}})
-		t.Cleanup(func() { models.UnregisterClient(member.id) })
-	}
-	if h.websocketUpstreamSupportsIncrementalInputForModel("device-response-a") || !h.websocketUpstreamSupportsIncrementalInputForModel("device-response-b") {
-		t.Fatal("incremental continuation support was taken from another model's credential")
 	}
 }
 
@@ -8040,12 +8026,12 @@ func TestResponsesWebsocketDuplexTurnAuthLeavesContextIdentity(t *testing.T) {
 	turn := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	turn.Header.Set("Authorization", "Bearer key-1")
 
-	owner, errAuth := h.authenticateResponsesWebsocketTurn(c, turn, []byte(`{"type":"response.create"}`), "gpt-5.5", responsesWebsocketCaller{}, false)
+	principal, errAuth := h.authenticateResponsesWebsocketTurn(c, turn, []byte(`{"type":"response.create"}`), "gpt-5.5", false)
 	if errAuth != nil {
 		t.Fatalf("turn auth: %v", errAuth.Error)
 	}
-	if owner.principal != "key-1" {
-		t.Fatalf("principal = %q, want %q", owner.principal, "key-1")
+	if principal != "key-1" {
+		t.Fatalf("principal = %q, want %q", principal, "key-1")
 	}
 	if got := c.GetString("userApiKey"); got != "other-request" {
 		t.Fatalf("userApiKey = %q, want the context's own identity", got)
@@ -8185,7 +8171,8 @@ func TestResponsesWebsocketReauthorizesEachTurnAndKeepsSocketOpen(t *testing.T) 
 		t.Fatalf("executor payloads after model-denied turn = %d, want 1", got)
 	}
 
-	// Subsequent turn on the same open socket with allowed model succeeds.
+	// The next allowed turn must use the principal from its own authentication.
+	provider.rotated.Store(true)
 	msg4 := sendTurn(`{"type":"response.create","model":"test-model","input":[{"type":"message","role":"user","content":"allowed again"}]}`)
 	if got := ojson.GetBytesNoCopy(msg4, "type").String(); got != "response.completed" {
 		t.Fatalf("turn 4 type = %q, want response.completed (%s)", got, msg4)
@@ -8193,17 +8180,11 @@ func TestResponsesWebsocketReauthorizesEachTurnAndKeepsSocketOpen(t *testing.T) 
 	if got := len(executor.Payloads()); got != 2 {
 		t.Fatalf("executor payloads after allowed turn = %d, want 2", got)
 	}
-
-	// A new complete request accepted by the access provider still runs on
-	// this ordinary, in-memory upstream route after a principal rotation.
-	provider.rotated.Store(true)
-	rotated := sendTurn(turn1Payload)
-	if ojson.GetBytesNoCopy(rotated, "type").String() != "response.completed" || len(executor.Payloads()) != 3 {
-		t.Fatalf("valid reauthorization did not execute a fresh request: %s", rotated)
-	}
-	provider.rotated.Store(false)
-	if restored := sendTurn(turn1Payload); ojson.GetBytesNoCopy(restored, "type").String() != "response.completed" {
-		t.Fatalf("original principal could not execute after rotation: %s", restored)
+	executor.mu.Lock()
+	scopes := slices.Clone(executor.callerScopes)
+	executor.mu.Unlock()
+	if !slices.Equal(scopes, []string{session.CallerScope("key-1"), session.CallerScope("key-2")}) {
+		t.Fatalf("executor caller scopes did not follow per-turn authentication: %q", scopes)
 	}
 
 	// Verify per-turn request shape seen by Authenticate (index 1 is turn 1, after handshake at index 0).

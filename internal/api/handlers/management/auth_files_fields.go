@@ -15,10 +15,12 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
 	claudeauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/claude"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/credentialweight"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/watcher/synthesizer"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
@@ -244,13 +246,18 @@ func applyAuthDisabledState(auth *coreauth.Auth, disabled bool) {
 	if auth == nil {
 		return
 	}
+	wasDisabled := auth.Disabled || auth.Status == coreauth.StatusDisabled
 	auth.Disabled = disabled
 	if disabled {
 		auth.Status = coreauth.StatusDisabled
 		auth.StatusMessage = "disabled via management API"
-	} else {
+	} else if wasDisabled {
 		auth.Status = coreauth.StatusActive
 		auth.StatusMessage = ""
+		auth.Unavailable = false
+		auth.LastError = nil
+	} else if auth.Status == "" {
+		auth.Status = coreauth.StatusActive
 	}
 	auth.UpdatedAt = time.Now()
 	if auth.Metadata == nil {
@@ -332,9 +339,71 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": errPluginVirtualAuth.Error()})
 		return
 	}
+	removeLegacyImageBridge := false
+	var normalizedCodexMode *config.CodexConvergenceMode
+	if c.GetBool(ConfigV8ContextKey) && strings.EqualFold(targetAuth.Provider, "codex") {
+		for key, raw := range req {
+			root := rootAuthFileField(key)
+			if root != config.CodexImageBridgeMetadataKey && root != config.CodexImageModelMetadataKey {
+				continue
+			}
+			if key != root {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "codex image bridge fields do not support nested fields"})
+				return
+			}
+			var value any
+			if errDecode := json.Unmarshal(raw, &value); errDecode != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid codex image bridge field"})
+				return
+			}
+			if root == config.CodexImageBridgeMetadataKey {
+				if value != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "codex_image_generation_bridge was removed; use codex_convergence_mode, or null to remove legacy metadata"})
+					return
+				}
+				removeLegacyImageBridge = true
+				continue
+			}
+			_, errField := config.ParseCodexImageBridgeModel(value)
+			if errField != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": errField.Error()})
+				return
+			}
+		}
+		for key := range req {
+			if rootAuthFileField(key) == config.CodexConvergenceMetadataKey && key != config.CodexConvergenceMetadataKey {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "codex convergence mode does not support nested fields"})
+				return
+			}
+		}
+		if raw, exists := req[config.CodexConvergenceMetadataKey]; exists {
+			var value any
+			if errDecode := json.Unmarshal(raw, &value); errDecode != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid codex convergence mode"})
+				return
+			}
+			mode, errMode := config.ParseCodexConvergenceMode(value)
+			if errMode != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": errMode.Error()})
+				return
+			}
+			if value != nil {
+				normalizedCodexMode = &mode
+			}
+		}
+	}
 
 	updatedAuth, committed, errModify := h.authManager.Modify(ctx, targetAuth.ID, targetAuth.RegistrationEpoch, func(current *coreauth.Auth) error {
-		return applyAuthFileFieldsPatch(current, req, requestRetryPatch)
+		if errPatch := applyAuthFileFieldsPatch(current, req, requestRetryPatch); errPatch != nil {
+			return errPatch
+		}
+		if normalizedCodexMode != nil {
+			current.Metadata[config.CodexConvergenceMetadataKey] = string(*normalizedCodexMode)
+		}
+		if removeLegacyImageBridge {
+			delete(current.Metadata, config.CodexImageBridgeMetadataKey)
+		}
+		return nil
 	})
 	if errModify != nil {
 		var patchErr *authFileFieldPatchError
@@ -847,6 +916,7 @@ func syncAuthFileDisabledState(auth *coreauth.Auth) {
 	if !ok {
 		return
 	}
+	wasDisabled := auth.Disabled || auth.Status == coreauth.StatusDisabled
 	auth.Disabled = disabled
 	if disabled {
 		auth.Status = coreauth.StatusDisabled
@@ -855,8 +925,14 @@ func syncAuthFileDisabledState(auth *coreauth.Auth) {
 		}
 		return
 	}
-	auth.Status = coreauth.StatusActive
-	auth.StatusMessage = ""
+	if wasDisabled {
+		auth.Status = coreauth.StatusActive
+		auth.StatusMessage = ""
+		auth.Unavailable = false
+		auth.LastError = nil
+	} else if auth.Status == "" {
+		auth.Status = coreauth.StatusActive
+	}
 }
 
 func (h *Handler) removeAuth(ctx context.Context, id string) {
@@ -1018,6 +1094,25 @@ func isTargetedOAuthSave(ctx context.Context) bool {
 func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (string, error) {
 	if record == nil {
 		return "", fmt.Errorf("token record is nil")
+	}
+	if binding, _ := record.Metadata[antigravity.LoginAccountBindingKey].(string); binding != "" {
+		allowLegacy := isTargetedOAuthSave(ctx)
+		path := strings.TrimSpace(record.Attributes[coreauth.AttributePath])
+		if cfg := h.configSnapshot(); path == "" && cfg != nil && strings.TrimSpace(cfg.AuthDir) != "" {
+			path = filepath.Join(cfg.AuthDir, record.FileName)
+		}
+		if path != "" {
+			if errOwner := antigravity.CheckLoginCredentialFile(path, record.Metadata, allowLegacy); errOwner != nil {
+				return "", errOwner
+			}
+		}
+		if h.authManager != nil {
+			if existing, ok := h.authManager.GetByID(record.ID); ok && existing != nil {
+				if errOwner := antigravity.CheckLoginCredentialOwner(record.Metadata, existing.Metadata, allowLegacy); errOwner != nil {
+					return "", errOwner
+				}
+			}
+		}
 	}
 	h.mergeExistingAuthFileMetadata(record)
 	store := h.tokenStoreWithBaseDir()

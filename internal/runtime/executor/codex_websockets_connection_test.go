@@ -90,7 +90,7 @@ func TestWebsocketCompressionRoundTrip(t *testing.T) {
 				var response *http.Response
 				var errDial error
 				if provider == "codex" {
-					conn, closer, response, errDial = NewCodexWebsocketsExecutor(tc.cfg).dialCodexWebsocket(context.Background(), auth, wsURL, nil, false)
+					conn, closer, response, errDial = NewCodexWebsocketsExecutor(tc.cfg).dialCodexWebsocket(context.Background(), auth, wsURL, nil)
 				} else {
 					conn, closer, response, errDial = NewXAIWebsocketsExecutor(tc.cfg).dialXAIWebsocket(context.Background(), auth, wsURL, nil)
 				}

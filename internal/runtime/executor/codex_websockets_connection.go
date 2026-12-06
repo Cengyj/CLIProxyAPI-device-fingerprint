@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"bytes"
 	"compress/flate"
 	"context"
 	"errors"
@@ -32,40 +31,22 @@ const (
 	codexResponsesWebsocketHandshakeTO     = 30 * time.Second
 )
 
-func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *cliproxyauth.Auth, wsURL string, headers http.Header, protectDial bool) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
+func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *cliproxyauth.Auth, wsURL string, headers http.Header) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
+	dialer := newProxyAwareWebsocketDialer(ctx, e.cfg, auth)
+	mode, _ := helps.CodexIdentityPolicy(e.cfg, auth, codexWebsocketRequestUsesSIWC(ctx, auth, headers))
+	if mode != config.CodexConvergenceOff {
+		var errDialer error
+		dialer, errDialer = helps.NewCodexConvergedWebsocketDialer(ctx, e.cfg, auth, wsURL)
+		if errDialer != nil {
+			return nil, nil, nil, errDialer
+		}
+	}
+	dialer.HandshakeTimeout = codexResponsesWebsocketHandshakeTO
+	dialer.EnableCompression = true
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	dialer := newProxyAwareWebsocketDialerForHandshake(ctx, e.cfg, auth, protectDial)
-	dialer.HandshakeTimeout = codexResponsesWebsocketHandshakeTO
-	dialer.EnableCompression = true
-	var stop func() bool
-	if protectDial {
-		// Gorilla can block reading an HTTP proxy CONNECT or a 101 even
-		// after DialContext's caller is cancelled. Watch the raw socket
-		// until the handshake ends. SOCKS negotiation uses its own context.
-		dial := dialer.NetDialContext
-		dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(dialCtx, network, addr)
-			if err == nil {
-				stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
-			}
-			return conn, err
-		}
-	}
 	conn, resp, err := dialer.DialContext(ctx, wsURL, headers)
-	if stop != nil {
-		stop()
-	}
-	if protectDial && ctx.Err() != nil {
-		if conn != nil {
-			_ = conn.Close()
-		}
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-		return nil, nil, nil, context.Cause(ctx)
-	}
 	if err != nil {
 		cliproxyexecutor.MarkUpstreamAttempt(ctx)
 	}
@@ -83,7 +64,7 @@ func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *
 	return conn, closer, resp, err
 }
 
-func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte, beforeWrite ...func() error) error {
+func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
 	provider = strings.TrimSpace(provider)
 	if provider == "" {
 		provider = "codex"
@@ -98,7 +79,7 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 	log.Debugf("%s websockets: write payload started session=%s session_object=%s bytes=%d", provider, sessionID, sessionKind, payloadBytes)
 	var errSend error
 	if sess != nil {
-		errSend = sess.writeMessage(conn, websocket.TextMessage, payload, beforeWrite...)
+		errSend = sess.writeMessage(conn, websocket.TextMessage, payload)
 	} else if conn == nil {
 		errSend = fmt.Errorf("%s websockets executor: websocket conn is nil", provider)
 	} else {
@@ -114,52 +95,6 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 
 func writeCodexWebsocketMessage(sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
 	return writeWebsocketPayloadMessage("codex", sess, conn, payload)
-}
-
-// Commit the physical socket's identity and frame bookkeeping only after the
-// writer has acquired its lock. A failure before that point sent no bytes;
-// once it starts, an I/O failure can mean the upstream saw a partial frame.
-func writeCodexWebsocketDeviceFrame(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte, device codexWebsocketDeviceSnapshot, commit func() error) (bool, error) {
-	if !device.policy.Enabled {
-		if err := commit(); err != nil {
-			return false, err
-		}
-		return true, writeCodexWebsocketMessage(sess, conn, payload)
-	}
-	started := false
-	err := writeWebsocketPayloadMessage("codex", sess, conn, payload, func() error {
-		// The manager callback may block while this attempt is cancelled.
-		enabled := cliproxyexecutor.WebsocketAuthEnabled(ctx, device.authID)
-		current := sess.registrationsCurrent(conn, device.codexWebsocketRegistration)
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !current {
-			return cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-		}
-		if !enabled {
-			return fmt.Errorf("websocket credential is no longer enabled")
-		}
-		if err := commit(); err != nil {
-			return err
-		}
-		started = true
-		return nil
-	})
-	return started, err
-}
-
-func writeCodexWebsocketCreate(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte, turn helps.CodexInstructionTurn, device codexWebsocketDeviceSnapshot) (helps.CodexInstructionReceipt, bool, error) {
-	var receipt helps.CodexInstructionReceipt
-	started, err := writeCodexWebsocketDeviceFrame(ctx, sess, conn, payload, device, func() error {
-		if device.policy.Enabled && !sess.bindDevice(conn, device) {
-			return cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-		}
-		receipt = sess.sessionInstructions.Sent(conn, turn)
-		cliproxyexecutor.MarkUpstreamAttempt(ctx)
-		return nil
-	})
-	return receipt, started, err
 }
 
 func mapCodexWebsocketWriteError(sess *codexWebsocketSession, conn *websocket.Conn, err error) error {
@@ -271,43 +206,50 @@ func frameCodexWebsocketRequestBody(body []byte) []byte {
 	return body
 }
 
-func readCodexWebsocketMessage(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, readCh chan codexWebsocketRead) (int, []byte, error) {
-	event := readCodexWebsocketEvent(ctx, sess, conn, readCh)
-	return event.msgType, event.payload, event.err()
+// extendCodexWebsocketReadDeadline updates the underlying net.Conn read deadline directly.
+// Using net.Conn.SetReadDeadline (which is documented safe for concurrent calls with active reads)
+// avoids invoking gorilla/websocket.Conn reader methods concurrently across goroutines.
+func extendCodexWebsocketReadDeadline(conn *websocket.Conn) {
+	if conn == nil {
+		return
+	}
+	underlying := conn.UnderlyingConn()
+	if underlying == nil {
+		return
+	}
+	_ = underlying.SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
 }
 
-// Duplex consumes the reader's immutable ownership observation alongside the
-// wire payload. Other protocols retain the existing message-only contract.
-func readCodexWebsocketEvent(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, readCh chan codexWebsocketRead) codexWebsocketRead {
-	if conn == nil {
-		return websocketReadError(nil, fmt.Errorf("codex websockets executor: websocket conn is nil"))
-	}
+func readCodexWebsocketMessage(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, readCh chan codexWebsocketRead) (int, []byte, error) {
 	if sess == nil {
-		_ = conn.SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
+		if conn == nil {
+			return 0, nil, fmt.Errorf("codex websockets executor: websocket conn is nil")
+		}
+		extendCodexWebsocketReadDeadline(conn)
 		msgType, payload, errRead := conn.ReadMessage()
-		event := websocketReadError(conn, errRead)
-		event.msgType, event.payload = msgType, payload
-		return event
+		return msgType, payload, errRead
+	}
+	if conn == nil {
+		return 0, nil, fmt.Errorf("codex websockets executor: websocket conn is nil")
 	}
 	if readCh == nil {
-		return websocketReadError(nil, fmt.Errorf("codex websockets executor: session read channel is nil"))
+		return 0, nil, fmt.Errorf("codex websockets executor: session read channel is nil")
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			return websocketReadError(nil, ctx.Err())
+			return 0, nil, ctx.Err()
 		case ev, ok := <-readCh:
 			if !ok {
-				return websocketReadError(nil, fmt.Errorf("codex websockets executor: session read channel closed"))
+				return 0, nil, fmt.Errorf("codex websockets executor: session read channel closed")
 			}
-			if ev.outcome != nil {
-				ev.outcome.budget.release(cap(ev.payload))
-			}
-			ev.payload = bytes.TrimSpace(ev.payload)
 			if ev.conn != conn {
 				continue
 			}
-			return ev
+			if ev.err != nil {
+				return 0, nil, ev.err
+			}
+			return ev.msgType, ev.payload, nil
 		}
 	}
 }
@@ -324,10 +266,6 @@ func executionProxyURL(ctx context.Context, cfg *config.Config, auth *cliproxyau
 }
 
 func newProxyAwareWebsocketDialer(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth) *websocket.Dialer {
-	return newProxyAwareWebsocketDialerForHandshake(ctx, cfg, auth, false)
-}
-
-func newProxyAwareWebsocketDialerForHandshake(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, protectDial bool) *websocket.Dialer {
 	dialer := &websocket.Dialer{
 		Proxy:             http.ProxyFromEnvironment,
 		HandshakeTimeout:  codexResponsesWebsocketHandshakeTO,
@@ -372,12 +310,8 @@ func newProxyAwareWebsocketDialerForHandshake(ctx context.Context, cfg *config.C
 			return dialer
 		}
 		dialer.Proxy = nil
-		if contextDialer, ok := socksDialer.(proxy.ContextDialer); ok && protectDial {
-			dialer.NetDialContext = contextDialer.DialContext
-		} else {
-			dialer.NetDialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-				return socksDialer.Dial(network, addr)
-			}
+		dialer.NetDialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+			return socksDialer.Dial(network, addr)
 		}
 	case "http", "https":
 		dialer.Proxy = http.ProxyURL(setting.URL)

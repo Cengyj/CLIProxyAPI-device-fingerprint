@@ -172,6 +172,7 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 					full = abs
 				}
 			}
+			deleteStatus := http.StatusInternalServerError
 			errDelete := func() error {
 				resolvedFull := ""
 				if v8Mode {
@@ -179,6 +180,15 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 				}
 				release := h.beginSIWCFileMutation(ctx, full)
 				defer release()
+				if v8Mode {
+					if handled, status, errConverged := h.deleteConvergedCodexFileV8(ctx, full, resolvedFull, h.findAuthForDelete(name)); handled {
+						deleteStatus = status
+						if errConverged == nil {
+							deleted++
+						}
+						return errConverged
+					}
+				}
 				if errRemove := os.Remove(full); errRemove != nil {
 					return nil
 				}
@@ -194,7 +204,7 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 				return nil
 			}()
 			if errDelete != nil {
-				c.JSON(500, gin.H{"error": errDelete.Error()})
+				c.JSON(deleteStatus, gin.H{"error": errDelete.Error()})
 				return
 			}
 		}
@@ -333,9 +343,23 @@ func (h *Handler) writeAuthFileV8(ctx context.Context, name string, data []byte)
 	}
 	dst = filepath.Clean(dst)
 
+	metadata, errParse := parseV8AuthMetadataObject(data)
+	if errParse != nil {
+		return fmt.Errorf("%w: %w", errInvalidAuthFile, errParse)
+	}
+	// Normalize valid mode spelling before synthesizing the persisted snapshot.
+	data, errNormalize := normalizeCodexCredentialImport(data, metadata)
+	if errNormalize != nil {
+		return errNormalize
+	}
 	auths, metadata, errBuild := h.buildAuthsFromFileDataV8(dst, data)
 	if errBuild != nil {
 		return errBuild
+	}
+	for _, auth := range auths {
+		if auth != nil {
+			auth.BindFileSnapshot(dst, data)
+		}
 	}
 	needCodexLock := h.shouldLockCodexAuthFileV8(dst, metadata, auths)
 
@@ -359,6 +383,26 @@ func (h *Handler) writeAuthFileV8(ctx context.Context, name string, data []byte)
 		}
 	}
 	return nil
+}
+
+func normalizeCodexCredentialImport(data []byte, metadata map[string]any) ([]byte, error) {
+	provider, _ := metadata["type"].(string)
+	raw, exists := metadata[config.CodexConvergenceMetadataKey].(string)
+	if !strings.EqualFold(strings.TrimSpace(provider), "codex") || !exists {
+		return data, nil
+	}
+	mode, errMode := config.ParseCodexConvergenceMode(raw)
+	if errMode != nil {
+		return nil, fmt.Errorf("%w: %w", errInvalidAuthFile, errMode)
+	}
+	doc := ojson.NewDoc(data)
+	if doc.Get(config.CodexConvergenceMetadataKey).String() == string(mode) {
+		return data, nil
+	}
+	if errSet := doc.Set(config.CodexConvergenceMetadataKey, string(mode)); errSet != nil {
+		return nil, fmt.Errorf("normalize codex credential policy: %w", errSet)
+	}
+	return doc.Bytes(), nil
 }
 
 func (h *Handler) writeAuthFileBytesV8(dst string, data []byte, lockCodex bool) error {
@@ -536,7 +580,8 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 
 	targetPath := filepath.Join(h.currentHandlerAuthDir(), filepath.Base(name))
 	targetID := ""
-	if targetAuth := h.findAuthForDelete(name); targetAuth != nil {
+	targetAuth := h.findAuthForDelete(name)
+	if targetAuth != nil {
 		if !isPluginVirtualSourceDelete(name, targetAuth) {
 			return filepath.Base(name), http.StatusConflict, errPluginVirtualAuth
 		}
@@ -556,6 +601,9 @@ func (h *Handler) deleteAuthFileByName(ctx context.Context, name string) (string
 	}
 	release := h.beginSIWCFileMutation(ctx, targetPath)
 	defer release()
+	if handled, status, errConverged := h.deleteConvergedCodexFileV8(ctx, targetPath, resolvedTargetPath, targetAuth); handled {
+		return filepath.Base(name), status, errConverged
+	}
 	if errRemove := os.Remove(targetPath); errRemove != nil {
 		if os.IsNotExist(errRemove) {
 			return filepath.Base(name), http.StatusNotFound, errAuthFileNotFound
@@ -741,7 +789,6 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 			CreatedAt: time.Now(),
 			UpdatedAt: time.Now(),
 		}
-		auth.BindCodexFileSource(path, data)
 	}
 	auth.ID = authID
 	auth.FileName = filepath.Base(path)
@@ -854,6 +901,17 @@ func (h *Handler) buildAuthsFromFileDataV8(path string, data []byte) ([]*coreaut
 	}
 
 	provider, _ := metadata["type"].(string)
+	if strings.EqualFold(strings.TrimSpace(provider), "codex") {
+		if _, errMode := config.ParseCodexConvergenceMode(metadata[config.CodexConvergenceMetadataKey]); errMode != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errInvalidAuthFile, errMode)
+		}
+		if legacy, exists := metadata[config.CodexImageBridgeMetadataKey]; exists && legacy != nil {
+			log.WithField("field", config.CodexImageBridgeMetadataKey).Warn("legacy Codex image bridge override is ignored; activation uses codex_convergence_mode")
+		}
+		if _, errModel := config.ParseCodexImageBridgeModel(metadata[config.CodexImageModelMetadataKey]); errModel != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errInvalidAuthFile, errModel)
+		}
+	}
 	if strings.TrimSpace(provider) == "" {
 		provider = "unknown"
 	}

@@ -195,26 +195,13 @@ func (s *authScheduler) setSelector(selector Selector) {
 	clear(s.mixedWeightedStates)
 }
 
-// Keep a concrete Codex registration key intact across selection, result
-// updates and removal. Two distinct filenames can differ by a leading space.
-func schedulerAuthID(auth *Auth) string {
-	if auth == nil {
-		return ""
-	}
-	id := strings.TrimSpace(auth.ID)
-	if id != "" && len(id) != len(auth.ID) && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-		return auth.ID
-	}
-	return id
-}
-
-// isSchedulableAuth determines whether an auth can be scheduled by a provider
-// scheduler, returning its lookup key and provider key.
+// isSchedulableAuth determines whether an auth can be scheduled by a provider scheduler,
+// returning its normalized ID and providerKey.
 func isSchedulableAuth(auth *Auth) (string, string, bool) {
 	if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
 		return "", "", false
 	}
-	authID := schedulerAuthID(auth)
+	authID := strings.TrimSpace(auth.ID)
 	if authID == "" {
 		return "", "", false
 	}
@@ -253,7 +240,7 @@ func (s *authScheduler) needsSyncFromMapLocked(auths map[string]*Auth) bool {
 		}
 		authID, providerKey, schedulable := isSchedulableAuth(auth)
 		if !schedulable {
-			rawID := schedulerAuthID(auth)
+			rawID := strings.TrimSpace(auth.ID)
 			if rawID != "" {
 				if _, exists := s.authProviders[rawID]; exists {
 					return true
@@ -410,6 +397,7 @@ func (s *authScheduler) RecordRemovalTombstone(authID string, tombstoneEpoch uin
 	if s == nil {
 		return
 	}
+	authID = strings.TrimSpace(authID)
 	if authID == "" {
 		return
 	}
@@ -932,7 +920,7 @@ func (s *authScheduler) upsertAuthRebuildLocked(auth *Auth, existingMetas map[st
 	if auth == nil {
 		return
 	}
-	authID := schedulerAuthID(auth)
+	authID := strings.TrimSpace(auth.ID)
 	if authID == "" {
 		return
 	}
@@ -984,7 +972,7 @@ func (s *authScheduler) upsertAuthRebuildLocked(auth *Auth, existingMetas map[st
 
 	providerState := s.ensureProviderLocked(providerKey)
 	regEpoch := registry.GetGlobalRegistry().ClientRegistrationEpoch(authID)
-	meta := buildScheduledAuthMetaWithModelSet(authToSchedule, supportedModelSetForAuth(authID), regEpoch)
+	meta := buildScheduledAuthMetaWithModelSet(authToSchedule, supportedModelSetForAuth(authToSchedule.ID), regEpoch)
 	s.authProviders[authID] = providerKey
 	providerState.upsertAuthForModelsLocked(meta, nil, true, now)
 }
@@ -995,7 +983,7 @@ func (s *authScheduler) upsertAuthLifecycleLocked(auth *Auth, now time.Time) {
 	if auth == nil {
 		return
 	}
-	authID := schedulerAuthID(auth)
+	authID := strings.TrimSpace(auth.ID)
 	if authID == "" {
 		return
 	}
@@ -1023,7 +1011,7 @@ func (s *authScheduler) upsertAuthLifecycleLocked(auth *Auth, now time.Time) {
 
 	providerState := s.ensureProviderLocked(providerKey)
 	regEpoch := registry.GetGlobalRegistry().ClientRegistrationEpoch(authID)
-	meta := buildScheduledAuthMetaWithModelSet(auth, supportedModelSetForAuth(authID), regEpoch)
+	meta := buildScheduledAuthMetaWithModelSet(auth, supportedModelSetForAuth(auth.ID), regEpoch)
 	s.authProviders[authID] = providerKey
 	providerState.upsertAuthForModelsLocked(meta, nil, true, now)
 }
@@ -1051,13 +1039,14 @@ func isCredentialBlocked(auth *Auth, supportedModelCount int, now time.Time) boo
 	if !auth.credentialRetryAfter.IsZero() && auth.credentialRetryAfter.After(now) {
 		return true
 	}
+	effectiveUnavailable := auth.Unavailable && !isOrphanedAuthUnavailable(auth, now)
 	if len(auth.ModelStates) == 0 {
-		return auth.Unavailable || auth.Quota.Exceeded || (!auth.NextRetryAfter.IsZero() && auth.NextRetryAfter.After(now))
+		return effectiveUnavailable || auth.Quota.Exceeded || (!auth.NextRetryAfter.IsZero() && auth.NextRetryAfter.After(now))
 	}
 	if supportedModelCount > 0 && len(auth.ModelStates) < supportedModelCount {
 		return false
 	}
-	return auth.Unavailable
+	return effectiveUnavailable
 }
 
 // upsertAuthResultLocked updates one auth in-place after a request execution result,
@@ -1066,7 +1055,7 @@ func (s *authScheduler) upsertAuthResultLocked(auth *Auth, targetModels []string
 	if auth == nil {
 		return
 	}
-	authID := schedulerAuthID(auth)
+	authID := strings.TrimSpace(auth.ID)
 	if authID == "" {
 		return
 	}
@@ -1114,7 +1103,7 @@ func (s *authScheduler) upsertAuthResultLocked(auth *Auth, targetModels []string
 	if !modelSetChanged {
 		modelSet = existingMeta.supportedModelSet
 	} else {
-		modelSet = supportedModelSetForAuth(authID)
+		modelSet = supportedModelSetForAuth(auth.ID)
 	}
 
 	meta := buildScheduledAuthMetaWithModelSet(auth, modelSet, currentRegEpoch)
@@ -1188,7 +1177,10 @@ func (s *authScheduler) ensureProviderLocked(providerKey string) *providerSchedu
 
 // buildScheduledAuthMeta extracts the scheduling metadata needed for shard bookkeeping.
 func buildScheduledAuthMeta(auth *Auth) *scheduledAuthMeta {
-	authID := schedulerAuthID(auth)
+	var authID string
+	if auth != nil {
+		authID = auth.ID
+	}
 	regEpoch := registry.GetGlobalRegistry().ClientRegistrationEpoch(authID)
 	return buildScheduledAuthMetaWithModelSet(auth, supportedModelSetForAuth(authID), regEpoch)
 }
@@ -1212,6 +1204,7 @@ func buildScheduledAuthMetaWithModelSet(auth *Auth, modelSet map[string]struct{}
 
 // supportedModelSetForAuth snapshots the registry models currently registered for an auth.
 func supportedModelSetForAuth(authID string) map[string]struct{} {
+	authID = strings.TrimSpace(authID)
 	if authID == "" {
 		return nil
 	}

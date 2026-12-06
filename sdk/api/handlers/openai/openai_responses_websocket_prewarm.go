@@ -8,7 +8,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
+	codexrequest "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/request"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	log "github.com/sirupsen/logrus"
 )
@@ -87,37 +87,7 @@ func normalizeResponsesWebsocketPrewarmFollowup(rawJSON, warmupRequest []byte) (
 }
 
 func syntheticResponsesWebsocketPrewarmPayloads(requestJSON []byte) ([][]byte, error) {
-	responseID := "resp_prewarm_" + uuid.NewString()
-	createdAt := time.Now().Unix()
-	modelName := strings.TrimSpace(ojson.GetBytesNoCopy(requestJSON, "model").String())
-
-	createdDoc := ojson.NewDoc([]byte(`{"type":"response.created","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress","background":false,"error":null,"output":[]}}`))
-	if errSet := createdDoc.Set("response.id", responseID); errSet != nil {
-		return nil, errSet
-	}
-	if errSet := createdDoc.Set("response.created_at", createdAt); errSet != nil {
-		return nil, errSet
-	}
-	if modelName != "" {
-		if errSet := createdDoc.Set("response.model", modelName); errSet != nil {
-			return nil, errSet
-		}
-	}
-
-	completedDoc := ojson.NewDoc([]byte(`{"type":"response.completed","sequence_number":1,"response":{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null,"output":[],"usage":{"input_tokens":0,"input_tokens_details":{"cached_tokens":0},"output_tokens":0,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":0}}}`))
-	if errSet := completedDoc.Set("response.id", responseID); errSet != nil {
-		return nil, errSet
-	}
-	if errSet := completedDoc.Set("response.created_at", createdAt); errSet != nil {
-		return nil, errSet
-	}
-	if modelName != "" {
-		if errSet := completedDoc.Set("response.model", modelName); errSet != nil {
-			return nil, errSet
-		}
-	}
-
-	return [][]byte{createdDoc.Bytes(), completedDoc.Bytes()}, nil
+	return codexrequest.BuildResponsesPrewarmEvents(requestJSON)
 }
 
 // inputContainsFullTranscript returns true when the input array carries compact

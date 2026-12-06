@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/gin-gonic/gin"
+	codexrequest "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/request"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -17,6 +18,9 @@ import (
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 	"golang.org/x/net/context"
 )
+
+// WebsocketCallerScopeKey holds the frontend-authenticated scope of a WebSocket turn.
+const WebsocketCallerScopeKey = "cliproxy.websocket_caller_scope"
 
 // ExecuteStreamWithAuthManager executes a streaming request via the core auth manager.
 // This path is the only supported execution route.
@@ -82,7 +86,26 @@ func (h *BaseAPIHandler) ExecuteImageStreamWithAuthManager(ctx context.Context, 
 }
 
 func (h *BaseAPIHandler) streamWithPluginExecutor(ctx context.Context, entryProtocol, responseProtocol, modelName, originalRequestedModel string, rawJSON []byte, alt, executorPluginID string, execOptions modelExecutionOptions) (<-chan []byte, http.Header, <-chan *interfaces.ErrorMessage) {
-	if h.AuthManager != nil && h.AuthManager.HomeEnabled() {
+	if errValidation := codexrequest.CheckDeferredImageValidation(ctx, false); errValidation != nil {
+		errChan := make(chan *interfaces.ErrorMessage, 1)
+		errChan <- executionErrorMessage(errValidation)
+		close(errChan)
+		return nil, nil, errChan
+	}
+	if errValidation := coreexecutor.CheckWebsocketLegacyValidation(ctx, false); errValidation != nil {
+		errChan := make(chan *interfaces.ErrorMessage, 1)
+		errChan <- executionErrorMessage(errValidation)
+		close(errChan)
+		return nil, nil, errChan
+	}
+	if errPrewarm := coreexecutor.CheckWebsocketPrewarmContinuation(ctx, ""); errPrewarm != nil {
+		errChan := make(chan *interfaces.ErrorMessage, 1)
+		errChan <- executionErrorMessage(errPrewarm)
+		close(errChan)
+		return nil, nil, errChan
+	}
+	grant := execOptions.homeLocalExecutor
+	if h.AuthManager != nil && h.AuthManager.HomeEnabled() && grant == nil {
 		errChan := make(chan *interfaces.ErrorMessage, 1)
 		errChan <- &interfaces.ErrorMessage{StatusCode: http.StatusServiceUnavailable, Error: fmt.Errorf("plugin executor routing is unavailable while Home is enabled")}
 		close(errChan)
@@ -95,11 +118,11 @@ func (h *BaseAPIHandler) streamWithPluginExecutor(ctx context.Context, entryProt
 		close(errChan)
 		return nil, nil, errChan
 	}
+	if grant != nil {
+		ctx = grant.usageContext(ctx, originalRequestedModel)
+	}
 	execCtx, nestedTracker := withNestedExecutionTracker(coreusage.WithStream(ctx, true))
-	req, opts := h.pluginExecutorRequest(execCtx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, true, execOptions)
-	lifecycle := h.newRequestLifecycleTracker(execCtx, entryProtocol, modelName, originalRequestedModel, true, opts.Metadata, execOptions.SkipInterceptorPluginID)
-	var interceptErr *interfaces.ErrorMessage
-	req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(execCtx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
+	req, opts, lifecycle, interceptErr := h.preparePluginExecutorRequest(execCtx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, true, execOptions)
 	if interceptErr != nil {
 		lifecycle.completeError(execCtx, interceptErr)
 		errChan := make(chan *interfaces.ErrorMessage, 1)
@@ -116,6 +139,9 @@ func (h *BaseAPIHandler) streamWithPluginExecutor(ctx context.Context, entryProt
 		return nil, nil, errChan
 	}
 	execCtx = enrichContextWithSessionHierarchy(execCtx, opts.Headers, req.Payload, opts.Metadata)
+	if grant != nil {
+		execCtx = grant.prepare(execCtx, &req, originalRequestedModel)
+	}
 	var reporter *helps.UsageReporter
 	if !execOptions.InternalSource {
 		reporter = helps.NewUsageReporter(execCtx, executorPluginID, modelName, nil)
@@ -350,18 +376,16 @@ func (h *BaseAPIHandler) executeStreamWithAuthManager(ctx context.Context, handl
 }
 
 func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context, entryProtocol, exitProtocol, modelName string, rawJSON []byte, alt string, allowImageModel bool, execOptions modelExecutionOptions) (<-chan []byte, http.Header, <-chan *interfaces.ErrorMessage) {
-	prepareWebsocket := interfaces.ResponsesWebsocketAttemptFromContext(ctx)
-	if prepareWebsocket != nil {
-		// Nested model calls made by plugins start their own request. Keep this
-		// transaction local to the selected attempts of the outer frame.
-		ctx = interfaces.WithResponsesWebsocketAttempt(ctx, nil)
-	}
 	originalRequestedModel := modelName
 	// Speech-only models are reachable solely through the speech entry protocol.
 	execOptions.AllowSpeechModel = isModelExecutionSpeechProtocol(entryProtocol)
-	routeDecision, preparedRoute := preparedModelRouteFromContext(ctx, execOptions.SkipRouterPluginID)
-	if !preparedRoute {
-		routeDecision = h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, true, execOptions)
+	var routeDecision modelRouteDecision
+	if !h.isHomeLocalExecutorModel(modelName) {
+		var preparedRoute bool
+		routeDecision, preparedRoute = preparedModelRouteFromContext(ctx, execOptions.SkipRouterPluginID)
+		if !preparedRoute {
+			routeDecision = h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, true, execOptions)
+		}
 	}
 	responseProtocol := modelExecutionResponseProtocol(entryProtocol, exitProtocol)
 	if errMsg := validateNativeInteractionsExecution(entryProtocol, execOptions, routeDecision); errMsg != nil {
@@ -371,13 +395,6 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return nil, nil, errChan
 	}
 	if routeDecision.ExecutorPluginID != "" {
-		if prepareWebsocket != nil {
-			var err error
-			rawJSON, err = prepareWebsocket("", rawJSON)
-			if err != nil {
-				return rejectedWebsocketToolTurn(err)
-			}
-		}
 		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
 	}
 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, allowImageModel, routeDecision, execOptions)
@@ -388,25 +405,6 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return nil, nil, errChan
 	}
 	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
-	// When routing rules out a Codex execution, the historical cache repair is
-	// already determined and request plugins receive the repaired input.
-	if prepareWebsocket != nil && !h.AuthManager.HomeEnabled() {
-		canSelectCodex := false
-		for _, provider := range providers {
-			if strings.EqualFold(strings.TrimSpace(provider), "codex") {
-				canSelectCodex = true
-				break
-			}
-		}
-		if !canSelectCodex {
-			var err error
-			rawJSON, err = prepareWebsocket("", rawJSON)
-			if err != nil {
-				return rejectedWebsocketToolTurn(err)
-			}
-			prepareWebsocket = nil
-		}
-	}
 	reqMeta := requestExecutionMetadata(ctx)
 	if execOptions.Path != "" {
 		reqMeta[coreexecutor.RequestPathMetadataKey] = execOptions.Path
@@ -445,10 +443,15 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		WebSocketResponseObserver:    h.webSocketResponseObserver(lifecycle.requestID(), execOptions.SkipInterceptorPluginID),
 		ProxyURL:                     execOptions.ProxyURL,
 	}
+	if coreexecutor.DownstreamWebsocket(ctx) && execOptions.CallerScope == "" {
+		if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil {
+			value, _ := ginCtx.Get(WebsocketCallerScopeKey)
+			if scope, captured := value.(string); captured {
+				opts.WebsocketCallerScope = &scope
+			}
+		}
+	}
 	opts.Metadata = reqMeta
-	// Keep the ingress view before plugins replace the body or headers. The
-	// scheduler budget still starts at the original, post-interception boundary.
-	ingressReq, ingressOpts := req, opts
 	ctx = enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata)
 	var interceptErr *interfaces.ErrorMessage
 	req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(ctx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
@@ -459,13 +462,24 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		close(errChan)
 		return nil, nil, errChan
 	}
-	ctx = coreauth.WithRequestContinuitySession(enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata))
-	ctx = coreauth.WithCodexTurnSource(ctx, providers, ingressReq, ingressOpts)
-	managerCtx := ctx
-	if prepareWebsocket != nil {
-		managerCtx = interfaces.WithResponsesWebsocketAttempt(ctx, prepareWebsocket)
+	grant, errGrant := h.authorizeHomeLocalExecution(ctx, modelName, opts, execOptions.SkipRouterPluginID)
+	if errGrant == nil && grant != nil {
+		errGrant = validateNativeInteractionsExecution(entryProtocol, execOptions, modelRouteDecision{ExecutorPluginID: grant.Plugin})
 	}
-	streamResult, err := h.AuthManager.ExecuteStream(managerCtx, providers, req, opts)
+	if errGrant != nil {
+		lifecycle.completeError(ctx, errGrant)
+		errChan := make(chan *interfaces.ErrorMessage, 1)
+		errChan <- errGrant
+		close(errChan)
+		return nil, nil, errChan
+	}
+	if grant != nil {
+		grant.request, grant.options, grant.lifecycle = req, opts, lifecycle
+		execOptions.homeLocalExecutor = grant
+		return h.streamWithPluginExecutor(ctx, entryProtocol, responseProtocol, grant.Model, originalRequestedModel, rawJSON, alt, grant.Plugin, execOptions)
+	}
+	ctx = coreauth.WithRequestContinuitySession(enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata))
+	streamResult, err := h.AuthManager.ExecuteStream(ctx, providers, req, opts)
 	if err != nil {
 		err = enrichAuthSelectionError(err, providers, normalizedModel)
 		errMsg := executionErrorMessage(err)
@@ -596,7 +610,6 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	}
 
 	var bootstrapPayload []byte
-	var bootstrapPrior bool
 	bootstrapChunkIndex := 0
 	var bootstrapHistoryChunks [][]byte
 	var bootstrapStreamErr error
@@ -619,10 +632,6 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			}
 			if len(chunk.Payload) == 0 {
 				continue
-			}
-			if chunk.PriorResponse {
-				bootstrapPayload, bootstrapPrior = chunk.Payload, true
-				return
 			}
 			payload, deliverable, errMsg := transformStreamPayload(chunk.Payload, &bootstrapChunkIndex, bootstrapHistoryChunks)
 			if errMsg != nil {
@@ -683,7 +692,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			}
 		}
 		bootstrapRetries++
-		retryResult, retryErr := h.AuthManager.ExecuteStream(managerCtx, providers, req, opts)
+		retryResult, retryErr := h.AuthManager.ExecuteStream(ctx, providers, req, opts)
 		if retryErr != nil {
 			originalBootstrapErr := executionErrorMessage(bootstrapStreamErr)
 			if isAuthSelectionUnavailable(retryErr) && originalBootstrapErr.StatusCode >= http.StatusInternalServerError {
@@ -703,7 +712,6 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		streamClosedBeforeRead = false
 		bootstrapStreamErr = nil
 		bootstrapPayload = nil
-		bootstrapPrior = false
 		bootstrapChunkIndex = 0
 		bootstrapHistoryChunks = nil
 		if responseSSEValidator != nil {
@@ -756,15 +764,30 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			}
 		}
 
+		var deliveredImageError bool
+		var imageDeliveryObserver *helps.OpenAIStreamUsageObserver
+		if streamInterceptorsActive && responseProtocol == "openai-image" {
+			imageDeliveryObserver = helps.NewOpenAIStreamUsageObserver(nil, helps.StreamScannerBuffer)
+			imageDeliveryObserver.ObserveNamedEvents(func(event string, payload []byte) {
+				deliveredImageError = deliveredImageError || helps.CodexImageStreamFailureEvent(event, payload) != nil
+			})
+		}
+		observeDelivery := func(chunk []byte) {
+			if imageDeliveryObserver != nil {
+				imageDeliveryObserver.Feed(chunk)
+			}
+		}
 		sendData := func(chunk []byte) bool {
 			if ctx == nil {
 				dataChan <- chunk
+				observeDelivery(chunk)
 				return true
 			}
 			select {
 			case <-ctx.Done():
 				return false
 			case dataChan <- chunk:
+				observeDelivery(chunk)
 				return true
 			}
 		}
@@ -780,25 +803,8 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			return
 		}
 
-		deliverPrior := func(payload []byte) bool {
-			if deliver := interfaces.ResponsesWebsocketPriorFrameFromContext(ctx); deliver != nil {
-				if err := deliver(payload); err != nil {
-					completionOutcome = pluginapi.RequestCompletionFailed
-					completionStatus, completionErr = http.StatusBadGateway, err
-					_ = sendErr(executionErrorMessage(err))
-					return false
-				}
-			}
-			return true
-		}
 		chunkIndex := bootstrapChunkIndex
 		historyChunks := bootstrapHistoryChunks
-		if bootstrapPrior {
-			if !deliverPrior(bootstrapPayload) {
-				return
-			}
-			bootstrapPayload = nil
-		}
 		if bootstrapPayload != nil {
 			if okSendData := sendData(bootstrapPayload); !okSendData {
 				completionOutcome = pluginapi.RequestCompletionCanceled
@@ -839,16 +845,19 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 				completionOutcome = pluginapi.RequestCompletionFailed
 				completionStatus = errMsg.StatusCode
 				completionErr = chunk.Err
-				_ = sendErr(errMsg)
+				var forwarded coreexecutor.ForwardedStreamError
+				if imageDeliveryObserver != nil {
+					imageDeliveryObserver.Finish()
+				}
+				// Plugins may remove or replace the error. Only suppress the
+				// fallback when its terminal survived in the delivered image SSE.
+				forwardedPayloadDelivered := !streamInterceptorsActive || deliveredImageError
+				if !forwardedPayloadDelivered || !errors.As(chunk.Err, &forwarded) || !forwarded.StreamErrorPayloadSent() {
+					_ = sendErr(errMsg)
+				}
 				return
 			}
 			if len(chunk.Payload) == 0 {
-				continue
-			}
-			if chunk.PriorResponse {
-				if !deliverPrior(chunk.Payload) {
-					return
-				}
 				continue
 			}
 			payload, deliverable, errMsg := transformStreamPayload(chunk.Payload, &chunkIndex, historyChunks)
@@ -1021,11 +1030,4 @@ func streamDeliveryCompletion(ctx context.Context, outcome pluginapi.RequestComp
 		return pluginapi.RequestCompletionCanceled, 0, deliveryErr
 	}
 	return pluginapi.RequestCompletionFailed, executionErrorMessage(deliveryErr).StatusCode, deliveryErr
-}
-
-func rejectedWebsocketToolTurn(err error) (<-chan []byte, http.Header, <-chan *interfaces.ErrorMessage) {
-	errs := make(chan *interfaces.ErrorMessage, 1)
-	errs <- executionErrorMessage(err)
-	close(errs)
-	return nil, nil, errs
 }

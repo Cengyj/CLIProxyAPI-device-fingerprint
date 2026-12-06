@@ -39,7 +39,6 @@ type executorRegistrationOptions struct {
 	includeBaseline   bool
 	includePlugins    bool
 	forceReplaceAuths bool
-	updatedConfig     *config.Config
 	auths             []*coreauth.Auth
 }
 
