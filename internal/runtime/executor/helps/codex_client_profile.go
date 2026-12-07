@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	log "github.com/sirupsen/logrus"
 )
 
 const codexConvergenceUserAgent = "codex_cli_rs/0.149.1 (Mac OS 26.3.1; arm64) iTerm.app/3.6.9"
@@ -21,13 +22,12 @@ type codexClientProfileKey struct{}
 // missing final session is generated once on demand, including across encoding
 // retries. An existing session does not consume randomness.
 type codexClientProfile struct {
-	defaults config.CodexHeaderDefaults
-	reason   string
-	source   CodexClientVersionSnapshot
-	random   io.Reader
-	once     sync.Once
-	session  string
-	err      error
+	product codexResolvedClientProfile
+	source  CodexClientVersionSnapshot
+	random  io.Reader
+	once    sync.Once
+	session string
+	err     error
 }
 
 // WithCodexClientProfile captures the static fallback profile without learning
@@ -40,8 +40,8 @@ func withCodexClientProfileRandom(ctx context.Context, defaults config.CodexHead
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	resolved, reason := resolveCodexStaticClientProfile(defaults)
-	return context.WithValue(ctx, codexClientProfileKey{}, &codexClientProfile{defaults: resolved, reason: reason, source: source, random: random}), nil
+	product := resolveCodexStaticClientProfile(defaults)
+	return context.WithValue(ctx, codexClientProfileKey{}, &codexClientProfile{product: product, source: source, random: random}), nil
 }
 
 func (p *codexClientProfile) fallbackSession() (string, error) {
@@ -93,7 +93,7 @@ func ApplyCodexClientProfileHeaders(ctx context.Context, headers http.Header, mo
 			delete(headers, key)
 		}
 	}
-	setCodexProductHeaders(headers, profile.defaults)
+	setCodexProductHeaders(headers, profile.product.defaults)
 	if fallbackSession != "" {
 		codexIdentitySetHeader(headers, "Session_id", fallbackSession)
 	}
@@ -102,22 +102,26 @@ func ApplyCodexClientProfileHeaders(ctx context.Context, headers http.Header, mo
 		model = ""
 	}
 	required := profile.source.Required(model)
-	result := ApplyCodexClientVersionHeaders(headers, required, false)
+	result := applyCodexClientVersionHeaders(headers, required, profile.product.agent)
 	// Validate the completed, upgraded bundle before the transport omits its UA.
 	// Never repair one product field by mixing it with another product's defaults.
-	if headers.Get("User-Agent") == "" || headers.Get("Originator") == "" || !codexStaticProductPairValid(headers.Get("User-Agent"), headers.Get("Originator")) {
-		setCodexProductHeaders(headers, defaultCodexStaticClientProfile())
-		result = ApplyCodexClientVersionHeaders(headers, required, false)
+	finalAgent := profile.product.agent.forValue(headers.Get("User-Agent"))
+	if _, valid := resolveCodexProductKey(finalAgent, headers.Get("Originator")); finalAgent.value == "" || headers.Get("Originator") == "" || !valid {
+		fallback := defaultCodexStaticClientProfile()
+		setCodexProductHeaders(headers, fallback.defaults)
+		result = applyCodexClientVersionHeaders(headers, required, fallback.agent)
 		result.Reason = "invalid_product_fallback"
 	}
 	if websocket {
 		headers.Del("User-Agent")
 	}
-	LogWithRequestID(ctx).WithFields(map[string]any{
-		"client_profile": "static", "client_profile_reason": profile.reason, "client_version_reason": result.Reason,
-		"client_version_source_revision": profile.source.Diagnostics().Generation,
-		"client_version_model":           model, "client_profile_websocket": websocket,
-	}).Debug("codex convergence client product headers prepared")
+	if log.IsLevelEnabled(log.DebugLevel) {
+		LogWithRequestID(ctx).WithFields(log.Fields{
+			"client_profile": "static", "client_profile_reason": profile.product.reason, "client_version_reason": result.Reason,
+			"client_version_source_revision": profile.source.Diagnostics().Generation,
+			"client_version_model":           model, "client_profile_websocket": websocket,
+		}).Debug("codex convergence client product headers prepared")
+	}
 	return nil
 }
 

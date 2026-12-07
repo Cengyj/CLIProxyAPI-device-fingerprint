@@ -974,7 +974,7 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	}
 	originalPayload := originalPayloadSource
 	targetModel := resolveResponsesSignatureTargetModel(baseModel, req, opts)
-	originalTranslated, body, updatesChanged, err := translateCodexRequestPairWithUpdateIntentContext(ctx, from, to, targetModel, originalPayload, req.Payload, true, isCompat)
+	originalTranslated, body, updatesChanged, err := helps.TranslateCodexRequestPair(ctx, req, opts, to, targetModel, true, isCompat)
 	if err != nil {
 		return nil, err
 	}
@@ -1000,7 +1000,7 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	if errReference := helps.PrepareCodexReferenceRequestDoc(ctx, doc, req.Payload, from); errReference != nil {
 		return nil, errReference
 	}
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, "codex-websockets", baseModel, to.String(), "", originalTranslated, req, opts, auth))
+	ctx = helps.WithPayloadRules(ctx, e.cfg, "codex-websockets", baseModel, to.String(), "", originalTranslated, req, opts, auth)
 	helps.PrepareCodexRequestModelDoc(ctx, doc, baseModel)
 	if !referenceRequest {
 		ensureWebSearchToolForHistoryDoc(doc, opts.Headers)
@@ -1139,7 +1139,7 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	if errIdentity := helps.CheckCodexIdentityFinal(identity, body); errIdentity != nil {
 		return nil, errIdentity
 	}
-	if errMarker := helps.ValidateCodexSessionInstructionMarker(body, from); errMarker != nil {
+	if errMarker := helps.ValidateCodexSessionInstructionMarkerWithIdentity(body, from, identity); errMarker != nil {
 		return nil, errMarker
 	}
 	if errFinal := sessionInstructions.CheckFinal(body); errFinal != nil {

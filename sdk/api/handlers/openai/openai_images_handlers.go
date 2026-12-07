@@ -8,13 +8,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MoeForge/moego/base64"
 	"github.com/MoeForge/moego/json"
-
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	codexrequest "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/request"
@@ -373,6 +373,24 @@ func (h *OpenAIAPIHandler) deferCodexImagesAliasValidation(c *gin.Context, model
 		}
 		c.Request = c.Request.WithContext(codexrequest.WithDeferredImageModelValidation(c.Request.Context(), unsupportedImagesModelMessage(model)))
 		return true
+	}
+	return false
+}
+
+// Preserve the legacy error for an excluded credential. A scalar file ID only
+// nominates direct Images; its executor validates the selected target and source.
+func deferCodexMultipartImageValidation(c *gin.Context, form *multipart.Form, message string) bool {
+	for name, files := range form.File {
+		if codexrequest.IsImageUploadField(name) && len(files) > 0 {
+			c.Request = c.Request.WithContext(codexrequest.WithDeferredImageValidation(c.Request.Context(), message))
+			return true
+		}
+	}
+	for name, values := range form.Value {
+		if codexrequest.IsImageFileIDFormField(name) && slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) != "" }) {
+			c.Request = c.Request.WithContext(codexrequest.WithDeferredImageModelValidation(c.Request.Context(), message))
+			return true
+		}
 	}
 	return false
 }
@@ -982,25 +1000,12 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 	} else if files := form.File["image"]; len(files) > 0 {
 		imageFiles = files
 	}
-	if len(imageFiles) == 0 {
-		// Preserve legacy validation for every selected non-device credential.
-		// Only routed image requests can defer it; the device builder consumes
-		// the bound wire source to preserve order across all upload field names.
-		deferValidation := codexAlias
-		if len(originalMultipart) > 0 && (codexAlias || isCodexImagesToolModel(imageModel) || (!isXAIImagesModel(imageModel) && isOpenAICompatImagesModel(imageModel))) {
-			for name, files := range form.File {
-				if codexrequest.IsImageUploadField(name) && len(files) > 0 {
-					deferValidation = true
-					break
-				}
-			}
-		}
-		if deferValidation {
-			c.Request = c.Request.WithContext(codexrequest.WithDeferredImageValidation(c.Request.Context(), "Invalid request: image is required"))
-		} else {
+	if len(imageFiles) == 0 && !codexAlias {
+		const missingImage = "Invalid request: image is required"
+		if len(originalMultipart) == 0 || isXAIImagesModel(imageModel) || !deferCodexMultipartImageValidation(c, form, missingImage) {
 			c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 				Error: handlers.ErrorDetail{
-					Message: "Invalid request: image is required",
+					Message: missingImage,
 					Type:    "invalid_request_error",
 				},
 			})

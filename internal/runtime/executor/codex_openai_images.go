@@ -491,9 +491,11 @@ func (e *CodexExecutor) executeDirectOpenAIImage(ctx context.Context, auth *clip
 		if errPrepare != nil {
 			return resp, errPrepare
 		}
-	}
-	if errIdentity := helps.CheckCodexIdentityFinal(helps.CodexIdentityFromContext(httpReq.Context()), body); errIdentity != nil {
-		return resp, errIdentity
+		// The JSON finalizer path was already checked by the cache helper.
+		// Media rules applied here need their own final-body check.
+		if errIdentity := helps.CheckCodexIdentityFinal(helps.CodexIdentityFromContext(httpReq.Context()), body); errIdentity != nil {
+			return resp, errIdentity
+		}
 	}
 	httpReq.Body = io.NopCloser(bytes.NewReader(body))
 	httpReq.ContentLength = int64(len(body))
@@ -599,9 +601,11 @@ func (e *CodexExecutor) executeDirectOpenAIImageStream(ctx context.Context, auth
 		if errPrepare != nil {
 			return nil, errPrepare
 		}
-	}
-	if errIdentity := helps.CheckCodexIdentityFinal(helps.CodexIdentityFromContext(httpReq.Context()), body); errIdentity != nil {
-		return nil, errIdentity
+		// The JSON finalizer path was already checked by the cache helper.
+		// Media rules applied here need their own final-body check.
+		if errIdentity := helps.CheckCodexIdentityFinal(helps.CodexIdentityFromContext(httpReq.Context()), body); errIdentity != nil {
+			return nil, errIdentity
+		}
 	}
 	httpReq.Body = io.NopCloser(bytes.NewReader(body))
 	httpReq.ContentLength = int64(len(body))

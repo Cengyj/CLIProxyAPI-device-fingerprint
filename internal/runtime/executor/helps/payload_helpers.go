@@ -169,8 +169,6 @@ func applyPayloadConfigWithTrackedPathsForExecutorAndAuthDocWithHooks(cfg *confi
 				!rawToolsContainImageGeneration(original, toolsPath) {
 				autoInjectedToolIdx = findLastImageGenerationToolIndexDoc(doc, toolsPath)
 			}
-			origTools := ojson.GetBytesNoCopy(original, toolsPath)
-			originalHadEmptyTools := len(original) > 0 && origTools.Exists() && origTools.IsArray() && len(origTools.Array()) == 0
 			userWroteToolChoice := false
 			noteRuleWrite := func(resolvedPath string) {
 				markTouched(resolvedPath)
@@ -436,7 +434,7 @@ func applyPayloadConfigWithTrackedPathsForExecutorAndAuthDocWithHooks(cfg *confi
 			// tool edits and selection, and never evaluate payload rules a second time.
 			if autoInjectedToolIdx >= 0 && !(userWroteToolChoice && docToolChoiceSelectsImageGeneration(doc, toolChoicePath)) {
 				if codexConfiguredPayloadIncompatibleWithAutoImageGenDoc(doc, root, model, auth, headers) {
-					if retractAutoInjectedImageGenerationToolAtIndexDoc(doc, toolsPath, autoInjectedToolIdx, originalHadEmptyTools) {
+					if retractAutoInjectedImageGenerationToolAtIndexDoc(doc, toolsPath, autoInjectedToolIdx, original) {
 						mutated = true
 					}
 				}
@@ -530,7 +528,7 @@ func codexConfiguredPayloadIncompatibleWithAutoImageGenDoc(doc *ojson.Doc, root,
 	return CodexModelUsesResponsesLite(modelName) && CodexRequestHasReasoningForHostedImageDoc(doc, configuredModel)
 }
 
-func retractAutoInjectedImageGenerationToolAtIndexDoc(doc *ojson.Doc, toolsPath string, targetIdx int, originalHadEmptyTools bool) bool {
+func retractAutoInjectedImageGenerationToolAtIndexDoc(doc *ojson.Doc, toolsPath string, targetIdx int, original []byte) bool {
 	tools := doc.Get(toolsPath)
 	if !tools.Exists() || !tools.IsArray() {
 		return false
@@ -542,8 +540,12 @@ func retractAutoInjectedImageGenerationToolAtIndexDoc(doc *ojson.Doc, toolsPath 
 	if strings.TrimSpace(toolItems[targetIdx].Get("type").String()) != "image_generation" {
 		return false
 	}
-	if len(toolItems) == 1 && !originalHadEmptyTools {
-		return doc.Delete(toolsPath) == nil
+	if len(toolItems) == 1 {
+		// Preserve an explicitly empty source array when removing the last tool.
+		sourceTools := ojson.GetBytesNoCopy(original, toolsPath)
+		if !sourceTools.IsArray() || sourceTools.Get("0").Exists() {
+			return doc.Delete(toolsPath) == nil
+		}
 	}
 	return doc.Delete(toolsPath+"."+strconv.Itoa(targetIdx)) == nil
 }

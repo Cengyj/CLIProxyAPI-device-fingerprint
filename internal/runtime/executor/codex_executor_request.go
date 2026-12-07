@@ -21,7 +21,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
-	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -37,40 +36,6 @@ const (
 )
 
 var dataTag = []byte("data:")
-
-func translateCodexRequestPair(from, to sdktranslator.Format, model string, originalPayload, payload []byte, stream bool, preserveEmptyThinkingBlocks ...bool) ([]byte, []byte) {
-	original, body, _, _ := translateCodexRequestPairWithUpdateIntent(from, to, model, originalPayload, payload, stream, preserveEmptyThinkingBlocks...)
-	return original, body
-}
-
-func translateCodexRequestPairWithUpdateIntent(from, to sdktranslator.Format, model string, originalPayload, payload []byte, stream bool, preserveEmptyThinkingBlocks ...bool) ([]byte, []byte, bool, error) {
-	return translateCodexRequestPairWithUpdateIntentContext(context.Background(), from, to, model, originalPayload, payload, stream, preserveEmptyThinkingBlocks...)
-}
-
-func translateCodexRequestPairWithUpdateIntentContext(ctx context.Context, from, to sdktranslator.Format, model string, originalPayload, payload []byte, stream bool, preserveEmptyThinkingBlocks ...bool) ([]byte, []byte, bool, error) {
-	isCompat := len(preserveEmptyThinkingBlocks) > 0 && preserveEmptyThinkingBlocks[0]
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	translate := func(raw []byte) ([]byte, bool, error) {
-		if isCompat && from == sdktranslator.FormatClaude && to == sdktranslator.FormatCodex {
-			body, err := helps.TranslateRequestReturningError(ctx, nil, nil, from, to, model, raw, stream, true)
-			return body, false, err
-		}
-		translated := sdktranslator.TranslateRequestEnvelope(ctx, from, to, sdktranslator.RequestEnvelope{
-			Format: from, Model: model, Stream: stream, Body: raw,
-			PreserveFallbackModel: translatorcommon.CodexRequestPathFromContext(ctx) == translatorcommon.CodexReferenceCompact,
-		})
-		return translated.Body, translated.ConfigurationUpdatesChanged, translated.Err
-	}
-	if bytes.Equal(originalPayload, payload) {
-		body, changed, err := translate(payload)
-		return body, body, changed, err
-	}
-	originalTranslated, _, _ := translate(originalPayload)
-	body, changed, err := translate(payload)
-	return originalTranslated, body, changed, err
-}
 
 // codexMinOutputTokens is the smallest integer max_output_tokens value the ChatGPT
 // Codex backend accepts; smaller integers are rejected with invalid_request_error.
@@ -249,7 +214,7 @@ func (e *CodexExecutor) cacheHelperDocWithIdentityProjection(ctx context.Context
 	if errIdentity := helps.CheckCodexIdentityFinal(identity, rawJSON); errIdentity != nil {
 		return nil, nil, errIdentity
 	}
-	if errMarker := helps.ValidateCodexSessionInstructionMarker(rawJSON, from); errMarker != nil {
+	if errMarker := helps.ValidateCodexSessionInstructionMarkerWithIdentity(rawJSON, from, identity); errMarker != nil {
 		return nil, nil, errMarker
 	}
 	wireBody := rawJSON
@@ -378,9 +343,10 @@ func decodeCodexUpstreamResponse(resp *http.Response) error {
 	}
 	decoded, errDecode := helps.DecodeResponseBody(resp.Body, resp.Header)
 	if errDecode != nil {
-		return fmt.Errorf("codex executor: decode upstream response: %w", errDecode)
+		return helps.CodexResponseFailure(resp, fmt.Errorf("codex executor: decode upstream response: %w", errDecode))
 	}
 	resp.Body = decoded
+	helps.ProtectCodexResponseBody(resp)
 	resp.Header.Del("Content-Encoding")
 	resp.Header.Del("Content-Length")
 	resp.ContentLength = -1

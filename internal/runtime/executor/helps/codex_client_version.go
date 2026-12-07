@@ -85,6 +85,18 @@ func RequiredCodexClientVersion(official, modelMinimum string) string {
 // It performs no configuration reads, I/O, clock access or shared-state changes.
 // The required value is a normalized snapshot from RequiredCodexClientVersion.
 func ApplyCodexClientVersionHeaders(headers http.Header, required string, websocket bool) CodexClientVersionResult {
+	result := applyCodexClientVersionHeaders(headers, required, codexProductAgent{})
+	if websocket && headers != nil {
+		_, result.WebsocketUserAgentRemoved = headers[http.CanonicalHeaderKey("User-Agent")]
+		headers.Del("User-Agent")
+		result.ExpectedWebsocketUserAgent = CodexWebsocketTransportUserAgent
+	}
+	return result
+}
+
+// Product analysis is optional. Standalone callers remain lazy when Version
+// already satisfies the requirement; prepared profiles reuse their UA facts.
+func applyCodexClientVersionHeaders(headers http.Header, required string, agent codexProductAgent) CodexClientVersionResult {
 	result := CodexClientVersionResult{Source: "missing", Reason: "no_headers"}
 	if headers == nil {
 		return result
@@ -95,7 +107,8 @@ func ApplyCodexClientVersionHeaders(headers http.Header, required string, websoc
 		if current != "" {
 			result.Source = "version"
 		} else {
-			current = codexClientVersionFromUserAgent(headers.Get("User-Agent"))
+			agent = agent.forValue(strings.TrimSpace(headers.Get("User-Agent")))
+			current = agent.version()
 			if current != "" {
 				result.Source = "user_agent"
 			}
@@ -106,17 +119,13 @@ func ApplyCodexClientVersionHeaders(headers http.Header, required string, websoc
 			headers.Set("Version", required)
 			result.VersionRaised = true
 			result.Reason = "raised"
-			if agent := headers.Get("User-Agent"); agent != "" {
-				replaced := replaceCodexClientVersionInUserAgent(agent, required)
-				result.UserAgentRewritten = replaced != agent
+			if currentAgent := headers.Get("User-Agent"); currentAgent != "" {
+				agent = agent.forValue(currentAgent)
+				replaced := agent.replaceVersion(required)
+				result.UserAgentRewritten = replaced != currentAgent
 				headers.Set("User-Agent", replaced)
 			}
 		}
-	}
-	if websocket {
-		_, result.WebsocketUserAgentRemoved = headers[http.CanonicalHeaderKey("User-Agent")]
-		headers.Del("User-Agent")
-		result.ExpectedWebsocketUserAgent = CodexWebsocketTransportUserAgent
 	}
 	return result
 }
@@ -160,32 +169,4 @@ func codexClientVersionPart(parts []string, index int, leadingDigits bool) int {
 		return 0
 	}
 	return value
-}
-
-func codexClientVersionFromUserAgent(agent string) string {
-	agent = strings.TrimSpace(agent)
-	start, end, ok := codexClientVersionUserAgentSpan(agent)
-	if !ok {
-		return ""
-	}
-	return agent[start:end]
-}
-
-func replaceCodexClientVersionInUserAgent(agent, version string) string {
-	start, end, ok := codexClientVersionUserAgentSpan(agent)
-	if !ok {
-		if parsed, valid := parseCodexProductAgent(agent); valid && parsed.key == "codex_desktop" {
-			return agent
-		}
-		return "codex_cli_rs/" + version
-	}
-	return agent[:start] + version + agent[end:]
-}
-
-func codexClientVersionUserAgentSpan(agent string) (start, end int, ok bool) {
-	parsed, valid := parseCodexProductAgent(agent)
-	if !valid || parsed.versionStart < 0 {
-		return 0, 0, false
-	}
-	return parsed.versionStart, parsed.versionEnd, true
 }

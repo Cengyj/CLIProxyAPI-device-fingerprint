@@ -157,7 +157,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 	originalPayload := originalPayloadSource
 	targetModel := resolveResponsesSignatureTargetModel(baseModel, req, opts)
-	originalTranslated, body, updatesChanged, err := translateCodexRequestPairWithUpdateIntentContext(ctx, from, to, targetModel, originalPayload, req.Payload, false, isCompat)
+	originalTranslated, body, updatesChanged, err := helps.TranslateCodexRequestPair(ctx, req, opts, to, targetModel, false, isCompat)
 	if err != nil {
 		return resp, err
 	}
@@ -181,7 +181,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if errReference := helps.PrepareCodexReferenceRequestDoc(ctx, doc, req.Payload, from); errReference != nil {
 		return resp, errReference
 	}
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts, auth))
+	ctx = helps.WithPayloadRules(ctx, e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts, auth)
 	helps.PrepareCodexRequestModelDoc(ctx, doc, baseModel)
 	helps.SetBoolIfDifferentDoc(doc, "stream", true)
 	_ = doc.Delete("previous_response_id")
@@ -461,7 +461,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		}
 		helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 	}
-	err = newCodexIncompleteStreamError()
+	err = helps.CodexResponseFailure(httpResp, newCodexIncompleteStreamError())
 	return resp, err
 }
 
@@ -543,7 +543,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	originalPayload := originalPayloadSource
 	isCompat := e.resolveCodexModelIsCompat(auth, req, baseModel)
 	targetModel := resolveResponsesSignatureTargetModel(baseModel, req, opts)
-	originalTranslated, body, updatesChanged, err := translateCodexRequestPairWithUpdateIntentContext(ctx, from, to, targetModel, originalPayload, req.Payload, false, isCompat)
+	originalTranslated, body, updatesChanged, err := helps.TranslateCodexRequestPair(ctx, req, opts, to, targetModel, false, isCompat)
 	if err != nil {
 		return resp, err
 	}
@@ -559,7 +559,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if errReference := helps.PrepareCodexReferenceRequestDoc(ctx, doc, req.Payload, from); errReference != nil {
 		return resp, errReference
 	}
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts))
+	ctx = helps.WithPayloadRules(ctx, e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts)
 	helps.PrepareCodexRequestModelDoc(ctx, doc, baseModel)
 	_ = doc.Delete("stream")
 	if !codexUseSIWCForRequest(ctx, auth, opts.Headers) {

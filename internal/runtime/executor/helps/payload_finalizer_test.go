@@ -5,8 +5,10 @@ import (
 	"context"
 	"mime/multipart"
 	"net/http"
+	"runtime"
 	"sync"
 	"testing"
+	"weak"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -385,14 +387,20 @@ func TestApplyPayloadConfigDocSequentialDefaultObjectAndNestedField(t *testing.T
 }
 
 func TestFinalizeDocConcurrentWithNewPayloadFinalizer(t *testing.T) {
-	builtinFinalizerCodePtr.Store(0)
 	cfg := &config.Config{}
 	req := cliproxyexecutor.Request{Model: "gpt-4o", Payload: []byte(`{"model":"gpt-4o"}`)}
 	opts := cliproxyexecutor.Options{}
 
+	ctx := WithPayloadRules(t.Context(), cfg, "codex", req.Model, "codex", "", req.Payload, req, opts)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
-		wg.Add(2)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			doc := ojson.NewDoc(req.Payload)
+			FinalizePayloadDoc(ctx, doc)
+			_ = PayloadFiltersPath(ctx, "tools")
+		}()
 		go func() {
 			defer wg.Done()
 			custom := PayloadFinalizer(func(body []byte) []byte { return body })
@@ -407,4 +415,97 @@ func TestFinalizeDocConcurrentWithNewPayloadFinalizer(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// A context may outlive preparation while a stream is active. Keep that context
+// reachable while collecting a distinct input buffer and unrelated metadata.
+func TestPayloadFinalizerReleasesUnrelatedOptions(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		ctx, original, marker := func() (context.Context, weak.Pointer[byte], weak.Pointer[[256]byte]) {
+			raw := make([]byte, 1<<20)
+			unrelated := new([256]byte)
+			opts := cliproxyexecutor.Options{
+				SourceFormat:    sdktranslator.FormatOpenAIResponse,
+				OriginalRequest: raw,
+				Metadata:        map[string]any{"unrelated": unrelated},
+			}
+			req := cliproxyexecutor.Request{Model: "model"}
+			source := []byte(`{"model":"model"}`)
+			ctx := context.Background()
+			if direct {
+				ctx = WithPayloadRules(ctx, &config.Config{}, "codex", req.Model, "codex", "", source, req, opts)
+			} else {
+				ctx = WithPayloadFinalizer(ctx, NewPayloadFinalizer(&config.Config{}, "codex", req.Model, "codex", "", source, req, opts))
+			}
+			return ctx, weak.Make(&raw[0]), weak.Make(unrelated)
+		}()
+		runtime.GC()
+		if original.Value() != nil || marker.Value() != nil {
+			t.Fatalf("direct=%t: finalizer retained unrelated request options", direct)
+		}
+		runtime.KeepAlive(ctx)
+	}
+}
+
+func TestWithPayloadRulesSnapshotsAndTracksFinalDoc(t *testing.T) {
+	gate := []config.PayloadModelRule{{Name: "alias", Protocol: "codex", FromProtocol: "openai-response", Headers: map[string]string{"X-Gate": "before"}}}
+	cfg := &config.Config{Payload: config.PayloadConfig{
+		Default:  []config.PayloadRule{{Models: gate, Params: map[string]any{"source_only": "default"}}},
+		Override: []config.PayloadRule{{Models: gate, Params: map[string]any{"events.-1": "once", "response_format": " png "}}},
+		Filter:   []config.PayloadFilterRule{{Models: gate, Params: []string{"drop"}}},
+	}}
+	var reported []string
+	opts := cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatOpenAIResponse,
+		Headers:      http.Header{"X-Gate": {"before"}},
+		Metadata: map[string]any{
+			cliproxyexecutor.RequestedModelMetadataKey:                  "alias",
+			cliproxyexecutor.FinalizedResponseFormatCallbackMetadataKey: func(s string) { reported = append(reported, s) },
+		},
+	}
+	source := []byte(`{"state":{"source_only":"seed"}}`)
+	req := cliproxyexecutor.Request{Model: "target"}
+	ctx := WithPayloadRules(t.Context(), cfg, "codex", req.Model, "codex", "state", source, req, opts)
+	copy(source, `{"state":{"other_entry":"seed"}}`)
+	opts.Headers.Set("X-Gate", "later")
+	delete(opts.Metadata, cliproxyexecutor.FinalizedResponseFormatCallbackMetadataKey)
+	const body = `{"state":{"events":[],"drop":{"x":1}}}`
+	doc := ojson.NewDocString(body)
+	FinalizePayloadDoc(ctx, doc)
+	if doc.Get("state.source_only").Exists() || doc.Get("state.events.#").Int() != 1 || doc.Get("state.events.0").String() != "once" || doc.Get("state.drop").Exists() {
+		t.Fatalf("Doc rules or source snapshot: %s", doc.Bytes())
+	}
+	if !PayloadOverridesPath(ctx, "response_format") || !PayloadFiltersExactPath(ctx, "drop") || !PayloadFiltersPath(ctx, "drop.x") {
+		t.Fatal("Doc match paths were not recorded")
+	}
+	byteResult := ojson.NewDoc(FinalizePayload(ctx, []byte(body)))
+	for _, path := range []string{"state.events", "state.response_format", "state.source_only", "state.drop"} {
+		if byteResult.Get(path).Raw != doc.Get(path).Raw {
+			t.Fatalf("byte and Doc paths differ at %s: %s and %s", path, byteResult.Bytes(), doc.Bytes())
+		}
+	}
+	if len(reported) != 2 || reported[0] != "png" || reported[1] != "png" {
+		t.Fatalf("callback values = %v", reported)
+	}
+}
+
+func TestPayloadRulesRetractLastAutoImageSourceShape(t *testing.T) {
+	cfg := &config.Config{Payload: config.PayloadConfig{Override: []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "model"}}, Params: map[string]any{"model": "demo-spark"}}}}}
+	for _, tc := range []struct {
+		source string
+		array  bool
+	}{
+		{`{}`, false}, {`{"tools":null}`, false}, {`{"tools":[ ]}`, true}, {`{"tools":[null]}`, false},
+	} {
+		doc := ojson.NewDocString(`{"model":"model","tools":[{"type":"image_generation"}]}`)
+		ApplyPayloadConfigWithRequestForExecutorDoc(cfg, "codex", "model", "codex", "", "", doc, []byte(tc.source), "model", "", nil)
+		tools := doc.Get("tools")
+		if tc.array {
+			if !tools.IsArray() || len(tools.Array()) != 0 {
+				t.Fatalf("source %s: want empty tools, got %s", tc.source, doc.Bytes())
+			}
+		} else if tools.Exists() {
+			t.Fatalf("source %s: expected tool removal, got %s", tc.source, doc.Bytes())
+		}
+	}
 }

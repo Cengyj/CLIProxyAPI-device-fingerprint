@@ -532,13 +532,13 @@ func codexVersionManifestClient(cfg *config.Config, official string) string {
 		// Discovery uses the same selected product bundle as model requests. A
 		// conflicting preset must not influence discovery after its outbound
 		// bundle has fallen back. Resolution is pure and never reads this source.
-		profile := ResolveCodexStaticClientProfile(cfg.CodexHeaderDefaults)
-		if version := profile.Version; version != "" {
+		profile := resolveCodexStaticClientProfile(cfg.CodexHeaderDefaults)
+		if version := profile.defaults.Version; version != "" {
 			// Configuration precedence is independent of version validity. The
 			// reference compares a nonempty Version by leading numeric segments;
 			// it neither normalizes it as a release tag nor falls back to the UA.
 			candidate = version
-		} else if version := codexClientVersionFromUserAgent(profile.UserAgent); !strings.HasPrefix(version, "0.118") {
+		} else if version := profile.agent.version(); !strings.HasPrefix(version, "0.118") {
 			candidate = version
 		}
 	}

@@ -1,8 +1,0 @@
-fuzz: elapsed: 0s, gathering baseline coverage: 0/71 completed
-fuzz: elapsed: 1s, gathering baseline coverage: 71/71 completed, now fuzzing with 2 workers
-fuzz: elapsed: 3s, execs: 7077 (2358/sec), new interesting: 9 (total: 80)
-fuzz: elapsed: 6s, execs: 17049 (3324/sec), new interesting: 14 (total: 85)
-fuzz: elapsed: 9s, execs: 17049 (0/sec), new interesting: 14 (total: 85)
-fuzz: elapsed: 9s, execs: 17049 (0/sec), new interesting: 14 (total: 85)
-PASS
-ok  	github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps	9.694s

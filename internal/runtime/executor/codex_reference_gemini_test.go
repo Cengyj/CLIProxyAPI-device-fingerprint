@@ -231,7 +231,9 @@ func TestCodexReferenceGeminiDistinctSourceUsesFinalRuleInput(t *testing.T) {
 	ctx := translatorcommon.WithCodexRequestPath(t.Context(), translatorcommon.CodexReferenceHTTP)
 	source := []byte(codexReferenceGeminiToolHistory)
 	working := []byte(strings.Replace(codexReferenceGeminiToolHistory, `"q":"one"`, `"q":"working"`, 1))
-	original, body, _, err := translateCodexRequestPairWithUpdateIntentContext(ctx, sdktranslator.FormatGemini, sdktranslator.FormatCodex, "gpt-5.4", source, working, false)
+	workingReq := core.Request{Model: "gpt-5.4", Payload: working}
+	workingOpts := core.Options{SourceFormat: sdktranslator.FormatGemini, OriginalRequest: source}
+	original, body, _, err := helps.TranslateCodexRequestPair(ctx, workingReq, workingOpts, sdktranslator.FormatCodex, workingReq.Model, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

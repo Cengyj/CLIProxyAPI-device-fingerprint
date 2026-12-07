@@ -1,3 +1,10 @@
+FROM oven/bun:1.4.3 AS management-builder
+WORKDIR /panel
+COPY web/management/package.json web/management/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY web/management/ ./
+RUN VERSION=v1.29.5-device bun run build
+
 FROM golang:1.26-bookworm AS builder
 
 WORKDIR /app
@@ -9,6 +16,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+COPY --from=management-builder /panel/dist/index.html /app/internal/managementasset/bundle/management.html
 
 ARG VERSION=dev
 ARG COMMIT=none
@@ -25,6 +33,7 @@ RUN mkdir /CLIProxyAPI
 COPY --from=builder ./app/CLIProxyAPI /CLIProxyAPI/CLIProxyAPI
 
 COPY config.example.yaml /CLIProxyAPI/config.example.yaml
+COPY --from=management-builder /panel/LICENSE /CLIProxyAPI/licenses/management-LICENSE
 
 WORKDIR /CLIProxyAPI
 

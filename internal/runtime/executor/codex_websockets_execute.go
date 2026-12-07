@@ -74,7 +74,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	}
 	originalPayload := originalPayloadSource
 	targetModel := resolveResponsesSignatureTargetModel(baseModel, req, opts)
-	originalTranslated, body, updatesChanged, err := translateCodexRequestPairWithUpdateIntentContext(ctx, from, to, targetModel, originalPayload, req.Payload, false, isCompat)
+	originalTranslated, body, updatesChanged, err := helps.TranslateCodexRequestPair(ctx, req, opts, to, targetModel, false, isCompat)
 	if err != nil {
 		return resp, err
 	}
@@ -98,7 +98,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errReference := helps.PrepareCodexReferenceRequestDoc(ctx, doc, req.Payload, from); errReference != nil {
 		return resp, errReference
 	}
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, "codex-websockets", baseModel, to.String(), "", originalTranslated, req, opts, auth))
+	ctx = helps.WithPayloadRules(ctx, e.cfg, "codex-websockets", baseModel, to.String(), "", originalTranslated, req, opts, auth)
 	helps.PrepareCodexRequestModelDoc(ctx, doc, baseModel)
 	helps.SetBoolIfDifferentDoc(doc, "stream", true)
 	_ = doc.Delete("prompt_cache_retention")
@@ -230,7 +230,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errIdentity := helps.CheckCodexIdentityFinal(identity, body); errIdentity != nil {
 		return resp, errIdentity
 	}
-	if errMarker := helps.ValidateCodexSessionInstructionMarker(body, from); errMarker != nil {
+	if errMarker := helps.ValidateCodexSessionInstructionMarkerWithIdentity(body, from, identity); errMarker != nil {
 		return resp, errMarker
 	}
 	if errFinal := sessionInstructions.CheckFinal(body); errFinal != nil {

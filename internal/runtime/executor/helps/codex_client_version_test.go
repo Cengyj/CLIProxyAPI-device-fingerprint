@@ -176,10 +176,11 @@ func TestCodexClientVersionRejectsAmbiguousProductSpan(t *testing.T) {
 		{"unrecognized", "other/0.170.0", "", "codex_cli_rs/0.200.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := codexClientVersionFromUserAgent(tc.agent); got != tc.wantVersion {
+			parsed := parseCodexProductAgent(tc.agent)
+			if got := parsed.version(); got != tc.wantVersion {
 				t.Errorf("parsed version = %q, want %q", got, tc.wantVersion)
 			}
-			if got := replaceCodexClientVersionInUserAgent(tc.agent, "0.200.0"); got != tc.wantAgent {
+			if got := parsed.replaceVersion("0.200.0"); got != tc.wantAgent {
 				t.Errorf("replaced agent = %q, want %q", got, tc.wantAgent)
 			}
 		})

@@ -3,9 +3,11 @@ package helps
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 )
 
 // CheckCodexIdentityFinalHeaders validates the actual late-written header set.
@@ -36,11 +38,8 @@ func codexIdentitySubjectHasSeparator(parts ...string) bool {
 // Their decoded member names must be unique; ordinary text and tool argument
 // strings retain their existing interpretation and are not re-parsed.
 func codexIdentityCheckJSONKeys(raw []byte) error {
-	if len(raw) == 0 || !ojson.ValidBytes(raw) {
-		return nil
-	}
-	root := ojson.ParseBytes(raw)
-	if errKeys := codexIdentityCheckJSONValueKeys(root); errKeys != nil {
+	root, errKeys := codexIdentityCheckObjectKeys(raw)
+	if errKeys != nil {
 		return errKeys
 	}
 	if turn := root.Get("client_metadata.x-codex-turn-metadata"); turn.Type == ojson.String {
@@ -91,9 +90,12 @@ func codexIdentityTurnSemanticKey(name string) bool {
 // that choice unique before projection so no alternative original identity
 // survives for an upstream parser to select. Preserve opaque extensions and
 // their lexical JSON, including number precision and duplicate unknown names.
-func codexIdentityNormalizeTurnDoc(doc *ojson.Doc, root ojson.Result) error {
+// Returned projection values describe the normalized first members and are
+// usable only after every normalization edit has succeeded.
+func codexIdentityNormalizeTurnDoc(doc *ojson.Doc, root ojson.Result) ([len(codexIdentityTurnFields)]ojson.Result, error) {
+	var originals [len(codexIdentityTurnFields)]ojson.Result
 	if !root.IsObject() {
-		return nil
+		return originals, nil
 	}
 	type member struct {
 		name, raw string
@@ -111,6 +113,12 @@ func codexIdentityNormalizeTurnDoc(doc *ojson.Doc, root ojson.Result) error {
 		} else {
 			indexes[name] = len(members)
 			members = append(members, member{name: name, raw: value.Raw, count: 1})
+			for i, field := range codexIdentityTurnFields {
+				if name == field.key {
+					originals[i] = value
+					break
+				}
+			}
 		}
 		return true
 	})
@@ -120,56 +128,82 @@ func codexIdentityNormalizeTurnDoc(doc *ojson.Doc, root ojson.Result) error {
 		}
 		for i := 0; i < entry.count; i++ {
 			if errDelete := doc.Delete(entry.name); errDelete != nil {
-				return errDelete
+				return originals, errDelete
 			}
 		}
 		if errSet := doc.SetRaw(entry.name, entry.raw); errSet != nil {
-			return errSet
+			return originals, errSet
 		}
 	}
-	return nil
+	return originals, nil
 }
 
-func codexIdentityCheckJSONValueKeys(root ojson.Result) error {
-	stack := []ojson.Result{root}
+// The root and all member names borrow raw only during synchronous validation.
+// The caller can inspect the final turn in that same root before releasing raw.
+func codexIdentityCheckObjectKeys(raw []byte) (ojson.Result, error) {
+	if len(raw) == 0 || !ojson.ValidBytes(raw) {
+		return ojson.Result{}, nil
+	}
+	root := util.ParseGJSONBytesNoCopy(raw)
+	if !root.IsObject() && !root.IsArray() {
+		return root, nil
+	}
+	var containers [16]string
+	stack := append(containers[:0], root.Raw)
 	for len(stack) > 0 {
-		value := stack[len(stack)-1]
+		value := ojson.Result{Type: ojson.JSON, Raw: stack[len(stack)-1]}
 		stack = stack[:len(stack)-1]
-		if !value.IsObject() && !value.IsArray() {
-			continue
-		}
-		var seen map[string]struct{}
-		if value.IsObject() {
-			seen = make(map[string]struct{})
-		}
-		var failure error
+		var keys codexObjectMemberNames
+		unique := true
 		value.ForEach(func(key, child ojson.Result) bool {
-			name := key.String()
-			if seen != nil {
-				if _, found := seen[name]; found {
-					failure = &codexIdentityError{"duplicate JSON key"}
-					return false
-				}
-				seen[name] = struct{}{}
+			if key.Type == ojson.String && !keys.add(key.Str) {
+				unique = false
+				return false
 			}
-			if child.IsObject() || child.IsArray() {
-				stack = append(stack, child)
+			if child.Type == ojson.JSON {
+				stack = append(stack, child.Raw)
 			}
 			return true
 		})
-		if failure != nil {
-			return failure
+		if !unique {
+			return ojson.Result{}, &codexIdentityError{"duplicate JSON key"}
 		}
 	}
-	return nil
+	return root, nil
 }
 
-func codexIdentityCheckOriginalJSONKeys(raw []byte, headers http.Header) error {
-	if len(raw) == 0 || !ojson.ValidBytes(raw) {
-		return nil
+// Most protocol and schema objects fit in the local set. Wide objects switch
+// to a hash table so validation of untrusted input stays linear in member count.
+type codexObjectMemberNames struct {
+	local [16]string
+	count int
+	wide  map[string]struct{}
+}
+
+func (names *codexObjectMemberNames) add(key string) bool {
+	if names.wide == nil {
+		if names.count < len(names.local) {
+			if slices.Contains(names.local[:names.count], key) {
+				return false
+			}
+			names.local[names.count] = key
+			names.count++
+			return true
+		}
+		names.wide = make(map[string]struct{}, names.count+1)
+		for _, name := range names.local {
+			names.wide[name] = struct{}{}
+		}
 	}
+	count := len(names.wide)
+	names.wide[key] = struct{}{}
+	return len(names.wide) != count
+}
+
+func codexIdentityCheckOriginalJSONKeys(raw []byte, _ http.Header) error {
 	// Turn strings are normalized only if they will be projected. The selected
 	// first header value is projected later; unused header values never reach
 	// upstream. Final checks independently validate every actual outgoing value.
-	return codexIdentityCheckJSONValueKeys(ojson.ParseBytes(raw))
+	_, errKeys := codexIdentityCheckObjectKeys(raw)
+	return errKeys
 }

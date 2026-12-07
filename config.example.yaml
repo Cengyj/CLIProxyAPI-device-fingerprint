@@ -121,11 +121,12 @@ management:
   # Leave empty to disable the Management API entirely (404 for /v0/management and /v8/management routes).
   secret-key: ""
 
-  # Disable the bundled management control panel asset download and HTTP route when true.
+  # Disable the management control panel HTTP route and external asset downloads when true.
   disable-control-panel: false
 
-  # Disable automatic periodic background updates of the management panel from GitHub (default: false).
-  # When enabled, the panel is only downloaded on first access if missing, and never auto-updated afterward.
+  # The default panel is bundled with the server and updates with the server version.
+  # For an explicitly configured external panel, disable periodic GitHub updates (default: false).
+  # A missing external panel is still downloaded on first access when this is enabled.
   # disable-auto-update-panel: false
 
   # Base URL of remote management API when using TUI client mode (cliproxyapi --tui).

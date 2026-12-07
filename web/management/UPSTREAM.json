@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/router-for-me/Cli-Proxy-API-Management-Center",
+  "tag": "v1.29.5",
+  "commit": "d4c948e95278cd73f8b9f9a1d949bb43f90cdd3d",
+  "license": "MIT",
+  "local_version": "v1.29.5-device",
+  "package_manager": "bun@1.4.3",
+  "imported": "2026-12-06",
+  "excluded_from_import": [".git"],
+  "local_scope": "Codex OAuth default and credential mode controls, safe v8 metadata, final readback, and bundled delivery"
+}

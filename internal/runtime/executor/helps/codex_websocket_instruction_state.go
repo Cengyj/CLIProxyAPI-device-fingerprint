@@ -31,7 +31,7 @@ func CodexWebsocketInstructionOwner(auth *coreauth.Auth, opts core.Options) stri
 	if opts.WebsocketCallerScope != nil {
 		caller = *opts.WebsocketCallerScope
 	}
-	sum := codexIdentityDigest([]string{auth.ID, codexReferenceOwnerBinding(auth)}, "websocket-instruction-owner", caller)
+	sum := codexIdentityDigest([]string{auth.ID, codexReferenceOwnerBinding(nil, auth)}, "websocket-instruction-owner", caller)
 	return hex.EncodeToString(sum[:])
 }
 

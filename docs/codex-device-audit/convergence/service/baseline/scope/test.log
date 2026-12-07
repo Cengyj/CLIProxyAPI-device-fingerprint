@@ -1,5 +1,0 @@
-=== RUN   TestRunningServiceCredentialLifecycle
---- PASS: TestRunningServiceCredentialLifecycle (2.31s)
-=== RUN   TestRunningServiceProviderScope
---- PASS: TestRunningServiceProviderScope (3.00s)
-PASS

@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	core "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
@@ -24,7 +26,12 @@ func TestTranslateCodexRequestPairReusesEqualPayload(t *testing.T) {
 	}, sdktranslator.ResponseTransform{})
 
 	payload := []byte(`{"model":"test-model","input":[{"role":"user"}]}`)
-	originalTranslated, body := translateCodexRequestPair(from, to, "test-model", payload, bytes.Clone(payload), true)
+	req := core.Request{Model: "test-model", Payload: bytes.Clone(payload)}
+	opts := core.Options{SourceFormat: from, OriginalRequest: payload}
+	originalTranslated, body, _, err := helps.TranslateCodexRequestPair(t.Context(), req, opts, to, req.Model, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if gotCalls := atomic.LoadInt32(&calls); gotCalls != 1 {
 		t.Fatalf("TranslateRequest calls = %d, want 1", gotCalls)
@@ -45,7 +52,12 @@ func TestTranslateCodexRequestPairTranslatesDifferentPayloads(t *testing.T) {
 
 	originalPayload := []byte(`{"model":"test-model","input":[{"role":"system"}]}`)
 	payload := []byte(`{"model":"test-model","input":[{"role":"user"}]}`)
-	originalTranslated, body := translateCodexRequestPair(from, to, "test-model", originalPayload, payload, false)
+	req := core.Request{Model: "test-model", Payload: payload}
+	opts := core.Options{SourceFormat: from, OriginalRequest: originalPayload}
+	originalTranslated, body, _, err := helps.TranslateCodexRequestPair(t.Context(), req, opts, to, req.Model, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if gotCalls := atomic.LoadInt32(&calls); gotCalls != 2 {
 		t.Fatalf("TranslateRequest calls = %d, want 2", gotCalls)

@@ -32,6 +32,8 @@ bin
 .agent
 .agents
 .antigravitycli
+web/management/node_modules
+web/management/dist
 .opencode
 .idea
 .junie

@@ -72,10 +72,6 @@ func codexImageHasFileIDs(maskID, images ojson.Result) bool {
 	return false
 }
 
-func codexImageFileIDFormField(key string) bool {
-	return key == "mask[file_id]" || key == "mask.file_id" || strings.HasPrefix(key, "images.") && strings.HasSuffix(key, ".file_id")
-}
-
 // PrepareCodexReferenceImageDoc builds one image attempt before user payload
 // rules. Count belongs to the caller's serial batch; it is not sent upstream.
 // The caller supplies the carrier model and retains the original media payload.
@@ -292,7 +288,7 @@ func codexReferenceImageSource(raw []byte, contentType string) (*ojson.Doc, erro
 			continue
 		}
 		value := strings.TrimSpace(string(data))
-		if codexImageFileIDFormField(strings.TrimSpace(key)) && value != "" {
+		if codexrequest.IsImageFileIDFormField(key) && value != "" {
 			return nil, codexImageInputErrorf("image file_id requires the direct Images endpoint")
 		}
 		if value == "" || doc.Get(ojson.Escape(key)).Exists() {

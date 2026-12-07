@@ -1,0 +1,274 @@
+/**
+ * 主题样式
+ *
+ * 配色方向：普鲁士蓝（Prussian Blue）。
+ * - 浅色：骨白羊皮纸 + 普鲁士蓝墨水；纯白主题保持纯白表面，只共享强调色与语义色。
+ * - 深色：墨色底 + 深普鲁士蓝填充；文字/描边用提亮一档的普鲁士蓝，保证可读。
+ * - 强调色只用于「主操作」与「你在这里」（主按钮、选中、焦点、链接），不做装饰。
+ *
+ * 强调色分两种用途：
+ * - --primary-color：描边、焦点环、链接文字、选中态着色（深色下提亮）。
+ * - --primary-solid：大面积填充（主按钮、开关、勾选框），配 --primary-contrast 文字。
+ *
+ * 不随方案变化的「特别颜色」：提供商类型徽标（utils/quota/constants.ts）、额度等级徽章、
+ * --amber-*（「第三方」等警示徽标）、--quota-medium-color、--viz-*（数据可视化）。
+ */
+
+// 浅色主题（默认）：骨白羊皮纸
+:root {
+  // 表面层级：侧栏 < 页面 < 卡片 < 浮层，逐层变亮
+  --bg-secondary: #efece5; // 页面背景（纸面）
+  --bg-primary: #fbfaf6; // 容器/卡片背景
+  --bg-tertiary: #e9e6de; // hover/次级背景
+  --bg-hover: #e3dfd6;
+  --bg-quinary: #f5f3ee;
+  --bg-error-light: rgba(196, 58, 44, 0.08);
+  --sidebar-bg: #e8e5dd;
+  --floating-surface: #ffffff;
+  --floating-shadow: 0 12px 28px rgb(22 22 26 / 0.12);
+
+  --text-primary: #16161a;
+  --text-secondary: #4d4c52;
+  --text-tertiary: #6a6970;
+  --text-quaternary: #a09ea4; // 仅装饰/禁用，不承载必读信息
+  --text-muted: var(--text-tertiary);
+
+  --border-color: #e0dcd2; // 边框/分割线
+  --border-secondary: var(--border-color);
+  --border-primary: #cdc8bc;
+  --border-hover: #bdb7aa;
+
+  --primary-color: #0e3f66; // 普鲁士蓝
+  --primary-hover: #15507f;
+  --primary-active: #0a3051;
+  --primary-solid: var(--primary-color);
+  --primary-solid-hover: var(--primary-hover);
+  --primary-contrast: #ffffff;
+
+  --success-color: #1b7d52;
+  --quota-medium-color: #e0aa14;
+  --warning-color: #b45309;
+  --error-color: #c43a2c;
+  --danger-color: var(--error-color);
+  --info-color: var(--primary-color);
+
+  --warning-bg: rgba(180, 83, 9, 0.1);
+  --warning-border: rgba(180, 83, 9, 0.32);
+  --warning-text: #8a4005;
+
+  --success-badge-bg: rgba(27, 125, 82, 0.1);
+  --success-badge-text: #165f3f;
+  --success-badge-border: rgba(27, 125, 82, 0.32);
+
+  --failure-badge-bg: rgba(196, 58, 44, 0.1);
+  --failure-badge-text: #9e2e22;
+  --failure-badge-border: rgba(196, 58, 44, 0.32);
+
+  --count-badge-bg: color-mix(in srgb, var(--primary-color) 10%, transparent);
+  --count-badge-text: var(--primary-color);
+
+  --shadow: 0 1px 2px 0 rgb(22 22 26 / 0.05);
+  --shadow-lg: 0 10px 20px -4px rgb(22 22 26 / 0.1);
+
+  --radius-md: 8px;
+
+  // Workbench tokens (Home parity)
+  --primary-8: color-mix(in srgb, var(--primary-color) 8%, transparent);
+  --primary-10: color-mix(in srgb, var(--primary-color) 10%, transparent);
+  --primary-30: color-mix(in srgb, var(--primary-color) 30%, transparent);
+  --amber-color: #d97706;
+  --amber-text: #92400e;
+  --amber-10: color-mix(in srgb, var(--amber-color) 10%, transparent);
+  --amber-30: color-mix(in srgb, var(--amber-color) 30%, transparent);
+  --destructive-color: var(--error-color);
+  --destructive-10: color-mix(in srgb, var(--destructive-color) 10%, transparent);
+  --destructive-30: color-mix(in srgb, var(--destructive-color) 30%, transparent);
+  --muted-bg: var(--bg-tertiary);
+  --muted-foreground: var(--text-secondary);
+  --accent-bg: var(--bg-tertiary);
+
+  // Glass effect (blurred surfaces)
+  --glass-blur: 12px;
+  --glass-backdrop-filter: blur(var(--glass-blur));
+  --glass-filter: blur(var(--glass-blur));
+  --glass-bg: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+  --glass-bg-secondary: color-mix(in srgb, var(--bg-secondary) 82%, transparent);
+  --glass-border: color-mix(in srgb, var(--border-color) 60%, transparent);
+
+  // 可视化配色：与语义色同源；深色模式下重新取步阶（见 [data-theme='dark']）。
+  // 规则：翡翠绿只表达「活的流量」。
+  --viz-success: #10b981;
+  --viz-failure: #c65746;
+
+  // 动效词汇表：内置 ease 太弱，交互反馈统一用强减速曲线。
+  // 按压 160ms / 悬停 200ms，UI 动效不超过 300ms。
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-press: 160ms;
+  --dur-hover: 200ms;
+}
+
+// 纯白主题：表面保持纯白，强调色/语义色与默认浅色一致
+[data-theme='white'] {
+  --bg-secondary: #ffffff;
+  --bg-primary: #ffffff;
+  --bg-tertiary: #f5f5f5;
+  --bg-hover: #efefef;
+  --bg-quinary: #ffffff;
+  --bg-error-light: rgba(196, 58, 44, 0.07);
+  --sidebar-bg: #ffffff;
+  --floating-surface: #ffffff;
+  --floating-shadow: 0 12px 28px rgb(22 22 26 / 0.1);
+
+  --text-primary: #16161a;
+  --text-secondary: #4d4c52;
+  --text-tertiary: #6a6970;
+  --text-quaternary: #a09ea4;
+  --text-muted: var(--text-tertiary);
+
+  --border-color: #e6e6e6;
+  --border-secondary: var(--border-color);
+  --border-primary: #d9d9d9;
+  --border-hover: #c6c6c6;
+
+  --primary-color: #0e3f66;
+  --primary-hover: #15507f;
+  --primary-active: #0a3051;
+  --primary-solid: var(--primary-color);
+  --primary-solid-hover: var(--primary-hover);
+  --primary-contrast: #ffffff;
+
+  --success-color: #1b7d52;
+  --quota-medium-color: #e0aa14;
+  --warning-color: #b45309;
+  --error-color: #c43a2c;
+  --danger-color: var(--error-color);
+  --info-color: var(--primary-color);
+
+  --warning-bg: rgba(180, 83, 9, 0.08);
+  --warning-border: rgba(180, 83, 9, 0.3);
+  --warning-text: #8a4005;
+
+  --success-badge-bg: rgba(27, 125, 82, 0.08);
+  --success-badge-text: #165f3f;
+  --success-badge-border: rgba(27, 125, 82, 0.3);
+
+  --failure-badge-bg: rgba(196, 58, 44, 0.08);
+  --failure-badge-text: #9e2e22;
+  --failure-badge-border: rgba(196, 58, 44, 0.3);
+
+  --count-badge-bg: color-mix(in srgb, var(--primary-color) 9%, transparent);
+  --count-badge-text: var(--primary-color);
+
+  --shadow: 0 1px 2px 0 rgb(22 22 26 / 0.06);
+  --shadow-lg: 0 10px 20px -4px rgb(22 22 26 / 0.1);
+
+  --radius-md: 8px;
+
+  // Workbench tokens (Home parity)
+  --primary-8: color-mix(in srgb, var(--primary-color) 8%, transparent);
+  --primary-10: color-mix(in srgb, var(--primary-color) 10%, transparent);
+  --primary-30: color-mix(in srgb, var(--primary-color) 30%, transparent);
+  --amber-color: #d97706;
+  --amber-text: #92400e;
+  --amber-10: color-mix(in srgb, var(--amber-color) 10%, transparent);
+  --amber-30: color-mix(in srgb, var(--amber-color) 30%, transparent);
+  --destructive-color: var(--error-color);
+  --destructive-10: color-mix(in srgb, var(--destructive-color) 10%, transparent);
+  --destructive-30: color-mix(in srgb, var(--destructive-color) 30%, transparent);
+  --muted-bg: var(--bg-tertiary);
+  --muted-foreground: var(--text-secondary);
+  --accent-bg: var(--bg-tertiary);
+}
+
+// 深色主题：墨色底 + 深普鲁士蓝
+[data-theme='dark'] {
+  --bg-secondary: #151412; // 页面背景
+  --bg-primary: #16171b; // 容器/卡片背景
+  --bg-tertiary: #1f2025; // hover/次级背景
+  --bg-hover: #26272e;
+  --bg-quinary: #121317;
+  --bg-error-light: rgba(238, 106, 88, 0.14);
+  --sidebar-bg: #0a0b0d;
+  --floating-surface: #1f2026;
+  --floating-shadow: 0 14px 32px rgba(0, 0, 0, 0.5);
+
+  --text-primary: #eeeef2;
+  --text-secondary: #adaeb8;
+  --text-tertiary: #858794;
+  --text-quaternary: #565865;
+  --text-muted: var(--text-tertiary);
+
+  --border-color: #2a2b32;
+  --border-secondary: var(--border-color);
+  --border-primary: #383a44;
+  --border-hover: #4a4d59;
+
+  // 文字/描边用提亮的普鲁士蓝；填充仍是深普鲁士蓝 + 白字
+  --primary-color: #5fa8de;
+  --primary-hover: #7bbbe8;
+  --primary-active: #9ccbee;
+  --primary-solid: #1d5f8f;
+  --primary-solid-hover: #246ea4;
+  --primary-contrast: #f1f7fc;
+
+  --success-color: #3fb67f;
+  --quota-medium-color: #ffd862;
+  --warning-color: #eda93a;
+  --error-color: #ee6a58;
+  --danger-color: var(--error-color);
+  --info-color: var(--primary-color);
+
+  --warning-bg: rgba(237, 169, 58, 0.14);
+  --warning-border: rgba(237, 169, 58, 0.4);
+  --warning-text: #f4c473;
+
+  --success-badge-bg: rgba(63, 182, 127, 0.14);
+  --success-badge-text: #73d0a4;
+  --success-badge-border: rgba(63, 182, 127, 0.4);
+
+  --failure-badge-bg: rgba(238, 106, 88, 0.16);
+  --failure-badge-text: #f59a8c;
+  --failure-badge-border: rgba(238, 106, 88, 0.42);
+
+  --count-badge-bg: color-mix(in srgb, var(--primary-color) 18%, transparent);
+  --count-badge-text: var(--primary-active);
+
+  --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.35);
+  --shadow-lg: 0 10px 20px -4px rgb(0 0 0 / 0.4);
+
+  --radius-md: 8px;
+
+  // Workbench tokens (Home parity, deeper amber for dark)
+  --primary-8: color-mix(in srgb, var(--primary-color) 8%, transparent);
+  --primary-10: color-mix(in srgb, var(--primary-color) 10%, transparent);
+  --primary-30: color-mix(in srgb, var(--primary-color) 30%, transparent);
+  --amber-color: #f59e0b;
+  --amber-text: #fcd34d;
+  --amber-10: color-mix(in srgb, var(--amber-color) 14%, transparent);
+  --amber-30: color-mix(in srgb, var(--amber-color) 38%, transparent);
+  --destructive-color: var(--error-color);
+  --destructive-10: color-mix(in srgb, var(--destructive-color) 14%, transparent);
+  --destructive-30: color-mix(in srgb, var(--destructive-color) 38%, transparent);
+  --muted-bg: var(--bg-tertiary);
+  --muted-foreground: var(--text-secondary);
+  --accent-bg: var(--bg-tertiary);
+
+  --glass-border: color-mix(in srgb, var(--border-color) 55%, transparent);
+
+  // 深色卡面上 #10b981 亮度超出 OKLCH 0.48–0.67 区间，且与失败色的色盲分离度不足，
+  // 因此深色单独降一档。三套主题均已通过对比度/色盲/亮度校验。
+  --viz-success: #0fae78;
+  --viz-failure: #cf4b3a;
+}
+
+@media (max-width: 768px),
+  (prefers-reduced-motion: reduce),
+  (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-backdrop-filter: none;
+    --glass-filter: none;
+    --glass-bg: var(--bg-primary);
+    --glass-bg-secondary: var(--bg-secondary);
+    --glass-border: var(--border-color);
+  }
+}

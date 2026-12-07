@@ -14,33 +14,39 @@ var codexProfileProduct = regexp.MustCompile(`(?i)\b(codex\s+desktop|[a-z0-9_.-]
 var codexProfileVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*(?:-[a-zA-Z0-9_.-]+)?(?:\+[a-zA-Z0-9_.-]+)?$`)
 
 type codexProductAgent struct {
+	value        string
 	key          string
 	versionStart int
 	versionEnd   int
 }
 
-func parseCodexProductAgent(agent string) (codexProductAgent, bool) {
-	parsed := codexProductAgent{versionStart: -1, versionEnd: -1}
+// The builtin string is constant; its read-only analysis needs no invalidation.
+// Configured products are analyzed within each business preparation instead.
+var codexBuiltinProductAgent = parseCodexProductAgent(codexConvergenceUserAgent)
+
+func parseCodexProductAgent(agent string) codexProductAgent {
+	parsed := codexProductAgent{value: agent, versionStart: -1, versionEnd: -1}
 	if !codexProductHeaderValid(agent) {
-		return parsed, false
+		return parsed
 	}
 	matches := codexProfileProduct.FindAllStringSubmatchIndex(agent, 2)
 	marker := strings.Contains(strings.ToLower(agent), "(codex desktop;")
 	if len(matches) == 0 && marker {
 		parsed.key = "codex_desktop"
-		return parsed, true
+		return parsed
 	}
 	// Multiple client product tokens are ambiguous even if one happens to match
 	// Originator. A coherent builtin fallback preserves request availability.
 	if len(matches) != 1 {
-		return parsed, false
+		return parsed
 	}
 	match := matches[0]
-	parsed.key = codexStaticProductKey(agent[match[2]:match[3]])
+	key := codexStaticProductKey(agent[match[2]:match[3]])
 	version := agent[match[4]:match[5]]
-	if parsed.key == "" || !codexProfileVersion.MatchString(version) || (marker && parsed.key != "codex_desktop") {
-		return parsed, false
+	if key == "" || !codexProfileVersion.MatchString(version) || (marker && key != "codex_desktop") {
+		return parsed
 	}
+	parsed.key = key
 	parsed.versionStart = match[4]
 	parsed.versionEnd = parsed.versionStart
 	for parsed.versionEnd < match[5] {
@@ -50,7 +56,33 @@ func parseCodexProductAgent(agent string) (codexProductAgent, bool) {
 		}
 		parsed.versionEnd++
 	}
-	return parsed, true
+	return parsed
+}
+
+// forValue returns analysis for exactly this string. Rewrites are reanalyzed;
+// character offsets from an older product or version can never cross over.
+func (p codexProductAgent) forValue(agent string) codexProductAgent {
+	if p.value == agent {
+		return p
+	}
+	return parseCodexProductAgent(agent)
+}
+
+func (p codexProductAgent) version() string {
+	if p.key == "" || p.versionStart < 0 {
+		return ""
+	}
+	return p.value[p.versionStart:p.versionEnd]
+}
+
+func (p codexProductAgent) replaceVersion(version string) string {
+	if p.key == "" {
+		return "codex_cli_rs/" + version
+	}
+	if p.versionStart < 0 || p.version() == version {
+		return p.value
+	}
+	return p.value[:p.versionStart] + version + p.value[p.versionEnd:]
 }
 
 func codexProductHeaderValid(value string) bool {
@@ -62,8 +94,20 @@ func codexProductHeaderValid(value string) bool {
 	return true
 }
 
-func defaultCodexStaticClientProfile() config.CodexHeaderDefaults {
-	return config.CodexHeaderDefaults{UserAgent: codexConvergenceUserAgent, Originator: "codex_cli_rs"}
+// Product facts stay attached to the exact completed defaults. The snapshot is
+// immutable and does not capture headers, credentials or discovery state.
+type codexResolvedClientProfile struct {
+	defaults config.CodexHeaderDefaults
+	agent    codexProductAgent
+	reason   string
+}
+
+func defaultCodexStaticClientProfile() codexResolvedClientProfile {
+	return codexResolvedClientProfile{
+		defaults: config.CodexHeaderDefaults{UserAgent: codexConvergenceUserAgent, Originator: "codex_cli_rs"},
+		agent:    codexBuiltinProductAgent,
+		reason:   "invalid_product_fallback",
+	}
 }
 
 // ResolveCodexStaticClientProfile completes one explicit product bundle. Empty
@@ -71,18 +115,18 @@ func defaultCodexStaticClientProfile() config.CodexHeaderDefaults {
 // partner. Invalid or conflicting products discard the entire bundle. Unlike
 // learned observations, explicit presets need no platform plausibility filter.
 func ResolveCodexStaticClientProfile(in config.CodexHeaderDefaults) config.CodexHeaderDefaults {
-	profile, _ := resolveCodexStaticClientProfile(in)
-	return profile
+	return resolveCodexStaticClientProfile(in).defaults
 }
 
-func resolveCodexStaticClientProfile(in config.CodexHeaderDefaults) (config.CodexHeaderDefaults, string) {
+func resolveCodexStaticClientProfile(in config.CodexHeaderDefaults) codexResolvedClientProfile {
 	in.UserAgent = strings.TrimSpace(in.UserAgent)
 	in.Originator = strings.TrimSpace(in.Originator)
 	in.Version = strings.TrimSpace(in.Version)
 	in.BetaFeatures = strings.TrimSpace(in.BetaFeatures)
-	key, valid := resolveCodexProductKey(in.UserAgent, in.Originator)
+	agent := (codexProductAgent{}).forValue(in.UserAgent)
+	key, valid := resolveCodexProductKey(agent, in.Originator)
 	if !codexProductHeaderValid(in.Version) || !codexProductHeaderValid(in.BetaFeatures) || !valid {
-		return defaultCodexStaticClientProfile(), "invalid_product_fallback"
+		return defaultCodexStaticClientProfile()
 	}
 	reason := "configured"
 	if in.UserAgent == "" || in.Originator == "" {
@@ -98,40 +142,36 @@ func resolveCodexStaticClientProfile(in config.CodexHeaderDefaults) (config.Code
 		in.Originator = codexProductName(key)
 	}
 	if in.UserAgent == "" {
-		version := codexClientVersionFromUserAgent(codexConvergenceUserAgent)
+		agent = codexBuiltinProductAgent
+		version := agent.version()
 		if codexProfileVersion.MatchString(in.Version) {
 			version = in.Version
 		}
 		if key == "codex_cli_rs" {
-			in.UserAgent = replaceCodexClientVersionInUserAgent(codexConvergenceUserAgent, version)
+			in.UserAgent = agent.replaceVersion(version)
 		} else {
 			// No configured platform means there is none to preserve or invent.
 			in.UserAgent = codexProductName(key) + "/" + version
 		}
+		agent = agent.forValue(in.UserAgent)
 	}
-	if in.UserAgent == "" || in.Originator == "" || !codexStaticProductPairValid(in.UserAgent, in.Originator) {
-		return defaultCodexStaticClientProfile(), "invalid_product_fallback"
+	if _, valid := resolveCodexProductKey(agent, in.Originator); in.UserAgent == "" || in.Originator == "" || !valid {
+		return defaultCodexStaticClientProfile()
 	}
-	return in, reason
+	return codexResolvedClientProfile{defaults: in, agent: agent, reason: reason}
 }
 
-func codexStaticProductPairValid(agent, originator string) bool {
-	_, valid := resolveCodexProductKey(agent, originator)
-	return valid
-}
-
-func resolveCodexProductKey(agent, originator string) (string, bool) {
-	agent, originator = strings.TrimSpace(agent), strings.TrimSpace(originator)
+func resolveCodexProductKey(agent codexProductAgent, originator string) (string, bool) {
+	originator = strings.TrimSpace(originator)
 	if !codexProductHeaderValid(originator) {
 		return "", false
 	}
 	agentKey := ""
-	if agent != "" {
-		parsed, valid := parseCodexProductAgent(agent)
-		if !valid {
+	if agent.value != "" {
+		if agent.key == "" {
 			return "", false
 		}
-		agentKey = parsed.key
+		agentKey = agent.key
 	}
 	originKey := codexStaticProductKey(originator)
 	if originator != "" && originKey == "" {

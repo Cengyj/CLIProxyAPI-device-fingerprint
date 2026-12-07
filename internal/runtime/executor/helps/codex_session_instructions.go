@@ -11,6 +11,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/kvstore"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -34,6 +35,30 @@ type codexSessionInstructionError struct {
 func (e *codexSessionInstructionError) Error() string       { return e.message }
 func (e *codexSessionInstructionError) StatusCode() int     { return e.status }
 func (*codexSessionInstructionError) IsRequestScoped() bool { return true }
+
+// Only known caller validation and missing-baseline failures receive this
+// marker. Storage and document preparation failures retain their own policy.
+type codexSessionInstructionLocalError struct{ cause *codexSessionInstructionError }
+
+func (e *codexSessionInstructionLocalError) Error() string                { return e.cause.Error() }
+func (e *codexSessionInstructionLocalError) Unwrap() error                { return e.cause }
+func (e *codexSessionInstructionLocalError) StatusCode() int              { return e.cause.StatusCode() }
+func (*codexSessionInstructionLocalError) IsRequestScoped() bool          { return true }
+func (*codexSessionInstructionLocalError) IsRequestStop() bool            { return true }
+func (*codexSessionInstructionLocalError) IsLocalRequestValidation() bool { return true }
+
+func codexSessionInstructionInputError(ctx context.Context, message string) error {
+	return codexSessionInstructionLocalFailure(ctx, &codexSessionInstructionError{http.StatusBadRequest, message})
+}
+
+func codexSessionInstructionLocalFailure(ctx context.Context, err *codexSessionInstructionError) error {
+	// The executor selects this request path after actual OAuth/SIWC resolution,
+	// before calling the shared instruction preparation helper on each attempt.
+	if translatorcommon.CodexRequestPathFromContext(ctx) == translatorcommon.CodexOriginalRequest {
+		return err
+	}
+	return &codexSessionInstructionLocalError{cause: err}
+}
 
 var (
 	errCodexSessionInstructionMissing = &codexSessionInstructionError{http.StatusConflict, "session instructions are missing or expired; use start with full input and a new session ID"}
@@ -155,6 +180,11 @@ func HasCodexSessionInstructionMarker(doc *ojson.Doc, from sdktranslator.Format)
 }
 
 func codexSessionMarker(root ojson.Result) (marker ojson.Result, ambiguous bool) {
+	// Only a Unicode escape can change the spelling of this ASCII member
+	// name. Other escapes, including quotes in turn strings, cannot hide it.
+	if !strings.Contains(root.Raw, codexSessionInstructionMarker) && !strings.Contains(root.Raw, `\u`) {
+		return ojson.Result{}, false
+	}
 	metadataCount, markerCount := 0, 0
 	root.ForEach(func(key, value ojson.Result) bool {
 		if key.String() == "client_metadata" {
@@ -188,6 +218,20 @@ func ValidateCodexSessionInstructionMarker(body []byte, from sdktranslator.Forma
 		}
 	}
 	return nil
+}
+
+// ValidateCodexSessionInstructionMarkerWithIdentity classifies a reserved marker
+// reintroduced by final payload rules without changing that payload. Use the
+// current attempt's snapshot, including device without a projectable subject.
+func ValidateCodexSessionInstructionMarkerWithIdentity(body []byte, from sdktranslator.Format, identity *CodexIdentitySnapshot) error {
+	err := ValidateCodexSessionInstructionMarker(body, from)
+	if err != nil && identity.Mode() != config.CodexConvergenceOff {
+		var markerErr *codexSessionInstructionError
+		if errors.As(err, &markerErr) {
+			return &codexSessionInstructionLocalError{cause: markerErr}
+		}
+	}
+	return err
 }
 
 func codexInstructionFieldsUnique(root ojson.Result, fields ...string) bool {
@@ -227,12 +271,12 @@ func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cl
 		var ambiguous bool
 		marker, ambiguous = codexSessionMarker(raw)
 		if ambiguous {
-			return turn, codexSessionInstructionPayload()
+			return turn, codexSessionInstructionInputError(ctx, "invalid session instructions payload")
 		}
 	}
 	mode := marker.String()
 	if marker.Exists() && (marker.Type != ojson.String || (mode != "start" && mode != "reuse")) {
-		return turn, &codexSessionInstructionError{http.StatusBadRequest, "cpa_session_instructions must be start or reuse"}
+		return turn, codexSessionInstructionInputError(ctx, "cpa_session_instructions must be start or reuse")
 	}
 	armed, last := chain.parent(conn)
 	if mode == "" && !armed {
@@ -241,7 +285,7 @@ func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cl
 	kind := strings.TrimSpace(raw.Get("type").String())
 	if (kind != "" && kind != "response.create" && kind != "response.append") ||
 		!codexInstructionFieldsUnique(raw, "type", "previous_response_id", "instructions", "input") {
-		return turn, codexSessionInstructionPayload()
+		return turn, codexSessionInstructionInputError(ctx, "invalid session instructions payload")
 	}
 	parent := strings.TrimSpace(raw.Get("previous_response_id").String())
 	incremental := parent != "" || kind == "response.append"
@@ -273,7 +317,7 @@ func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cl
 		return turn, nil
 	}
 	if turn.key == "" {
-		return turn, &codexSessionInstructionError{http.StatusBadRequest, "session instructions require an authenticated caller and an explicit session ID header"}
+		return turn, codexSessionInstructionInputError(ctx, "session instructions require an authenticated caller and an explicit session ID header")
 	}
 	turn.managed = true
 	value := raw.Get("instructions")
@@ -281,7 +325,7 @@ func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cl
 		value = ojson.Result{}
 	}
 	if value.Exists() && value.Type != ojson.Null && (value.Type != ojson.String || len(value.String()) > codexSessionInstructionMaxBytes) {
-		return turn, &codexSessionInstructionError{http.StatusBadRequest, "instructions must be a string of at most 32 KiB or null in session instructions mode"}
+		return turn, codexSessionInstructionInputError(ctx, "instructions must be a string of at most 32 KiB or null in session instructions mode")
 	}
 	current := ""
 	if value.Type == ojson.String {
@@ -303,7 +347,7 @@ func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cl
 	if !incremental {
 		input := doc.Get("input")
 		if input.Exists() && !input.IsArray() {
-			return turn, &codexSessionInstructionError{http.StatusBadRequest, "session instructions require Responses string or array input"}
+			return turn, codexSessionInstructionInputError(ctx, "session instructions require Responses string or array input")
 		}
 	}
 	candidate := ""
@@ -312,8 +356,11 @@ func PrepareCodexSessionInstructions(ctx context.Context, doc *ojson.Doc, req cl
 	}
 	baseline, errLoad := codexSessionInstructions.load(ctx, turn.key, candidate)
 	if errLoad != nil {
-		if mode == "start" && candidate == "" && errors.Is(errLoad, errCodexSessionInstructionMissing) {
-			return turn, errCodexSessionInstructionStart
+		if errors.Is(errLoad, errCodexSessionInstructionMissing) {
+			if mode == "start" && candidate == "" {
+				return turn, codexSessionInstructionLocalFailure(ctx, errCodexSessionInstructionStart)
+			}
+			return turn, codexSessionInstructionLocalFailure(ctx, errCodexSessionInstructionMissing)
 		}
 		return turn, errLoad
 	}

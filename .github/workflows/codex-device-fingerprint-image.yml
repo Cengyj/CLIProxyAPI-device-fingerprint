@@ -3,7 +3,7 @@ name: Codex device fingerprint image
 on:
   push:
     branches:
-      - feat/codex-device-fingerprint
+      - main
   workflow_dispatch:
 
 permissions:

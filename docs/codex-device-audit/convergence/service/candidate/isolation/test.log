@@ -1,9 +1,0 @@
-=== RUN   TestRunningServiceConcurrentAccounts
-=== RUN   TestRunningServiceConcurrentAccounts/off
-=== RUN   TestRunningServiceConcurrentAccounts/device
-=== RUN   TestRunningServiceConcurrentAccounts/rollback
---- PASS: TestRunningServiceConcurrentAccounts (2.32s)
-    --- PASS: TestRunningServiceConcurrentAccounts/off (0.08s)
-    --- PASS: TestRunningServiceConcurrentAccounts/device (1.69s)
-    --- PASS: TestRunningServiceConcurrentAccounts/rollback (0.30s)
-PASS

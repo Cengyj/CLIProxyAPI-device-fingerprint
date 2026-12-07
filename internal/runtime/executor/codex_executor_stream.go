@@ -80,7 +80,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 	originalPayload := originalPayloadSource
 	targetModel := resolveResponsesSignatureTargetModel(baseModel, req, opts)
-	originalTranslated, body, updatesChanged, err := translateCodexRequestPairWithUpdateIntentContext(ctx, from, to, targetModel, originalPayload, req.Payload, true, isCompat)
+	originalTranslated, body, updatesChanged, err := helps.TranslateCodexRequestPair(ctx, req, opts, to, targetModel, true, isCompat)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	if errReference := helps.PrepareCodexReferenceRequestDoc(ctx, doc, req.Payload, from); errReference != nil {
 		return nil, errReference
 	}
-	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts, auth))
+	ctx = helps.WithPayloadRules(ctx, e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts, auth)
 	_ = doc.Delete("previous_response_id")
 	if !referenceRequest {
 		_ = doc.Delete("generate")
@@ -492,14 +492,17 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 				return nil, ctx.Err()
 			}
 			if len(bufferedChunks) == 0 && len(initialChunks) == 0 {
-				emptyErr := statusErr{code: http.StatusBadGateway, msg: "upstream stream closed before first payload"}
+				emptyErr := helps.CodexResponseFailure(httpResp, statusErr{code: http.StatusBadGateway, msg: "upstream stream closed before first payload"})
 				helps.RecordAPIResponseError(ctx, e.cfg, emptyErr)
 				reporter.PublishFailure(ctx, emptyErr)
+				if helps.HasCodexBusinessWrite(httpResp) {
+					return nil, emptyErr
+				}
 				closedCh := make(chan cliproxyexecutor.StreamChunk)
 				close(closedCh)
 				return &cliproxyexecutor.StreamResult{Headers: httpResp.Header.Clone(), Chunks: closedCh}, nil
 			}
-			streamErr := newCodexIncompleteStreamError()
+			streamErr := helps.CodexResponseFailure(httpResp, newCodexIncompleteStreamError())
 			helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 			reporter.PublishFailure(ctx, streamErr)
 			return nil, streamErr
@@ -649,12 +652,18 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 			helps.RecordAPIResponseError(ctx, e.cfg, errScan)
 		}
 		if emittedCount == 0 {
-			emptyErr := statusErr{code: http.StatusBadGateway, msg: "upstream stream closed before first payload"}
+			emptyErr := helps.CodexResponseFailure(httpResp, statusErr{code: http.StatusBadGateway, msg: "upstream stream closed before first payload"})
 			helps.RecordAPIResponseError(ctx, e.cfg, emptyErr)
 			reporter.PublishFailure(ctx, emptyErr)
+			if helps.HasCodexBusinessWrite(httpResp) {
+				select {
+				case out <- cliproxyexecutor.StreamChunk{Err: emptyErr}:
+				case <-ctx.Done():
+				}
+			}
 			return
 		}
-		streamErr := newCodexIncompleteStreamError()
+		streamErr := helps.CodexResponseFailure(httpResp, newCodexIncompleteStreamError())
 		helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 		reporter.PublishFailure(ctx, streamErr)
 		select {

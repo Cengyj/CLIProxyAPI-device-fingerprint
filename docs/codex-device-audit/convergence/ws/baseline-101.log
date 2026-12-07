@@ -1,8 +1,0 @@
-=== RUN   TestCodexWebsocketConvergedHandshakeBeforeFrame
-time="2026-11-30T18:31:20+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketConvergedHandshakeBeforeFrame auth=device-ws-test url=ws://127.0.0.1:55221/responses session_object=persistent reused=false"
-    codex_websockets_convergence_test.go:249: WS_101_RECEIVER empty upgrade, 1 connection 0 business frames
-time="2026-11-30T18:31:20+08:00" level=info msg="codex websockets: upstream connected session=TestCodexWebsocketConvergedHandshakeBeforeFrame auth=device-ws-test url=ws://127.0.0.1:55221/responses session_object=persistent reused=true"
-    codex_websockets_convergence_test.go:256: turn 2 arrived on connection 1 after 1 upgrades
-time="2026-11-30T18:31:20+08:00" level=info msg="codex websockets: upstream disconnected session=TestCodexWebsocketConvergedHandshakeBeforeFrame auth=device-ws-test url=ws://127.0.0.1:55221/responses session_object=persistent reason=session_closed last_event=response.completed is_terminal=true"
---- FAIL: TestCodexWebsocketConvergedHandshakeBeforeFrame (0.01s)
-FAIL

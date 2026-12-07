@@ -856,7 +856,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					if codexUseSIWCForRequest(ctx, auth, steerHeaders) {
 						thinking.StripConfigurationUpdatesDoc(steerDoc)
 					}
-					steerCtx := helps.WithPayloadFinalizer(streamCtx, helps.NewPayloadFinalizer(e.cfg, "codex-websockets", thinking.ParseSuffix(req.Model).ModelName, "codex", "", steerReq.Payload, steerReq, steerOpts))
+					steerCtx := helps.WithPayloadRules(streamCtx, e.cfg, "codex-websockets", thinking.ParseSuffix(req.Model).ModelName, "codex", "", steerReq.Payload, steerReq, steerOpts)
 					steerEventID := strings.Clone(steerDoc.Get("event_id").String())
 					steerIdentity, errIdentity := helps.PrepareCodexWebsocketIdentity(steerCtx, e.cfg, auth, codexUseSIWCForRequest(steerCtx, auth, steerHeaders), steerHeaders, steerReq.Payload, steerDoc)
 					if errIdentity != nil {
@@ -870,6 +870,15 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
 						return
 					}
+					// Project an explicit frame cache without minting create defaults
+					// or changing the identity aliases already sent in the handshake.
+					if steerIdentity.UsesReferenceProjection() {
+						if explicit := ojson.GetBytes(steerReq.Payload, "prompt_cache_key"); explicit.Exists() {
+							if cacheID := steerIdentity.ScopeExplicitCacheID(explicit.String()); cacheID != "" {
+								helps.SetStringIfDifferentDoc(steerDoc, "prompt_cache_key", cacheID)
+							}
+						}
+					}
 					helps.FinalizePayloadDoc(steerCtx, steerDoc)
 					_ = steerDoc.Set("type", "response.steer")
 					parent := strings.Clone(steerDoc.Get("previous_response_id").String())
@@ -882,7 +891,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						continue
 					}
 					helps.ObserveCodexIdentityFinal(steerCtx, steerIdentity, payload)
-					if errMarker := helps.ValidateCodexSessionInstructionMarker(payload, opts.SourceFormat); errMarker != nil {
+					if errMarker := helps.ValidateCodexSessionInstructionMarkerWithIdentity(payload, opts.SourceFormat, steerIdentity); errMarker != nil {
 						if !reject(errMarker.Error()) {
 							return
 						}

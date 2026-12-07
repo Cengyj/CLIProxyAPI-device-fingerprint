@@ -77,6 +77,11 @@ func getFirstWinsObjectField(obj ojson.Result, targetKey string) ojson.Result {
 	if !obj.IsObject() {
 		return ojson.Result{}
 	}
+	// Without escaped names, an absent literal excludes this member. Keep
+	// the original first-member walk whenever the text may contain the key.
+	if !strings.Contains(obj.Raw, targetKey) && !strings.ContainsRune(obj.Raw, '\\') {
+		return ojson.Result{}
+	}
 	var found ojson.Result
 	obj.ForEach(func(k, v ojson.Result) bool {
 		if k.Str == targetKey {

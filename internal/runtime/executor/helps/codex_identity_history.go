@@ -57,20 +57,14 @@ func ApplyCodexIdentityHistoryBoundaryDoc(ctx context.Context, cfg *config.Confi
 		return nil
 	}
 	if baseline := coreauth.CodexRequestSubjectFromContext(ctx); baseline != nil && auth != nil && baseline.AuthID == auth.ID {
-		str := func(key string) string { value, _ := auth.Metadata[key].(string); return value }
-		account, user := coreauth.CodexMetadataSubject(auth)
-		if baseline.AccountID != account || baseline.ChatgptUserID != user || baseline.AccessToken != str("access_token") || baseline.IDToken != str("id_token") {
-			initial := &coreauth.Auth{ID: baseline.AuthID, Metadata: map[string]any{
-				"account_id": baseline.AccountID, "chatgpt_user_id": baseline.ChatgptUserID,
-				"access_token": baseline.AccessToken, "id_token": baseline.IDToken,
-			}}
-			before, _ := codexIdentitySubject(initial)
-			var after []string
-			if state, _ := ctx.Value(codexIdentityOwnerKey{}).(*codexIdentityOwnerState); state != nil && state.auth == auth {
-				after = state.subject
-			} else {
-				after, _ = codexIdentitySubject(auth)
-			}
+		initial := codexIdentitySubjectInputs{
+			credentialID: strings.TrimSpace(baseline.AuthID), account: baseline.AccountID, user: baseline.ChatgptUserID,
+			accessToken: strings.TrimSpace(baseline.AccessToken), idToken: strings.TrimSpace(baseline.IDToken),
+		}
+		current := codexIdentityInputs(auth)
+		if initial != current {
+			before, _ := initial.resolve()
+			after, _ := current.resolvePrepared(ctx)
 			if !slices.Equal(before, after) && (codexIdentityHasCredentialHistory(doc) || codexIdentityAmbiguousHistory(req.Payload) || codexIdentityAmbiguousHistory(opts.OriginalRequest)) {
 				return &codexIdentityError{"credential subject changed during refresh; resend full conversation input"}
 			}

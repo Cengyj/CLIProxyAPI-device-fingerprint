@@ -53,6 +53,53 @@ func WithCodexReferenceRequest(ctx context.Context, cfg *config.Config, auth *co
 	return translatorcommon.WithCodexRequestPath(ctx, path), true
 }
 
+// TranslateCodexRequestPair prepares the working body and, when supplied
+// separately, the translated source used by payload defaults. Equal inputs
+// share one translation, including generated IDs and plugin normalization.
+func TranslateCodexRequestPair(ctx context.Context, req core.Request, opts core.Options, to sdktranslator.Format, signatureModel string, stream, isCompat bool) ([]byte, []byte, bool, error) {
+	from := opts.SourceFormat
+	path := translatorcommon.CodexRequestPathFromContext(ctx)
+	model := signatureModel
+	working := req.Payload
+	if path != translatorcommon.CodexOriginalRequest {
+		// The manager has already selected the upstream model for this attempt.
+		// A family inferred from the public alias is only a signature hint.
+		model = thinking.ParseSuffix(req.Model).ModelName
+		requested := PayloadRequestedModel(opts, "")
+		if from == sdktranslator.FormatOpenAIResponse && model != "" && requested != "" && requested != req.Model {
+			// Native Responses uses the body model to select image semantics.
+			// Replace only the caller's routing name, before translation and
+			// normalizers, preserving an after-auth plugin's independent model.
+			doc := ojson.NewDoc(working)
+			if field := doc.Get("model"); field.Type == ojson.String && strings.TrimSpace(field.String()) == requested {
+				if err := doc.Set("model", model); err != nil {
+					return nil, nil, false, fmt.Errorf("apply routed Codex model: %w", err)
+				}
+				working = doc.Bytes()
+			}
+		}
+	}
+
+	translate := func(raw []byte, target string) ([]byte, bool, error) {
+		if isCompat && from == sdktranslator.FormatClaude && to == sdktranslator.FormatCodex {
+			body, err := TranslateRequestReturningError(ctx, nil, nil, from, to, target, raw, stream, true)
+			return body, false, err
+		}
+		translated := sdktranslator.TranslateRequestEnvelope(ctx, from, to, sdktranslator.RequestEnvelope{
+			Format: from, Model: target, Stream: stream, Body: raw,
+			PreserveFallbackModel: path == translatorcommon.CodexReferenceCompact,
+		})
+		return translated.Body, translated.ConfigurationUpdatesChanged, translated.Err
+	}
+	if len(opts.OriginalRequest) == 0 || bytes.Equal(opts.OriginalRequest, req.Payload) {
+		body, changed, err := translate(working, model)
+		return body, body, changed, err
+	}
+	original, _, _ := translate(opts.OriginalRequest, signatureModel)
+	body, changed, err := translate(working, model)
+	return original, body, changed, err
+}
+
 // PrepareCodexRequestModelDoc follows each selected executor's model rule.
 // HTTP and compact keep a nonempty translated model; nonstream WS writes the
 // base model, while native WS streaming retains its supplied model. A recognized

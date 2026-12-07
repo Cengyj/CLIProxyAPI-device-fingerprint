@@ -95,7 +95,7 @@ func inspectCodexImageInput(raw []byte, contentType string) (string, bool, error
 		}
 		name := part.FormName()
 		isPrompt := name == "prompt" && !promptSeen
-		isReference := codexImageFileIDFormField(strings.TrimSpace(name))
+		isReference := codexrequest.IsImageFileIDFormField(name)
 		if part.FileName() == "" && (isPrompt || isReference) {
 			data, errRead := io.ReadAll(part)
 			errClose := part.Close()

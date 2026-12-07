@@ -18,6 +18,12 @@ func IsImageUploadField(name string) bool {
 	return name == "image" || strings.HasPrefix(name, "image[")
 }
 
+// IsImageFileIDFormField identifies stored references that select the direct Images endpoint.
+func IsImageFileIDFormField(name string) bool {
+	name = strings.TrimSpace(name)
+	return name == "mask[file_id]" || name == "mask.file_id" || strings.HasPrefix(name, "images.") && strings.HasSuffix(name, ".file_id")
+}
+
 // IsImageModelFamily identifies the Codex hosted image family after routing.
 func IsImageModelFamily(model string) bool {
 	model = strings.TrimSpace(model)
@@ -37,8 +43,7 @@ func WithDeferredImageValidation(ctx context.Context, message string) context.Co
 	return context.WithValue(ctx, deferredImageValidationKey{}, deferredImageValidationError{message: message})
 }
 
-// WithDeferredImageModelValidation also requires the selected alias target to
-// remain an image model, even if another credential published the same alias.
+// WithDeferredImageModelValidation also requires the selected target to be an image model.
 func WithDeferredImageModelValidation(ctx context.Context, message string) context.Context {
 	return context.WithValue(ctx, deferredImageValidationKey{}, deferredImageValidationError{message: message, imageModel: true})
 }

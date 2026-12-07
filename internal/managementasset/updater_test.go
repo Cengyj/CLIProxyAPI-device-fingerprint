@@ -81,6 +81,7 @@ func TestFetchLatestAssetOmitsAuthorizationWithoutToken(t *testing.T) {
 }
 
 func TestAutoUpdateSkipReason(t *testing.T) {
+	t.Setenv("MANAGEMENT_STATIC_PATH", "")
 	tests := []struct {
 		name       string
 		cfg        *config.Config
@@ -118,10 +119,17 @@ func TestAutoUpdateSkipReason(t *testing.T) {
 			wantSkip:   true,
 		},
 		{
-			name:       "enabled",
+			name:       "bundled default",
 			cfg:        &config.Config{},
-			wantReason: "",
-			wantSkip:   false,
+			wantReason: "bundled panel updates with the server",
+			wantSkip:   true,
+		},
+		{
+			name: "custom repository enabled",
+			cfg: &config.Config{RemoteManagement: config.RemoteManagement{
+				PanelGitHubRepository: "https://github.com/example/custom-panel",
+			}},
+			wantSkip: false,
 		},
 	}
 

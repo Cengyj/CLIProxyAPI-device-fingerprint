@@ -476,6 +476,16 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, pagination authFilesPagi
 			if requestRetry, okRetry := authFileRequestRetryFromJSON(data); okRetry {
 				fileData["request_retry"] = requestRetry
 			}
+			if c.GetBool(ConfigV8ContextKey) && strings.EqualFold(typeValue, "codex") {
+				var metadata map[string]any
+				if errDecode := json.Unmarshal(data, &metadata); errDecode == nil {
+					auth := &coreauth.Auth{Provider: typeValue, Metadata: metadata}
+					summary := h.codexConvergenceSummary(auth)
+					summary.Editable = false
+					summary.UnavailableReason = "manager_unavailable"
+					fileData["codex_convergence"] = summary
+				}
+			}
 		}
 
 		files = append(files, fileData)
@@ -493,9 +503,18 @@ type authFileQuotaContext struct {
 }
 
 func (h *Handler) buildAuthFileEntry(auth *coreauth.Auth, quota authFileQuotaContext) gin.H {
+	var convergence *codexConvergenceSummary
+	if quota.v8 && auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
+		summary := h.codexConvergenceSummary(auth)
+		convergence = &summary
+	}
 	authFileEntryMu.Lock()
 	defer authFileEntryMu.Unlock()
-	return h.buildAuthFileEntryLocked(auth, quota)
+	entry := h.buildAuthFileEntryLocked(auth, quota)
+	if entry != nil && convergence != nil {
+		entry["codex_convergence"] = convergence
+	}
+	return entry
 }
 
 func isPersistentAuthFailure(auth *coreauth.Auth, now time.Time) bool {

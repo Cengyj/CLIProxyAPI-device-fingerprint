@@ -3785,6 +3785,7 @@ type roundTripperContextKey struct{}
 
 // WithAuthTransport applies the same per-account transport to inference and model discovery.
 func (m *Manager) WithAuthTransport(ctx context.Context, auth *Auth) context.Context {
+	ctx = withInferenceTransportLifecycle(ctx, m)
 	if rt := m.roundTripperFor(auth); rt != nil {
 		ctx = context.WithValue(ctx, roundTripperContextKey{}, rt)
 		return context.WithValue(ctx, "cliproxy.roundtripper", rt)

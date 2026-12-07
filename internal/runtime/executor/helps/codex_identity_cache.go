@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
@@ -25,21 +27,26 @@ func (s *CodexIdentitySnapshot) ReferenceCacheID(ctx context.Context, from sdktr
 	if !s.UsesReferenceProjection() {
 		return "", nil
 	}
-	body := ojson.ParseBytes(req.Payload)
+	// Source bytes remain read-only until this synchronous lookup returns.
+	// Borrowed results never enter the cache or the mint closure; generated
+	// cache keys and projected IDs own their storage before they escape.
 	var seed string
 	version := 7
 	switch from {
 	case sdktranslator.FormatClaude:
-		user := body.Get("metadata.user_id")
+		// Borrow only during this call. The stored key below owns its bytes.
+		user := ojson.GetBytesNoCopy(req.Payload, "metadata.user_id")
 		if !user.Exists() {
 			return "", nil
 		}
 		seed, version = strings.TrimSpace(user.String()), 4
 	case sdktranslator.FormatOpenAIResponse:
-		if explicit := body.Get("prompt_cache_key"); explicit.Exists() {
+		// Detach only the explicit value, so even a pass-through projection
+		// cannot return a view into the caller's full request buffer.
+		if explicit := ojson.GetBytes(req.Payload, "prompt_cache_key"); explicit.Exists() {
 			return s.ScopeExplicitCacheID(explicit.String()), nil
 		}
-		seed = codexReferenceCacheSeed(headers, metadata, body)
+		seed = codexReferenceCacheSeed(headers, metadata, util.ParseGJSONBytesNoCopy(req.Payload))
 		if seed == "" {
 			return "", nil
 		}
@@ -48,7 +55,7 @@ func (s *CodexIdentitySnapshot) ReferenceCacheID(ctx context.Context, from sdktr
 		if websocket {
 			return "", nil
 		}
-		seed = codexReferenceCacheSeed(headers, metadata, body)
+		seed = codexReferenceCacheSeed(headers, metadata, util.ParseGJSONBytesNoCopy(req.Payload))
 		if seed == "" {
 			return "", nil
 		}
@@ -71,7 +78,7 @@ func (s *CodexIdentitySnapshot) ReferenceCacheID(ctx context.Context, from sdktr
 	// merges (gpt-5.2, codex-X) with (gpt-5.2-codex, X).
 	model := strings.TrimSpace(req.Model)
 	seed = strings.TrimSpace(seed)
-	key := fmt.Sprintf("identity-reference:%d:%s%d:%s%d:%s", len(s.referenceScope), s.referenceScope, len(model), model, len(seed), seed)
+	key := codexReferenceCacheKey(s.referenceScope, model, seed)
 	id, err := codexReferenceCacheGetOrCreate(key, time.Now, func() (string, error) {
 		id, fallback, errRandom := codexReferenceRandomCacheID(version, rand.Reader)
 		if fallback {
@@ -80,6 +87,11 @@ func (s *CodexIdentitySnapshot) ReferenceCacheID(ctx context.Context, from sdktr
 		return id, errRandom
 	})
 	return id, err
+}
+
+func codexReferenceCacheKey(scope, model, seed string) string {
+	return "identity-reference:" + strconv.Itoa(len(scope)) + ":" + scope +
+		strconv.Itoa(len(model)) + ":" + model + strconv.Itoa(len(seed)) + ":" + seed
 }
 
 func codexReferenceRandomCacheID(version int, random io.Reader) (string, bool, error) {
@@ -158,9 +170,19 @@ func codexReferenceCacheSeed(headers http.Header, metadata map[string]any, body 
 	if execution := metadataString(metadata, coreexecutor.ExecutionSessionMetadataKey); execution != "" {
 		return "execution:" + execution
 	}
-	for _, path := range []string{"session_id", "sessionId", "conversation_id", "conversationId", "metadata.session_id", "metadata.conversation_id", "metadata.user_id.session_id", "metadata.user_id"} {
+	for _, path := range []string{"session_id", "sessionId", "conversation_id", "conversationId"} {
 		if value := strings.TrimSpace(body.Get(path).String()); value != "" {
 			return path + ":" + value
+		}
+	}
+	// Without escaped names, an absent metadata token excludes these
+	// nested paths. A token elsewhere only retains the original lookups; it
+	// cannot select a seed or cause an unrelated root value to be decoded.
+	if !body.IsObject() || strings.Contains(body.Raw, "metadata") || strings.ContainsRune(body.Raw, '\\') {
+		for _, path := range []string{"metadata.session_id", "metadata.conversation_id", "metadata.user_id.session_id", "metadata.user_id"} {
+			if value := strings.TrimSpace(body.Get(path).String()); value != "" {
+				return path + ":" + value
+			}
 		}
 	}
 	for _, path := range []string{"prompt_cache_key", "promptCacheKey"} {
@@ -182,7 +204,8 @@ func codexReferenceCacheSeed(headers http.Header, metadata map[string]any, body 
 		}
 	}
 	appendCached(body.Get("system"))
-	if messages := body.Get("messages"); messages.IsArray() {
+	messages := body.Get("messages")
+	if messages.IsArray() {
 		messages.ForEach(func(_, item ojson.Result) bool {
 			appendCached(item.Get("content"))
 			return true
@@ -223,7 +246,7 @@ func codexReferenceCacheSeed(headers http.Header, metadata map[string]any, body 
 		})
 	}
 	if text == "" {
-		if messages := body.Get("messages"); messages.IsArray() {
+		if messages.IsArray() {
 			messages.ForEach(func(_, item ojson.Result) bool {
 				if item.Get("role").String() != "user" {
 					return true

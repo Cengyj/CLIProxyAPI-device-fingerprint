@@ -1,8 +1,0 @@
-{
-  "samples": 4,
-  "body_session_override": 4,
-  "header_window_override": 4,
-  "body_window_filter": 4,
-  "absent_thread_default": 2,
-  "present_thread_preserved": 2
-}

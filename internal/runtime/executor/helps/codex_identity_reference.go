@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
+	"golang.org/x/net/http/httpguts"
 )
 
 // CodexIdentityRuleVersion identifies the wire contract, independently of config aliases.
@@ -19,8 +21,9 @@ const CodexIdentityRuleVersion = "cliproxy-codex-device-v2"
 
 const codexReferenceIdentityAlgorithm = "account-scoped-client-identifiers-v1"
 
-func codexReferenceOwnerBinding(auth *coreauth.Auth) string {
-	subject, reason := codexIdentitySubject(auth)
+func codexReferenceOwnerBinding(ctx context.Context, auth *coreauth.Auth) string {
+	inputs := codexIdentityInputs(auth)
+	subject, reason := inputs.resolvePrepared(ctx)
 	if len(subject) > 0 {
 		reason = ""
 	} else {
@@ -28,8 +31,7 @@ func codexReferenceOwnerBinding(auth *coreauth.Auth) string {
 		// Bind the captured credential version internally without changing the
 		// reference wire seed. The grant fingerprint excludes the ID token,
 		// whose claims can independently introduce or change an owner conflict.
-		idToken, _ := auth.Metadata["id_token"].(string)
-		subject = []string{"unresolved-owner", strings.TrimSpace(auth.ID), coreauth.AuthGrantFingerprint(auth), strings.TrimSpace(idToken)}
+		subject = []string{"unresolved-owner", inputs.credentialID, coreauth.AuthGrantFingerprint(auth), inputs.idToken}
 	}
 	sum := codexIdentityDigest(subject, "trusted-owner", reason)
 	return hex.EncodeToString(sum[:])
@@ -127,6 +129,14 @@ func codexReferenceScopedID(scope, raw string) string {
 		id[8] = id[8]&0x3f | original[8]&0xc0
 		return id.String() + suffix
 	}
+	// JSON strings may contain control bytes that cannot travel in the cache
+	// aliases or identity headers. Keep their complete account-scoped seed,
+	// but use an ASCII representation consistently in every projected carrier.
+	// Ordinary opaque values, Unicode and horizontal tabs retain their mapping.
+	if !httpguts.ValidHeaderFieldValue(raw) {
+		sum := sha256.Sum256([]byte("cliproxy:codex-opaque-id:v1\x00" + scope + "\x00" + raw))
+		return "codex-opaque-" + hex.EncodeToString(sum[:])
+	}
 	sum := sha256.Sum256([]byte(scope + "\x00" + raw))
 	return raw + "-" + hex.EncodeToString(sum[:8])
 }
@@ -142,7 +152,7 @@ func prepareCodexReferenceIdentity(ctx context.Context, auth *coreauth.Auth, hea
 		subject: subject, mode: mode, source: source,
 		values:              make(map[string]string),
 		referenceProjection: true, websocket: websocket, referenceScope: "account:" + account + ":" + account,
-		ownerBinding: codexReferenceOwnerBinding(auth),
+		ownerBinding: codexReferenceOwnerBinding(ctx, auth),
 	}
 	snapshot.values["installation"] = codexReferenceStableUUID("clirelay:codex-install-id:v1:" + account)
 	if pinned != "" {
@@ -179,7 +189,13 @@ func prepareCodexReferenceIdentity(ctx context.Context, auth *coreauth.Auth, hea
 	if err := snapshot.projectClientMetadata(doc); err != nil {
 		return nil, err
 	}
-	LogWithRequestID(ctx).WithField("identity_mode", snapshot.mode).WithField("identity_source", source).WithField("identity_algorithm", codexReferenceIdentityAlgorithm).WithField("identity_rule_version", CodexIdentityRuleVersion).WithField("identity_subject_kind", reason).Debug("codex identity prepared")
+	if log.IsLevelEnabled(log.DebugLevel) {
+		LogWithRequestID(ctx).WithFields(log.Fields{
+			"identity_mode": snapshot.mode, "identity_source": source,
+			"identity_algorithm":    codexReferenceIdentityAlgorithm,
+			"identity_rule_version": CodexIdentityRuleVersion, "identity_subject_kind": reason,
+		}).Debug("codex identity prepared")
+	}
 	return snapshot, nil
 }
 
@@ -203,8 +219,7 @@ func (s *CodexIdentitySnapshot) WebsocketSourceBinding(caller string) string {
 	if !s.UsesReferenceProjection() {
 		return ""
 	}
-	parts := []string{s.Binding(), caller, s.values["session"], s.values["thread"]}
-	parts = append(parts, s.originalClientSession, CodexIdentityRuleVersion)
+	parts := []string{s.Binding(), caller, s.values["session"], s.values["thread"], s.originalClientSession, CodexIdentityRuleVersion}
 	hash := codexIdentityDigest(parts, "websocket-source", string(s.mode))
 	return hex.EncodeToString(hash[:])
 }
