@@ -77,7 +77,8 @@ jobs:
           grep -F "Commit: $GITHUB_SHA" image-help.log
           fixture="$(mktemp -d)"
           trap 'docker rm -f codex-image-smoke >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
-          mkdir -p "$fixture/auths"
+          mkdir -p "$fixture/auths" "$fixture/static"
+          printf '%s\n' 'old mounted panel' > "$fixture/static/management.html"
           cat > "$fixture/config.yaml" <<'EOF'
           config-version: 8
           server:
@@ -88,7 +89,7 @@ jobs:
           management:
             allow-remote: true
             secret-key: synthetic-ci-panel-key
-            disable-control-panel: true
+            disable-control-panel: false
           access:
             api-keys: ["synthetic-ci-image-smoke-key"]
           oauth:
@@ -99,8 +100,9 @@ jobs:
                   mode: device
           EOF
           docker run -d --name codex-image-smoke -p 127.0.0.1::8317 \
-            -v "$fixture:/fixture" "$IMAGE:$IMAGE_TAG" \
-            ./CLIProxyAPI --config /fixture/config.yaml --local-model --no-browser
+            -v "$fixture:/fixture" -v "$fixture/static:/CLIProxyAPI/static" \
+            -v "$fixture/config.yaml:/CLIProxyAPI/config.yaml" "$IMAGE:$IMAGE_TAG" \
+            ./CLIProxyAPI --config /CLIProxyAPI/config.yaml --local-model --no-browser
           port="$(docker port codex-image-smoke 8317/tcp | sed 's/.*://')"
           ready=false
           for attempt in $(seq 1 30); do
@@ -112,6 +114,13 @@ jobs:
           done
           docker logs codex-image-smoke > image-startup.log 2>&1
           test "$ready" = true
+          curl --fail --silent --show-error -o management.html "http://127.0.0.1:$port/management.html"
+          docker cp codex-image-smoke:/CLIProxyAPI/panel/management.html "$fixture/bundled.html"
+          cmp "$fixture/bundled.html" management.html
+          grep -Fq 'codexDeviceIdentity' management.html
+          grep -Fq 'codex_convergence_mode' management.html
+          grep -Fxq 'old mounted panel' "$fixture/static/management.html"
+          sha256sum management.html > management.sha256
           curl --fail --silent --show-error -D image-config-headers.txt -o image-config.yaml \
             -H 'Authorization: Bearer synthetic-ci-panel-key' \
             "http://127.0.0.1:$port/v8/management/config.yaml"
@@ -135,6 +144,7 @@ jobs:
             echo "Image: $IMAGE:$IMAGE_TAG"
             echo "Rolling tag: $IMAGE:latest-amd64"
             echo "Commit: $GITHUB_SHA"
+            cat management.sha256
             echo "Platform: linux/amd64; dynamic plugin support enabled by the upstream Dockerfile."
             cat image-manifest.txt
           } >> "$GITHUB_STEP_SUMMARY"
@@ -151,4 +161,6 @@ jobs:
             image-manifest.txt
             image-pulled-help.log
             image-config-headers.txt
+            management.html
+            management.sha256
           if-no-files-found: ignore

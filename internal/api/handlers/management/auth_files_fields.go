@@ -20,6 +20,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/credentialweight"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/watcher/synthesizer"
@@ -352,9 +353,22 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		return
 	}
 
+	_, editsMode := req[config.CodexConvergenceMetadataKey]
+	match := c.Request.Header.Values("If-Match")
+	guardMode := c.GetBool(ConfigV8ContextKey) && editsMode && len(match) > 0
 	updatedAuth, committed, errModify := h.authManager.Modify(ctx, targetAuth.ID, targetAuth.RegistrationEpoch, func(current *coreauth.Auth) error {
+		// Compare the downloaded file under the same per-credential gate as persistence.
+		if guardMode {
+			if errCheck := checkCodexModeVersion(h.cfg.AuthDir, name, match, current); errCheck != nil {
+				return errCheck
+			}
+		}
 		return applyAuthFileFieldsPatch(current, req, requestRetryPatch)
 	})
+	if errors.Is(errModify, errCodexCredentialChanged) {
+		c.JSON(http.StatusPreconditionFailed, gin.H{"error": "precondition_failed"})
+		return
+	}
 	if errModify != nil {
 		var patchErr *authFileFieldPatchError
 		if errors.As(errModify, &patchErr) {

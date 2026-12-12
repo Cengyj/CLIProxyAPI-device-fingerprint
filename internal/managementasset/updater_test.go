@@ -134,3 +134,32 @@ func TestAutoUpdateSkipReason(t *testing.T) {
 		})
 	}
 }
+
+func TestBundledPanelSelection(t *testing.T) {
+	previous := bundledPanelPath
+	t.Cleanup(func() { bundledPanelPath = previous })
+	const imagePath = "/CLIProxyAPI/panel/management.html"
+	for _, tc := range []struct {
+		name, bundle, override, repo string
+		want                         string
+	}{
+		{"standalone", "", "", "", ""},
+		{"image", imagePath, "", "", imagePath},
+		{"default repository", imagePath, "", config.DefaultPanelGitHubRepository, imagePath},
+		{"custom repository", imagePath, "", "https://github.com/example/other-panel", ""},
+		{"explicit directory", imagePath, "/custom/static", "", ""},
+		{"explicit file", imagePath, "/custom/management.html", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MANAGEMENT_STATIC_PATH", tc.override)
+			bundledPanelPath = tc.bundle
+			cfg := &config.Config{RemoteManagement: config.RemoteManagement{PanelGitHubRepository: tc.repo}}
+			if got := BundledPanelPath(cfg); got != tc.want {
+				t.Fatalf("panel path = %q, want %q", got, tc.want)
+			}
+			if reason, skip := autoUpdateSkipReason(cfg); skip != (tc.want != "") {
+				t.Fatalf("unexpected panel updater decision: skip=%v reason=%q", skip, reason)
+			}
+		})
+	}
+}

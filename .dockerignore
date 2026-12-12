@@ -23,6 +23,7 @@ config.yaml
 
 # Development/editor
 bin
+web/codex-panel/dist
 .vscode
 .claude
 .codex

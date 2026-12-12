@@ -49,6 +49,12 @@ func (h *Handler) DownloadAuthFile(c *gin.Context) {
 		}
 		return
 	}
+	if c.GetBool(ConfigV8ContextKey) {
+		if version := codexModeVersion(data, nil); version != "" {
+			c.Header("ETag", configV8ETag(version))
+			c.Header("Cache-Control", "no-store")
+		}
+	}
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", name))
 	c.Data(200, "application/json", data)
 }

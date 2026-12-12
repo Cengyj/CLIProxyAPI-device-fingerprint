@@ -39,6 +39,21 @@ const (
 // ManagementFileName exposes the control panel asset filename.
 const ManagementFileName = managementAssetName
 
+// Set by the image build. Standalone binaries retain the upstream asset policy.
+var bundledPanelPath string
+
+// BundledPanelPath keeps the image's panel independent of the writable static
+// directory. Explicit operator choices still use the regular asset lifecycle.
+func BundledPanelPath(cfg *config.Config) string {
+	if bundledPanelPath == "" || cfg == nil || strings.TrimSpace(os.Getenv("MANAGEMENT_STATIC_PATH")) != "" {
+		return ""
+	}
+	if !strings.EqualFold(resolveReleaseURL(cfg.RemoteManagement.PanelGitHubRepository), defaultManagementReleaseURL) {
+		return ""
+	}
+	return bundledPanelPath
+}
+
 var (
 	lastUpdateCheckMu   sync.Mutex
 	lastUpdateCheckTime time.Time
@@ -117,6 +132,9 @@ func autoUpdateSkipReason(cfg *config.Config) (string, bool) {
 	}
 	if cfg.RemoteManagement.DisableAutoUpdatePanel {
 		return "disable-auto-update-panel is enabled", true
+	}
+	if BundledPanelPath(cfg) != "" {
+		return "panel is managed by the image", true
 	}
 	return "", false
 }
