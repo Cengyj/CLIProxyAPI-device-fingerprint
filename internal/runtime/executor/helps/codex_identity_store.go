@@ -47,13 +47,22 @@ func (s codexThreadStore) purge(now time.Time) {
 	for i := range s {
 		b := &s[i]
 		b.mu.Lock()
+		before := len(b.expires)
 		for k, until := range b.expires {
 			if until.Before(now) {
 				delete(b.expires, k)
 			}
 		}
-		if len(b.expires) == 0 {
+		if live := len(b.expires); live == 0 {
 			b.expires = nil
+		} else if before >= 1024 && live <= before/8 {
+			// After a large burst, deleting expired entries alone can keep
+			// the entire backing map alive for just a few active threads.
+			compact := make(map[[32]byte]time.Time, live)
+			for k, until := range b.expires {
+				compact[k] = until
+			}
+			b.expires = compact
 		}
 		b.mu.Unlock()
 	}

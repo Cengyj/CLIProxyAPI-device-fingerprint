@@ -1,10 +1,14 @@
 package openai
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
 func TestCodexIdentityFallbackToolHistory(t *testing.T) {
@@ -36,6 +40,72 @@ func TestCodexIdentityFallbackToolHistory(t *testing.T) {
 		if _, ok = prepare(owner, owner != "", saved); ok != (owner == "B") {
 			t.Error("incorrect history continuity")
 		}
+	}
+}
+
+func TestCodexIdentityFallbackOwnerAndRelease(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Codex.IdentityConvergence = config.CodexIdentityConvergenceConfig{Mode: "device", InstallationID: "fixed"}
+	type source struct{ caller, auth, account, execution string }
+	a := source{"A", "first", "same", "private"}
+	b := source{"B", "first", "same", "private"}
+	anonymous := source{"", "first", "same", "private"}
+	var common string
+	key := t.Name()
+	attempt := func(t *testing.T, who source, output string) string {
+		t.Helper()
+		auth := &coreauth.Auth{ID: who.auth, Provider: "codex", Metadata: map[string]any{"access_token": "synthetic", "account_id": who.account}}
+		opts := coreexecutor.Options{SourceFormat: "openai-response", Headers: http.Header{"Session-Id": {"shared"}}, Metadata: map[string]any{
+			coreexecutor.CallerScopeMetadataKey: who.caller, coreexecutor.ExecutionSessionMetadataKey: who.execution,
+		}}
+		doc := ojson.NewDocString(`{"input":[{"type":"function_call","call_id":"same","name":"lookup","arguments":"{}"}]}`)
+		if output != "" {
+			_ = doc.SetRaw("input.0", `{"type":"function_call_output","call_id":"same"}`)
+			_ = doc.Set("input.0.output", output)
+		}
+		var h codexFallbackHistory
+		raw := doc.Bytes()
+		legacy, turn := h.prepare(key, raw)
+		ctx := h.context(t.Context(), raw, raw, legacy, turn, false)
+		req := coreexecutor.Request{Model: "synthetic", Payload: legacy}
+		ctx, err := helps.WithCodexIdentity(ctx, cfg, auth, false, &req, &opts, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache := helps.CodexIdentity(ctx).CacheHeaders().Get("Session_id")
+		if who.account == "same" {
+			if common == "" {
+				common = cache
+			}
+			if cache == "" || cache != common {
+				t.Fatal("expected the same header-derived wire key")
+			}
+		}
+		if output != "" {
+			h.commit(turn, req.Payload)
+			t.Cleanup(h.close)
+		}
+		return ojson.GetBytes(req.Payload, "input.1.output").String()
+	}
+	t.Run("live", func(t *testing.T) {
+		// All writes use the same call ID, client session and installation.
+		attempt(t, a, "one")
+		attempt(t, b, "two")
+		attempt(t, anonymous, "private")
+		for who, want := range map[source]string{
+			a: "one", b: "two", anonymous: "private",
+			{"A", "second", "same", "private"}: "",
+			{"A", "first", "other", "private"}: "",
+			{"", "first", "same", "another"}:   "",
+			{"", "first", "same", ""}:          "",
+		} {
+			if attempt(t, who, "") != want {
+				t.Error("tool result crossed owners or was lost")
+			}
+		}
+	})
+	if attempt(t, a, "") != "" || attempt(t, b, "") != "" || attempt(t, anonymous, "") != "" {
+		t.Error("released history survived the last connection")
 	}
 }
 

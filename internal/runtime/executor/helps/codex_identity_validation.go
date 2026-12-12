@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strings"
@@ -74,20 +75,22 @@ func codexIdentitySubjectHasSeparator(parts ...string) bool {
 // Their decoded member names must be unique; ordinary text and tool argument
 // strings retain their existing interpretation and are not re-parsed.
 func (s *CodexIdentitySnapshot) CheckBody(raw []byte) error {
-	_, _, err := s.CheckFrame(raw, false)
+	_, err := s.CheckFrame(raw, false)
 	return err
 }
 
-type codexFrameHistory struct {
-	parent       string
-	continuation bool
+// CodexFrameCheck contains only facts about one finalized payload.
+type CodexFrameCheck struct {
+	Parent       string
+	Continuation bool
 	newOwner     bool
+	thread       *CodexIdentitySnapshot
 }
 
 // CheckFrame reads the final history and turn fields during duplicate-key
 // validation. A transition out of device mode still cannot reuse its socket.
-func (s *CodexIdentitySnapshot) CheckFrame(raw []byte, newOwner bool) (string, bool, error) {
-	history := codexFrameHistory{newOwner: newOwner}
+func (s *CodexIdentitySnapshot) CheckFrame(raw []byte, newOwner bool) (CodexFrameCheck, error) {
+	history := CodexFrameCheck{newOwner: newOwner}
 	if s == nil {
 		if newOwner {
 			// Leaving a device socket only needs a continuity check. Inspect
@@ -95,54 +98,80 @@ func (s *CodexIdentitySnapshot) CheckFrame(raw []byte, newOwner bool) (string, b
 			// or projecting the next credential's identity fields.
 			ojson.GetBytesNoCopy(raw, "@this").ForEach(func(key, child ojson.Result) bool {
 				history.observe(codexHistoryField(key.String()), child)
-				return !history.continuation
+				return !history.Continuation
 			})
 		}
-		return history.parent, history.continuation, nil
+		return history, nil
 	}
 	if len(raw) == 0 || !ojson.ValidBytes(raw) {
-		return "", false, nil
+		return history, nil
 	}
-	err := s.checkJSONKeys(ojson.GetBytesNoCopy(raw, "@this"), &history, nil)
-	return history.parent, history.continuation, err
+	var fields codexInputFields
+	var capture *codexInputFields
+	if s.thread != nil || s.checkedArray != nil {
+		fields.source = raw
+		capture = &fields
+	}
+	if err := s.checkJSONKeys(ojson.GetBytesNoCopy(raw, "@this"), &history, capture); err != nil {
+		return CodexFrameCheck{}, err
+	}
+	if s.thread != nil && s.thread.matchesFinal(&fields.codexThreadFields) {
+		history.thread = s
+	}
+	return history, nil
 }
 
 func codexIdentityCheckTurnJSONKeys(raw string) error {
-	if !ojson.Valid(raw) {
-		return nil
+	if ojson.Valid(raw) && duplicateCodexTurnKey(ojson.Parse(raw)) {
+		return &codexIdentityError{"duplicate JSON key in turn metadata"}
 	}
-	root := ojson.Parse(raw)
-	if !root.IsObject() {
-		return nil
-	}
-	seen := make(map[string]bool)
-	var failure error
-	root.ForEach(func(key, _ ojson.Result) bool {
-		name := key.String()
-		if !codexIdentityTurnSemanticKey(name) {
-			return true
-		}
-		if seen[name] {
-			failure = &codexIdentityError{"duplicate JSON key in turn metadata"}
-			return false
-		}
-		seen[name] = true
-		return true
-	})
-	return failure
+	return nil
 }
 
-// These top-level fields are read by identity, session/history or the turn
-// protocol. Unknown fields are opaque extensions, including nested objects.
-func codexIdentityTurnSemanticKey(name string) bool {
-	switch name {
-	case "installation_id", "session_id", "thread_id", "window_id",
-		"prompt_cache_key", "parent_thread_id", "forked_from_thread_id", "forked_from_id",
-		"agent_name", "subagent_kind", "turn_id", "turn_started_at_unix_ms":
-		return true
-	default:
+func duplicateCodexTurnKey(root ojson.Result) bool {
+	if !root.IsObject() {
 		return false
 	}
+	var seen uint16
+	duplicate := false
+	root.ForEach(func(key, _ ojson.Result) bool {
+		field := codexTurnKey(key.String())
+		duplicate = seen&field != 0
+		seen |= field
+		return !duplicate
+	})
+	return duplicate
+}
+
+// Only protocol keys occupy bits. Unknown extensions remain opaque.
+func codexTurnKey(name string) uint16 {
+	switch name {
+	case "installation_id":
+		return 1 << 0
+	case "session_id":
+		return 1 << 1
+	case "thread_id":
+		return 1 << 2
+	case "window_id":
+		return 1 << 3
+	case "prompt_cache_key":
+		return 1 << 4
+	case "parent_thread_id":
+		return 1 << 5
+	case "forked_from_thread_id":
+		return 1 << 6
+	case "forked_from_id":
+		return 1 << 7
+	case "agent_name":
+		return 1 << 8
+	case "subagent_kind":
+		return 1 << 9
+	case "turn_id":
+		return 1 << 10
+	case "turn_started_at_unix_ms":
+		return 1 << 11
+	}
+	return 0
 }
 
 // Internal readers and the reference select the first decoded member. Make
@@ -150,7 +179,7 @@ func codexIdentityTurnSemanticKey(name string) bool {
 // survives for an upstream parser to select. Preserve opaque extensions and
 // their lexical JSON, including number precision and duplicate unknown names.
 func codexIdentityNormalizeTurnDoc(doc *ojson.Doc, root ojson.Result) error {
-	if !root.IsObject() {
+	if !duplicateCodexTurnKey(root) {
 		return nil
 	}
 	type member struct {
@@ -161,7 +190,7 @@ func codexIdentityNormalizeTurnDoc(doc *ojson.Doc, root ojson.Result) error {
 	indexes := make(map[string]int)
 	root.ForEach(func(key, value ojson.Result) bool {
 		name := key.String()
-		if !codexIdentityTurnSemanticKey(name) {
+		if codexTurnKey(name) == 0 {
 			return true
 		}
 		if i, ok := indexes[name]; ok {
@@ -186,6 +215,41 @@ func codexIdentityNormalizeTurnDoc(doc *ojson.Doc, root ojson.Result) error {
 		}
 	}
 	return nil
+}
+
+// Only reuse a completed uniqueness check for an unchanged large subtree.
+// Keep no source bytes or parser views past the input stage.
+type codexCheckedArray struct {
+	name string
+	size int
+	sum  [32]byte
+}
+
+func arrayBytes(raw []byte, value ojson.Result) []byte {
+	start := value.Index
+	if start < 0 || len(value.Raw) > len(raw)-start {
+		return nil
+	}
+	part := raw[start : start+len(value.Raw)]
+	if string(part) != value.Raw {
+		return nil
+	}
+	return part
+}
+
+func checkedCodexArray(raw []byte, input, tools ojson.Result) *codexCheckedArray {
+	name, value := "input", input
+	if len(tools.Raw) > len(input.Raw) {
+		name, value = "tools", tools
+	}
+	if len(value.Raw) < 4096 || !value.IsArray() {
+		return nil
+	}
+	part := arrayBytes(raw, value)
+	if part == nil {
+		return nil
+	}
+	return &codexCheckedArray{name, len(part), sha256.Sum256(part)}
 }
 
 // Most message and tool objects have fewer than eight keys. Compare those
@@ -220,7 +284,7 @@ func (k *codexObjectKeys) add(name string) bool {
 	return true
 }
 
-func (s *CodexIdentitySnapshot) checkJSONKeys(root ojson.Result, final *codexFrameHistory, fields *codexInputFields) error {
+func (s *CodexIdentitySnapshot) checkJSONKeys(root ojson.Result, final *CodexFrameCheck, fields *codexInputFields) error {
 	// Walk common arrays depth-first, without retaining a slice per element.
 	// Spill very deep containers instead of recursing on unbounded input.
 	var pending []string
@@ -238,7 +302,7 @@ func (s *CodexIdentitySnapshot) checkJSONKeys(root ojson.Result, final *codexFra
 	return nil
 }
 
-func (s *CodexIdentitySnapshot) checkContainer(value ojson.Result, final *codexFrameHistory, fields *codexInputFields, depth int, pending *[]string) error {
+func (s *CodexIdentitySnapshot) checkContainer(value ojson.Result, final *CodexFrameCheck, fields *codexInputFields, depth int, pending *[]string) error {
 	if value.Type != ojson.JSON {
 		return nil
 	}
@@ -261,6 +325,9 @@ func (s *CodexIdentitySnapshot) checkContainer(value ojson.Result, final *codexF
 			if depth == 0 && (s.failover || final != nil) {
 				if failure = s.checkRootField(name, child, final); failure != nil {
 					return false
+				}
+				if a := s.checkedArray; final != nil && fields != nil && a != nil && a.name == name && a.size == len(child.Raw) && a.sum == sha256.Sum256(arrayBytes(fields.source, child)) {
+					return true
 				}
 			}
 		}
@@ -287,27 +354,27 @@ func codexHistoryField(name string) string {
 	return name
 }
 
-func (h *codexFrameHistory) observe(name string, value ojson.Result) {
+func (h *CodexFrameCheck) observe(name string, value ojson.Result) {
 	switch name {
 	case "previous_response_id":
-		h.parent = strings.TrimSpace(value.String())
-		h.continuation = h.continuation || h.parent != ""
+		h.Parent = strings.TrimSpace(value.String())
+		h.Continuation = h.Continuation || h.Parent != ""
 	case "type":
-		h.continuation = h.continuation || strings.TrimSpace(value.String()) == "response.append"
+		h.Continuation = h.Continuation || strings.TrimSpace(value.String()) == "response.append"
 	case "input":
-		if !h.newOwner || h.continuation || !value.IsArray() {
+		if !h.newOwner || h.Continuation || !value.IsArray() {
 			return
 		}
 		value.ForEach(func(_, item ojson.Result) bool {
-			h.continuation = item.Get("type").String() == "reasoning" && item.Get("encrypted_content").Exists()
-			return !h.continuation
+			h.Continuation = item.Get("type").String() == "reasoning" && item.Get("encrypted_content").Exists()
+			return !h.Continuation
 		})
 	}
 }
 
 // A parent pointer or encrypted reasoning from the failed account cannot
 // authorize a turn on the replacement account. Never edit the caller's items.
-func (s *CodexIdentitySnapshot) checkRootField(name string, value ojson.Result, final *codexFrameHistory) error {
+func (s *CodexIdentitySnapshot) checkRootField(name string, value ojson.Result, final *CodexFrameCheck) error {
 	if name == "client_metadata" && final != nil {
 		if turn := value.Get("x-codex-turn-metadata"); turn.Type == ojson.String {
 			return codexIdentityCheckTurnJSONKeys(turn.String())
@@ -317,10 +384,10 @@ func (s *CodexIdentitySnapshot) checkRootField(name string, value ojson.Result, 
 		return nil
 	}
 	if s.failover {
-		final = &codexFrameHistory{newOwner: true}
+		final = &CodexFrameCheck{newOwner: true}
 	}
 	final.observe(name, value)
-	if s.failover && final.continuation {
+	if s.failover && final.Continuation {
 		if name == "input" {
 			return &codexIdentityError{"credential changed; resend full input without encrypted reasoning"}
 		}

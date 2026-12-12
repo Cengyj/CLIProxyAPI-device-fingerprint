@@ -11,6 +11,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -254,54 +255,77 @@ func buildCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *
 	return headers, custom
 }
 
-func (e *CodexWebsocketsExecutor) checkIdentity(ctx context.Context, sess *codexWebsocketSession, headers http.Header, body []byte, auth *cliproxyauth.Auth, wsURL string, useSIWC bool) error {
+// Read only the live socket's binding. A detached session can retain its
+// previous handshake for history checks, never for new thread observations.
+func (sess *codexWebsocketSession) threadHandshake(conn *websocket.Conn) helps.CodexHandshake {
+	if sess != nil {
+		sess.connMu.Lock()
+		defer sess.connMu.Unlock()
+		if sess.conn != nil && (conn == nil || sess.conn == conn) {
+			return sess.identity
+		}
+	}
+	return helps.CodexHandshake{}
+}
+
+func (sess *codexWebsocketSession) commitThread(ctx context.Context, conn *websocket.Conn, observation helps.CodexThreadObservation) {
+	if observation != (helps.CodexThreadObservation{}) {
+		observation.Commit(ctx, sess.threadHandshake(conn))
+	}
+}
+
+func (e *CodexWebsocketsExecutor) checkIdentity(ctx context.Context, sess *codexWebsocketSession, headers http.Header, body []byte, auth *cliproxyauth.Auth, wsURL string, useSIWC bool) (helps.CodexThreadObservation, error) {
+	var empty helps.CodexThreadObservation
 	identity := helps.CodexIdentity(ctx)
 	if err := identity.CheckHeaders(headers); err != nil {
-		return err
+		return empty, err
 	}
 	if sess == nil {
-		return identity.CheckBody(body)
+		return empty, identity.CheckBody(body)
 	}
 	sess.connMu.Lock()
 	bound, conn := sess.identity, sess.conn
 	previous := sess.wsURL != ""
 	sess.connMu.Unlock()
 	if identity == nil && !bound.Enabled() {
-		return nil
+		return empty, nil
 	}
-	parent, continuation, err := identity.CheckFrame(body, previous && !bound.SameSource(identity))
+	checked, err := identity.CheckFrame(body, previous && !bound.SameSource(identity))
 	if err != nil {
-		return err
+		return empty, err
 	}
 	authID := ""
 	if auth != nil {
 		authID = auth.ID
 	}
+	if identity.ThreadBound() && (conn == nil || !bound.HoldsThread(identity)) {
+		return empty, &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true, NotSent: true}
+	}
 	// Required-socket callers already distinguish a lost write (409) from
 	// a clean disconnect (426) without dialing or sending a frame.
 	if !previous || conn == nil && cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
-		return nil
+		return checked.Observation(headers), nil
 	}
 	changed := !bound.Matches(identity, headers) || websocketSessionTargetChanged(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC)
 	if !changed && conn != nil {
-		if parent != "" {
+		if parent := checked.Parent; parent != "" {
 			sess.activeMu.Lock()
 			_, terminal := sess.terminalResponseIDs[parent]
 			known := sess.responseStateConn == conn && (terminal || sess.activeResponseID == parent || sess.duplexWaitingParent == parent)
 			sess.activeMu.Unlock()
 			if !known {
-				return &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true, NotSent: true}
+				return empty, &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true, NotSent: true}
 			}
 		}
-		return nil
+		return checked.Observation(headers), nil
 	}
 	if changed && conn != nil {
 		e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "identity_changed", nil)
 	}
-	if continuation || cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
-		return &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true, NotSent: true}
+	if checked.Continuation || cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
+		return empty, &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true, NotSent: true}
 	}
-	return nil
+	return checked.Observation(headers), nil
 }
 
 func ensureCodexWebsocketSessionHeader(target http.Header, source http.Header, fallbackValue string) {

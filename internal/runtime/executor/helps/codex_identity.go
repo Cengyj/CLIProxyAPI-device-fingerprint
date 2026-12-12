@@ -31,6 +31,8 @@ type CodexIdentitySnapshot struct {
 	historyOwner                          string
 	hasCaller                             bool
 	thread                                *codexThreadProjection
+	threadHeaders                         [32]byte
+	checkedArray                          *codexCheckedArray
 	source                                string
 	cacheID                               string
 	cacheSession, cacheConversation       string
@@ -86,7 +88,7 @@ func codexIdentityOptions(ctx context.Context, req coreexecutor.Request, opts co
 
 // WithCodexIdentity checks the untouched input before translation. A missing
 // subject still requires validation of both the original and final payloads.
-func WithCodexIdentity(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, useSIWC bool, req *coreexecutor.Request, opts *coreexecutor.Options, websocket bool) (context.Context, error) {
+func WithCodexIdentity(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, useSIWC bool, req *coreexecutor.Request, opts *coreexecutor.Options, websocket bool, socket ...func() CodexHandshake) (context.Context, error) {
 	history := coreauth.CodexHistoryFromContext(ctx)
 	if !coreauth.CodexConvergenceEnabled(cfg, auth, useSIWC) {
 		if history.Prepare != nil {
@@ -138,7 +140,16 @@ func WithCodexIdentity(ctx context.Context, cfg *config.Config, auth *coreauth.A
 		}
 	}
 	if s.Projects() {
-		s.prepareThread(input, &fields.codexThreadFields)
+		if !fields.invalid {
+			s.checkedArray = checkedCodexArray(req.Payload, fields.input, fields.tools)
+		}
+		var lookup func() CodexHandshake
+		if len(socket) != 0 {
+			lookup = socket[0]
+		}
+		if !websocket || ctx.Value(codexThreadInterceptKey{}) == nil {
+			s.prepareThread(input, &fields.codexThreadFields, lookup)
+		}
 		if err := s.prepareCache(ctx, *req, input, &fields); err != nil {
 			return ctx, err
 		}
@@ -381,7 +392,16 @@ func (s *CodexIdentitySnapshot) clientValue(kind string, original ojson.Result) 
 	if value := s.values.get(kind); value != "" || kind == "installation" {
 		return value
 	}
-	return codexReferenceScopedID(s.referenceScope, strings.TrimSpace(original.String()))
+	raw := strings.TrimSpace(original.String())
+	if p := s.thread; p != nil {
+		if kind == "session" && raw == p.input.session {
+			return p.output.session
+		}
+		if kind == "thread" && raw == p.input.thread {
+			return p.output.thread
+		}
+	}
+	return codexReferenceScopedID(s.referenceScope, raw)
 }
 
 // Only an unambiguous, typed client session can refine grouping. Invalid
@@ -396,12 +416,12 @@ func codexBodySession(meta ojson.Result) (string, ojson.Result) {
 	if !raw.Exists() {
 		return id, ojson.Result{}
 	}
-	if raw.Type != ojson.String || !ojson.Valid(raw.String()) || codexIdentityCheckTurnJSONKeys(raw.String()) != nil {
+	if raw.Type != ojson.String || !ojson.Valid(raw.String()) {
 		return "", ojson.Result{}
 	}
 	turn := ojson.Parse(raw.String())
 	inner := turn.Get("session_id")
-	if !turn.IsObject() || inner.Exists() && (inner.Type != ojson.String || strings.TrimSpace(inner.String()) != id) {
+	if !turn.IsObject() || duplicateCodexTurnKey(turn) || inner.Exists() && (inner.Type != ojson.String || strings.TrimSpace(inner.String()) != id) {
 		return "", ojson.Result{}
 	}
 	return id, turn
@@ -412,10 +432,11 @@ func (s *CodexIdentitySnapshot) projectTurn(raw string) (string, error) {
 		return raw, nil
 	}
 	doc := ojson.NewDocString(strings.TrimSpace(raw))
-	if err := codexIdentityNormalizeTurnDoc(doc, ojson.Parse(raw)); err != nil {
+	root := ojson.Parse(raw)
+	if err := codexIdentityNormalizeTurnDoc(doc, root); err != nil {
 		return "", err
 	}
-	if p := s.thread; p != nil && p.output.parent != "" && codexTurnThread(ojson.Parse(raw)) == p.input {
+	if p := s.thread; p != nil && p.output.parent != "" && codexTurnThread(root) == p.input {
 		for _, field := range codexTurnParents {
 			if doc.Get(field).Exists() {
 				if err := doc.Set(field, p.output.parent); err != nil {

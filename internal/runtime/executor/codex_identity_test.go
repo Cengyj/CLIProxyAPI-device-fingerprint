@@ -1062,7 +1062,8 @@ func TestCodexIdentityHeaderPrecedence(t *testing.T) {
 func TestCodexIdentityReasoningHistory(t *testing.T) {
 	internalcache.ClearCodexReasoningReplayCache()
 	t.Cleanup(internalcache.ClearCodexReasoningReplayCache)
-	encrypted := validCodexReasoningEncryptedContentForTestSeed(37)
+	markers := []string{"", validCodexReasoningEncryptedContentForTestSeed(37), validCodexReasoningEncryptedContentForTestSeed(53)}
+	next := make(chan string, 1)
 	wire := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -1073,7 +1074,7 @@ func TestCodexIdentityReasoningHistory(t *testing.T) {
 		wire <- body
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n",
-			`{"type":"response.output_item.done","item":{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"`+encrypted+`"},"output_index":0}`,
+			`{"type":"response.output_item.done","item":{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"`+(<-next)+`"},"output_index":0}`,
 			`{"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-5.5","output":[]}}`)
 	}))
 	defer server.Close()
@@ -1082,22 +1083,36 @@ func TestCodexIdentityReasoningHistory(t *testing.T) {
 	a, req, opts := codexIdentityFixture(server.URL)
 	opts.SourceFormat = translator.FormatClaude
 	req.Payload = []byte(`{"model":"gpt-5.5","metadata":{"user_id":"{\"session_id\":\"shared\"}"},"messages":[{"role":"user","content":"hello"}]}`)
-	req.Metadata = map[string]any{coreexecutor.CallerScopeMetadataKey: "caller"}
-	for i, account := range []string{"account-A", "account-B", "account-A", "account-A", "account-A", "account-A"} {
+	for i, tc := range []struct {
+		caller, credential, account, execution string
+		write, want                            int
+	}{
+		{"caller", "one", "account-A", "", 1, 0},
+		{"caller", "one", "account-B", "", 2, 0},
+		{"caller", "one", "account-A", "", 1, 1},
+		{"other", "one", "account-A", "", 2, 0},
+		{"", "one", "account-A", "", 1, 0},
+		{"", "one", "account-A", "", 1, 0},
+		{"caller", "two", "account-A", "", 2, 0},
+		{"caller", "one", "account-A", "", 1, 1},
+		{"other", "one", "account-A", "", 2, 2},
+		{"caller", "one", "account-B", "", 2, 2},
+		{"", "one", "account-A", "private-A", 1, 0},
+		{"", "one", "account-A", "private-B", 2, 0},
+		{"", "one", "account-A", "private-A", 1, 1},
+	} {
 		a = a.Clone()
-		a.Metadata["account_id"] = account
-		if i == 3 {
-			req.Metadata = map[string]any{coreexecutor.CallerScopeMetadataKey: "another caller"}
-		}
-		if i >= 4 {
-			req.Metadata = nil
-		}
+		a.ID = tc.credential
+		a.Metadata["account_id"] = tc.account
+		req.Metadata = map[string]any{coreexecutor.CallerScopeMetadataKey: tc.caller}
+		opts.Metadata = map[string]any{coreexecutor.ExecutionSessionMetadataKey: tc.execution}
 		if i == 2 {
 			a.Metadata["access_token"] = "refreshed"
 			cfg.Codex.IdentityConvergence.InstallationID = "other-pin"
 		}
+		next <- markers[tc.write]
 		sendIdentityRequest(t, "http", cfg, a, req, opts)
-		if replayed := ojson.GetBytes(<-wire, "input.0.encrypted_content").String() == encrypted; replayed != (i == 2) {
+		if got := ojson.GetBytes(<-wire, "input.0.encrypted_content").String(); got != markers[tc.want] {
 			t.Errorf("turn %d: unexpected reasoning ownership", i)
 		}
 	}

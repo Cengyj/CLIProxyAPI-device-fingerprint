@@ -7,6 +7,44 @@ import (
 	"time"
 )
 
+func TestCodexIdentityThreadStoreSparseExpiry(t *testing.T) {
+	store := make(codexThreadStore, 1)
+	at := time.Unix(4100000000, 0)
+	var keys [2048][32]byte
+	for i := range keys {
+		keys[i] = codexIdentityDigest(fmt.Sprint(i))
+		store.observe(keys[i], time.Time{}, at)
+	}
+	renew := at.Add(time.Minute)
+	for _, key := range keys[:128] {
+		store.observe(key, time.Time{}, renew)
+	}
+	sweep := at.Add(time.Hour + time.Nanosecond)
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	group.Go(func() { <-start; store.purge(sweep) })
+	group.Go(func() {
+		<-start
+		for _, key := range keys[:64] {
+			store.observe(key, time.Time{}, sweep)
+		}
+	})
+	close(start)
+	group.Wait()
+	for i, key := range keys {
+		var want time.Time
+		switch {
+		case i < 64:
+			want = sweep.Add(time.Hour)
+		case i < 128:
+			want = renew.Add(time.Hour)
+		}
+		if store.expiry(key) != want {
+			t.Fatalf("lease changed for entry %d", i)
+		}
+	}
+}
+
 func TestCodexIdentityThreadStoreConcurrentExpiry(t *testing.T) {
 	now := time.Unix(4200000000, 0)
 	s := make(codexThreadStore, 64)

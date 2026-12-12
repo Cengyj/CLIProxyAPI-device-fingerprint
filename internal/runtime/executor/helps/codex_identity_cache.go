@@ -20,9 +20,10 @@ import (
 
 // Views are scoped to one immutable input and never stored in the snapshot.
 type codexInputFields struct {
+	source []byte
 	codexThreadFields
-	explicit, alias, input, messages, system, metadata ojson.Result
-	sessions                                           [4]ojson.Result
+	explicit, alias, input, tools, messages, system, metadata ojson.Result
+	sessions                                                  [4]ojson.Result
 }
 
 func (f *codexInputFields) read(name string, v ojson.Result) {
@@ -36,6 +37,8 @@ func (f *codexInputFields) read(name string, v ojson.Result) {
 		f.alias = v
 	case "input":
 		f.input = v
+	case "tools":
+		f.tools = v
 	case "messages":
 		f.messages = v
 	case "system":
@@ -118,14 +121,19 @@ func (s *CodexIdentitySnapshot) referenceCacheID(ctx context.Context, from sdktr
 		if explicit := body.explicit; explicit.Exists() {
 			return codexReferenceScopedID(s.referenceScope, explicit.String()), nil
 		}
-		seed = body.seed(headers, metadata)
+		var source codexSeedSource
+		seed, source = body.seed(headers, metadata)
 		if seed == "" {
 			return "", nil
 		}
 		// Only refine the last HTTP text fallback. A WS frame must never
 		// determine the cache aliases used for the connection handshake.
-		if !s.websocket && s.hasCaller && s.values.session == "" && strings.HasPrefix(seed, "first_user:") {
-			if session, _ := codexBodySession(body.client); session != "" {
+		if !s.websocket && s.hasCaller && s.values.session == "" && source == seedText {
+			session := body.session
+			if session == "" {
+				session, _ = codexBodySession(body.client)
+			}
+			if session != "" {
 				seed = "body-session:" + codexIdentityHash(s.owner, session)
 			}
 		}
@@ -134,7 +142,7 @@ func (s *CodexIdentitySnapshot) referenceCacheID(ctx context.Context, from sdktr
 		if s.websocket {
 			return "", nil
 		}
-		seed = body.seed(headers, metadata)
+		seed, _ = body.seed(headers, metadata)
 		if seed == "" {
 			return "", nil
 		}
@@ -225,37 +233,48 @@ func codexReferenceCacheGetOrCreate(key string, now func() time.Time, mint func(
 // Do not substitute main-project canonical/derived session metadata here.
 func codexReferenceCacheSeed(headers http.Header, metadata map[string]any, body ojson.Result) string {
 	fields := codexReadInputFields(body)
-	return fields.seed(headers, metadata)
+	seed, _ := fields.seed(headers, metadata)
+	return seed
 }
 
-func (body *codexInputFields) seed(headers http.Header, metadata map[string]any) string {
+type codexSeedSource uint8
+
+const (
+	seedNone codexSeedSource = iota
+	seedHeader
+	seedExecution
+	seedBody
+	seedText
+)
+
+func (body *codexInputFields) seed(headers http.Header, metadata map[string]any) (string, codexSeedSource) {
 	for _, name := range []string{
 		"Session-Id", "session_id", "X-Session-Id", "X-Codex-Session-Id", "X-Claude-Code-Session-Id",
 		"X-Grok-Session-Id", "X-Deepseek-Harness-Session-Id", "Conversation-Id", "conversation_id",
 		"X-Conversation-Id", "OpenAI-Conversation-Id", "X-Grok-Conv-Id",
 	} {
 		if value := codexIdentityHeaderValue(headers, name); value != "" {
-			return "header:" + strings.ToLower(name) + ":" + value
+			return "header:" + strings.ToLower(name) + ":" + value, seedHeader
 		}
 	}
 	if execution := metadataString(metadata, coreexecutor.ExecutionSessionMetadataKey); execution != "" {
-		return "execution:" + execution
+		return "execution:" + execution, seedExecution
 	}
 	for i, path := range []string{"session_id", "sessionId", "conversation_id", "conversationId"} {
 		if value := strings.TrimSpace(body.sessions[i].String()); value != "" {
-			return path + ":" + value
+			return path + ":" + value, seedBody
 		}
 	}
 	for _, path := range []string{"session_id", "conversation_id", "user_id.session_id", "user_id"} {
 		if value := strings.TrimSpace(body.metadata.Get(path).String()); value != "" {
-			return "metadata." + path + ":" + value
+			return "metadata." + path + ":" + value, seedBody
 		}
 	}
 	if value := strings.TrimSpace(body.explicit.String()); value != "" {
-		return "prompt_cache_key:" + value
+		return "prompt_cache_key:" + value, seedBody
 	}
 	if value := strings.TrimSpace(body.alias.String()); value != "" {
-		return "promptCacheKey:" + value
+		return "promptCacheKey:" + value, seedBody
 	}
 	var cacheText strings.Builder
 	appendCached := func(value ojson.Result) {
@@ -282,7 +301,7 @@ func (body *codexInputFields) seed(headers http.Header, metadata map[string]any)
 		return kind + ":" + hex.EncodeToString(sum[:16])
 	}
 	if cacheText.Len() > 0 {
-		return hashed("cache_control", cacheText.String())
+		return hashed("cache_control", cacheText.String()), seedBody
 	}
 	var text string
 	input := body.input
@@ -290,7 +309,7 @@ func (body *codexInputFields) seed(headers http.Header, metadata map[string]any)
 		// An explicitly empty string blocks the reference's messages fallback.
 		text = strings.TrimSpace(input.String())
 		if text == "" {
-			return ""
+			return "", seedNone
 		}
 	} else if input.IsArray() {
 		input.ForEach(func(_, item ojson.Result) bool {
@@ -325,9 +344,9 @@ func (body *codexInputFields) seed(headers http.Header, metadata map[string]any)
 		}
 	}
 	if text != "" {
-		return hashed("first_user", text)
+		return hashed("first_user", text), seedText
 	}
-	return ""
+	return "", seedNone
 }
 
 func codexReferenceAppendContent(b *strings.Builder, value ojson.Result) {

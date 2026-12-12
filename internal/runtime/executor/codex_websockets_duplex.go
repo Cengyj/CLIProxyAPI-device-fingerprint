@@ -324,7 +324,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				return false
 			}
 		}
-		interceptTurnPayload := func(payload []byte, baseHeaders http.Header) ([]byte, http.Header, bool, bool) {
+		interceptTurnPayload := func(payload []byte, baseHeaders http.Header, observe func(cliproxyexecutor.RequestAfterAuthInterceptResponse)) ([]byte, http.Header, bool, bool) {
 			if opts.RequestBeforeAuthInterceptor == nil && opts.RequestAfterAuthInterceptor == nil {
 				return payload, baseHeaders, true, true
 			}
@@ -343,6 +343,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			if opts.RequestBeforeAuthInterceptor != nil {
 				resp := opts.RequestBeforeAuthInterceptor(streamCtx, interceptReq)
+				if observe != nil {
+					observe(resp)
+				}
 				curHeaders = finalBeforeHeaders(curHeaders, resp.Headers, resp.ClearHeaders)
 				if len(resp.Body) > 0 {
 					payload = resp.Body
@@ -356,6 +359,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			if opts.RequestAfterAuthInterceptor != nil {
 				interceptReq.ToFormat = sdktranslator.FromString("codex")
 				resp := opts.RequestAfterAuthInterceptor(streamCtx, interceptReq)
+				if observe != nil {
+					observe(resp)
+				}
 				curHeaders = mergeAfterHeaders(curHeaders, resp.Headers, resp.ClearHeaders)
 				if len(resp.Body) > 0 {
 					payload = resp.Body
@@ -403,7 +409,10 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			var turnHeaders http.Header
 			var allowed, keepOpen bool
-			payload, turnHeaders, allowed, keepOpen = interceptTurnPayload(payload, opts.Headers)
+			turnCtx := streamCtx
+			payload, turnHeaders, allowed, keepOpen = interceptTurnPayload(payload, opts.Headers, func(update cliproxyexecutor.RequestAfterAuthInterceptResponse) {
+				turnCtx = identity.WithThreadIntercept(turnCtx, update)
+			})
 			if !allowed {
 				return keepOpen
 			}
@@ -597,7 +606,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				consumedPayload = nil
 				return true
 			}
-			prepared, errPrepare := e.prepareCodexWebsocketStream(streamCtx, auth, nextReq, nextOpts, sess)
+			prepared, errPrepare := e.prepareCodexWebsocketStream(turnCtx, auth, nextReq, nextOpts, sess)
 			if errPrepare != nil {
 				if helps.IsCodexIdentityError(errPrepare) {
 					return emitDuplexError(http.StatusBadRequest, "invalid_request_error", "", "", errPrepare.Error(), eventID)
@@ -658,14 +667,14 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
 				return false
 			}
-			prepared.identity.RememberThread(initial.wsHeaders, prepared.clientBody)
+			sess.commitThread(streamCtx, conn, prepared.observation)
 			log.Infof("codex websockets: request forwarded session=%s auth=%s url=%s event=%s", sess.sessionID, auth.ID, initial.wsURL, ojson.GetBytesNoCopy(payload, "type").String())
 			return true
 		}
 		flushPendingCreates := func() bool {
 			for len(pendingCreates) > 0 && readyForCreate() {
 				item := pendingCreates[0]
-				pendingCreates = pendingCreates[1:]
+				pendingCreates[0], pendingCreates = nil, pendingCreates[1:]
 				consumedPayload = item
 				// The credential may have changed while waiting for steer acknowledgments.
 				if !checkCredential() || !processCreatePayload(item) {
@@ -727,7 +736,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					}
 					var steerHeaders http.Header
 					var allowed, keepOpen bool
-					payload, steerHeaders, allowed, keepOpen = interceptTurnPayload(payload, opts.Headers)
+					payload, steerHeaders, allowed, keepOpen = interceptTurnPayload(payload, opts.Headers, nil)
 					if !allowed {
 						if !keepOpen {
 							return
@@ -1028,7 +1037,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				automatic := !firstResponse && len(pending) == 0
 				automaticActive = automatic
 				if len(pending) > 0 {
-					current, pending = pending[0], pending[1:]
+					current, pending[0], pending = pending[0], nil, pending[1:]
 				}
 				responseID = createdResponseID
 				latestTurnResponseID = createdResponseID
@@ -1037,6 +1046,10 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				// In-flight steering pins its parent's settings independently of this window.
 				snapshot := *current
 				snapshot.originalPayload, snapshot.wsHeaders = nil, nil
+				if snapshot.identity != nil {
+					// Inheritance needs neither the send proof nor model views into the frame.
+					snapshot.identity, snapshot.observation, snapshot.upstreamModel = nil, helps.CodexThreadObservation{}, ""
+				}
 				snapshotDoc := ojson.NewDoc([]byte("{}"))
 				if reasoning := ojson.GetBytesNoCopy(current.clientBody, "reasoning"); reasoning.Exists() {
 					_ = snapshotDoc.SetRawBytes("reasoning", []byte(reasoning.Raw))
@@ -1145,7 +1158,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				currentFailure := failedID != "" && failedID == responseID
 				ambiguous := failedID == "" && ((len(pending) > 0 && responseActive) || len(unacknowledgedSteers) > 0)
 				if len(pending) > 0 && !currentFailure && !ambiguous {
-					eventPrepared, pending = pending[0], pending[1:]
+					eventPrepared, pending[0], pending = pending[0], nil, pending[1:]
 					eventReporter = helps.NewExecutorUsageReporter(followupCtx, e, req.Model, auth)
 					eventReporter.SetCodexWebsocketMetadata(eventPrepared.clientBody)
 					sess.inheritEffort(eventReporter, eventPrepared.clientBody)

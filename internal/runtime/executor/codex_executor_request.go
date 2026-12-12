@@ -213,7 +213,8 @@ func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.F
 	if doc != nil {
 		rawJSON = doc.Bytes()
 	}
-	if err := identity.CheckBody(rawJSON); err != nil {
+	ctx, err := identity.CheckHTTPBody(ctx, rawJSON)
+	if err != nil {
 		return nil, nil, err
 	}
 	if errMarker := helps.ValidateCodexSessionInstructionMarker(rawJSON, from); errMarker != nil {
@@ -345,6 +346,7 @@ func decodeCodexUpstreamResponse(resp *http.Response) error {
 func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte, prepareHeaders func(*http.Request), responseReady func(*http.Response)) (*http.Response, error) {
 	alignCodexContentEncoding(req)
 	compressed := req.Header.Get("Content-Encoding") == "zstd"
+	observation := helps.CodexHTTPThread(req)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
 		return nil, errDo
@@ -357,7 +359,7 @@ func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte,
 	}
 	if !compressed || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnsupportedMediaType) {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			helps.CodexIdentity(req.Context()).RememberThread(req.Header, upstreamBody)
+			observation.Commit(req.Context(), helps.CodexHandshake{})
 		}
 		return resp, nil
 	}
@@ -387,7 +389,7 @@ func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte,
 		return nil, errDecode
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		helps.CodexIdentity(req.Context()).RememberThread(plainReq.Header, upstreamBody)
+		observation.Commit(req.Context(), helps.CodexHandshake{})
 	}
 	return resp, nil
 }

@@ -86,6 +86,26 @@ func TestCodexIdentityConcurrentAttemptCache(t *testing.T) {
 	}
 }
 
+func TestCodexIdentityCacheIndependentInput(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Codex.IdentityConvergence.Mode = "device"
+	opts := coreexecutor.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, Metadata: map[string]any{coreexecutor.CallerScopeMetadataKey: t.Name()}}
+	req := coreexecutor.Request{Model: t.Name(), Payload: []byte(`{"input":"same","client_metadata":{"session_id":"A","thread_id":"R","x-codex-turn-metadata":"{\"session_id\":\"A\",\"thread_id\":\"R\"}"}}`)}
+	ctx, err := WithCodexIdentity(t.Context(), cfg, identityTestAuth(), false, &req, &opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := CodexIdentity(ctx)
+	if s.thread == nil || s.cacheID == "" {
+		t.Fatal("missing original evidence")
+	}
+	req.Payload = []byte(`{"input":"same","client_metadata":{"session_id":"B"}}`)
+	got, err := s.ReferenceCacheID(ctx, opts.SourceFormat, req, nil, opts.Metadata)
+	if err != nil || got == "" || got == s.cacheID {
+		t.Fatalf("cache used another request's session: %v", err)
+	}
+}
+
 func TestCodexIdentityMalformedCache(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Codex.IdentityConvergence.Mode = config.CodexConvergenceDevice
@@ -218,6 +238,15 @@ func TestCodexIdentityBodySessionCache(t *testing.T) {
 	}
 }
 
+func commitTestThread(t *testing.T, s *CodexIdentitySnapshot, body []byte) {
+	t.Helper()
+	checked, err := s.CheckFrame(body, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked.Observation(nil).Commit(t.Context(), CodexHandshake{})
+}
+
 func TestCodexIdentityThreadObservationExpiry(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Codex.IdentityConvergence.Mode = config.CodexConvergenceDevice
@@ -248,7 +277,7 @@ func TestCodexIdentityThreadObservationExpiry(t *testing.T) {
 	if candidate, _ := prepare(raw); candidate.thread != nil {
 		t.Fatal("an unsent parent was accepted")
 	}
-	root.RememberThread(nil, doc.Bytes())
+	commitTestThread(t, root, doc.Bytes())
 	if child, _ := prepare(raw); child.thread == nil {
 		t.Fatal("sent parent not observed")
 	} else if next := CodexIdentity(child.DuplexContext(child.Context(t.Context()))); next.thread != nil || child.thread == nil {
@@ -259,7 +288,7 @@ func TestCodexIdentityThreadObservationExpiry(t *testing.T) {
 	shard.mu.Unlock()
 	// An old successful attempt cannot renew its marker, even if its
 	// completion callback is delivered a second time after expiry.
-	root.RememberThread(nil, doc.Bytes())
+	commitTestThread(t, root, doc.Bytes())
 	if expired, _ := prepare(raw); expired.thread != nil {
 		t.Fatal("an expired marker was accepted before the next sweep")
 	}
@@ -287,7 +316,7 @@ func TestCodexIdentityThreadEvidence(t *testing.T) {
 	const root = `{"client_metadata":{"session_id":"s","thread_id":"p","x-codex-turn-metadata":"{\"session_id\":\"s\",\"thread_id\":\"p\"}"}}`
 	const body = `{"client_metadata":{"session_id":"s","thread_id":"c","x-codex-turn-metadata":"{\"session_id\":\"s\",\"thread_id\":\"c\",\"parent_thread_id\":\"p\",\"forked_from_thread_id\":\"p\"}"},"parent_thread_\u0069d":"p","extra_body":{"parentThreadId":" p "},"metadata":{"forked_from_thread_id":"p"}}`
 	a, doc := prepare(root)
-	a.RememberThread(nil, doc.Bytes())
+	commitTestThread(t, a, doc.Bytes())
 	for _, invalid := range []string{`null`, `""`, `false`, `["p"]`, `"q"`} {
 		d := ojson.NewDocString(body)
 		if err := d.SetRaw("metadata.forked_from_thread_id", invalid); err != nil {
@@ -322,7 +351,7 @@ func TestCodexIdentityThreadEvidence(t *testing.T) {
 		if err != nil || final.Set(path, turn.String()) != nil {
 			t.Fatal("cannot create final turn")
 		}
-		s.RememberThread(nil, final.Bytes())
+		commitTestThread(t, s, final.Bytes())
 		if got := !codexThreads.expiry(s.thread.marker).IsZero(); got != (change == "keep") {
 			t.Errorf("unexpected observation after %s", change)
 		}

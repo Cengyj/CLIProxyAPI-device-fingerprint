@@ -42,7 +42,13 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		return resp, errSIWC
 	}
 	useSIWC := codexUseSIWCForRequest(ctx, auth, opts.Headers)
-	ctx, err = helps.WithCodexIdentity(ctx, e.cfg, auth, useSIWC, &req, &opts, true)
+	ctx, err = helps.WithCodexIdentity(ctx, e.cfg, auth, useSIWC, &req, &opts, true, func() helps.CodexHandshake {
+		store := e.sessionStore()
+		store.mu.Lock()
+		existing := store.sessions[executionSessionIDFromOptions(opts)]
+		store.mu.Unlock()
+		return existing.threadHandshake(nil)
+	})
 	if err != nil {
 		return resp, err
 	}
@@ -167,7 +173,8 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	}
 	reporter.SetCodexWebsocketMetadata(body)
 	ctx, wsHeaders = e.prepareHandshake(ctx, wsHeaders, auth, apiKey, nativeRequest, opts.Headers, upstreamModel, body)
-	if errIdentity := e.checkIdentity(ctx, sess, wsHeaders, body, auth, wsURL, useSIWC); errIdentity != nil {
+	observation, errIdentity := e.checkIdentity(ctx, sess, wsHeaders, body, auth, wsURL, useSIWC)
+	if errIdentity != nil {
 		return resp, errIdentity
 	}
 	if errValidate := helps.ValidateCodexHostedImageGenerationDoc(doc, wsHeaders, e.cfg, !useSIWC && !codexAuthUsesAPIKey(auth)); errValidate != nil {
@@ -200,7 +207,8 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	var respHS *http.Response
 	var errDial error
 	dialCtx := ctx
-	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || sessionInstructions.ConnectionBound() {
+	identity := helps.CodexIdentity(ctx)
+	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || sessionInstructions.ConnectionBound() || identity.ThreadBound() {
 		conn, closer = existingWebsocketSessionConn(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC)
 		if conn == nil {
 			if errConn := sessionInstructions.OnConnection(nil); errConn != nil {
@@ -266,7 +274,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errSend := writeCodexWebsocketMessage(sess, conn, wsReqBody); errSend != nil {
 		errSend = mapCodexWebsocketWriteError(sess, conn, errSend)
 		if sess != nil && !isEphemeralSession {
-			if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
+			if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || identity.ThreadBound() {
 				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "send_error", errSend)
 				if !shouldRetryCodexWebsocketSend(errSend) {
 					helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
@@ -343,7 +351,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		}
 	}
 
-	helps.CodexIdentity(ctx).RememberThread(wsHeaders, body)
+	sess.commitThread(ctx, conn, observation)
 	if optimizeMultiAgentV2 || multiAgentV2Conflict {
 		sess.setMultiAgentV2Optimized(conn, optimizeMultiAgentV2 && !multiAgentV2Conflict)
 	}

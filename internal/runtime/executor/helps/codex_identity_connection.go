@@ -5,7 +5,9 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync/atomic"
 
 	codexauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -120,8 +122,12 @@ func (s *CodexIdentitySnapshot) MatchesTurn(ctx context.Context, cfg *config.Con
 // CodexHandshake keeps the actual connection aliases separate from each
 // frame's prompt cache key. Only immutable attempt data survives the dial.
 type CodexHandshake struct {
-	source, binding string
+	source, binding   string
+	socket            string
+	inbound, outbound [32]byte
 }
+
+var codexSocketSequence atomic.Uint64
 
 var codexHandshakeHeaders = []string{
 	"X-Codex-Installation-Id", "Session-Id", "Session_id", "Conversation_id", "Thread-Id",
@@ -172,6 +178,15 @@ func (s *CodexIdentitySnapshot) Handshake(headers http.Header) CodexHandshake {
 	if s == nil {
 		return CodexHandshake{}
 	}
+	return CodexHandshake{source: s.source, binding: s.handshakeBinding(headers),
+		socket: strconv.FormatUint(codexSocketSequence.Add(1), 10), inbound: s.threadHeaders,
+		outbound: codexThreadHeaderDigest(headers, s.cacheSession)}
+}
+
+func (s *CodexIdentitySnapshot) handshakeBinding(headers http.Header) string {
+	if s == nil {
+		return ""
+	}
 	parts := []string{"device", s.source}
 	for _, name := range codexHandshakeHeaders {
 		value := codexIdentityHeaderValue(headers, name)
@@ -188,11 +203,11 @@ func (s *CodexIdentitySnapshot) Handshake(headers http.Header) CodexHandshake {
 		}
 		parts = append(parts, value)
 	}
-	return CodexHandshake{source: s.source, binding: codexIdentityHash(parts...)}
+	return codexIdentityHash(parts...)
 }
 
 func (h CodexHandshake) Matches(s *CodexIdentitySnapshot, headers http.Header) bool {
-	return h.SameSource(s) && h.binding == s.Handshake(headers).binding
+	return h.SameSource(s) && h.binding == s.handshakeBinding(headers)
 }
 
 func (h CodexHandshake) Enabled() bool { return h.binding != "" }

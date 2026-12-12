@@ -15,6 +15,47 @@ func identityTestAuth() *coreauth.Auth {
 	return &coreauth.Auth{ID: "fixture", Provider: "codex", Metadata: map[string]any{"access_token": "synthetic", "account_id": "account-A", "chatgpt_user_id": "user-A"}}
 }
 
+func TestCodexIdentityLargeFinalArrays(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Codex.IdentityConvergence.Mode = config.CodexConvergenceDevice
+	for _, name := range []string{"input", "tools"} {
+		t.Run(name, func(t *testing.T) {
+			// Same length and prefix as the valid input, with a duplicate only in the final nested object.
+			prefix := strings.Repeat(`{"type":"message","content":[{"n":9007199254740993}]},`, 256)
+			raw := func(last string) []byte { return []byte(`  {"` + name + `":[` + prefix + last + `]}`) }
+			good := raw(`{"tail":{"k":1,"\u006c":2}}`)
+			bad := raw(`{"tail":{"k":1,"\u006b":2}}`)
+			opts := coreexecutor.Options{SourceFormat: "openai-response"}
+			req := coreexecutor.Request{Payload: good}
+			ctx, err := WithCodexIdentity(t.Context(), cfg, identityTestAuth(), false, &req, &opts, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := CodexIdentity(ctx)
+			if s.CheckBody(good) != nil || !IsCodexIdentityError(s.CheckBody(bad)) || !IsCodexIdentityError(s.CheckOriginal(bad)) {
+				t.Fatal("changed subtree reused stale validation")
+			}
+			if name == "input" {
+				doc := ojson.NewDoc(good)
+				_ = doc.Set("INPUT", "ambiguous")
+				if !IsCodexIdentityError(s.CheckBody(doc.Bytes())) {
+					t.Fatal("duplicate history input escaped final validation")
+				}
+				encrypted := raw(`{"type":"reasoning","encrypted_content":"old"}`)
+				req.Payload = encrypted
+				next, errNext := WithCodexIdentity(t.Context(), cfg, identityTestAuth(), false, &req, &opts, true)
+				if errNext != nil {
+					t.Fatal(errNext)
+				}
+				frame, errFrame := CodexIdentity(next).CheckFrame(encrypted, true)
+				if errFrame != nil || !frame.Continuation {
+					t.Fatal("unchanged input bypassed owner check")
+				}
+			}
+		})
+	}
+}
+
 func TestCodexIdentityLiveCredentialLookup(t *testing.T) {
 	for _, mode := range []config.CodexConvergenceMode{config.CodexConvergenceOff, config.CodexConvergenceDevice} {
 		t.Run(string(mode), func(t *testing.T) {
