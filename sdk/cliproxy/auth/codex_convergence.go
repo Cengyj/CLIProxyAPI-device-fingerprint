@@ -139,6 +139,19 @@ func (m *Manager) WithCodexWebsocketSession(ctx context.Context, sessionID strin
 	return context.WithValue(ctx, codexWebsocketLookupKey{}, codexSocketSession{m, strings.TrimSpace(sessionID)})
 }
 
+// HTTP conversions bypass the downstream WebSocket handler. Bind local
+// dispatches to the same live registration without replacing an SDK lookup.
+func (m *Manager) withCodexHTTPConversion(ctx context.Context, a *Auth, opts coreexecutor.Options) context.Context {
+	if a == nil || !strings.EqualFold(a.Provider, "codex") || coreexecutor.DownstreamWebsocket(ctx) ||
+		opts.Alt == "responses/compact" || isOpenAIImageExecutionOptions(opts) {
+		return ctx
+	}
+	if enabled, _ := a.BoolOption(AttributeHTTPToWebsockets); !enabled || !CodexOrdinaryOAuth(a, IsCodexUseSIWCForRequest(ctx, a, opts.Headers)) {
+		return ctx
+	}
+	return m.WithCodexWebsocketSession(ctx, "")
+}
+
 func CodexWebsocketLookup(ctx context.Context, id string) (*Auth, *config.Config, bool) {
 	return LookupCodexWebsocketAuth(ctx, id, nil)
 }
@@ -193,7 +206,7 @@ func lookupCodexWebsocketAuth(ctx context.Context, id string, scratch *Auth, for
 		if forWrite {
 			scratch.Metadata = codexWriteMetadata(a.Metadata)
 		} else {
-			scratch.Metadata = cloneMetadataMap(a.Metadata)
+			scratch.Metadata = CloneMetadata(a.Metadata)
 		}
 		if a.LastError != nil {
 			scratch.LastError = a.LastError.Clone()

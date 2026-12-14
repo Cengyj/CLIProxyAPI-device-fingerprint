@@ -75,10 +75,14 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 		return nil, err
 	}
 	preserveInclude := shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers)
-	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, preserveInclude, originalPayload, from)
+	normalizeAudio := !preserveInclude
+	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, preserveInclude, normalizeAudio, originalPayload, from)
 	doc := ojson.NewDoc(body)
 	if preserveInclude {
 		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
+	}
+	if normalizeAudio {
+		helps.NormalizeCodexInputAudioDoc(doc)
 	}
 	normalizeCodexOutputBudgetDoc(doc)
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
@@ -89,19 +93,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 
 	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts, auth))
 	_ = doc.Delete("previous_response_id")
-	_ = doc.Delete("generate")
-	_ = doc.Delete("prompt_cache_retention")
-	_ = doc.Delete("safety_identifier")
-	reasoningSummaryDelivery := doc.Get("stream_options.reasoning_summary_delivery")
-	hasReasoningSummaryDelivery := reasoningSummaryDelivery.Exists()
-	var reasoningSummaryDeliveryVal any
-	if hasReasoningSummaryDelivery {
-		reasoningSummaryDeliveryVal = reasoningSummaryDelivery.Value()
-	}
-	_ = doc.Delete("stream_options")
-	if hasReasoningSummaryDelivery {
-		_ = doc.Set("stream_options.reasoning_summary_delivery", reasoningSummaryDeliveryVal)
-	}
+	normalizeCodexHTTPOptionsDoc(doc, true)
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 	instructionsResult := ojson.GetBytesNoCopy(req.Payload, "instructions")
 	hasExplicitInstructions := instructionsResult.Exists() && strings.TrimSpace(instructionsResult.String()) != ""

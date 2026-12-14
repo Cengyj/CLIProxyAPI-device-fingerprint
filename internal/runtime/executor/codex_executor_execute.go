@@ -169,10 +169,14 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, err
 	}
 	preserveInclude := shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers)
-	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, preserveInclude, originalPayload, from)
+	normalizeAudio := !preserveInclude
+	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, preserveInclude, normalizeAudio, originalPayload, from)
 	doc := ojson.NewDoc(body)
 	if preserveInclude {
 		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
+	}
+	if normalizeAudio {
+		helps.NormalizeCodexInputAudioDoc(doc)
 	}
 	normalizeCodexOutputBudgetDoc(doc)
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
@@ -185,10 +189,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 	helps.SetBoolIfDifferentDoc(doc, "stream", true)
 	_ = doc.Delete("previous_response_id")
-	_ = doc.Delete("generate")
-	_ = doc.Delete("prompt_cache_retention")
-	_ = doc.Delete("safety_identifier")
-	_ = doc.Delete("stream_options")
+	normalizeCodexHTTPOptionsDoc(doc, false)
 	instructionsResult := ojson.GetBytesNoCopy(req.Payload, "instructions")
 	hasExplicitInstructions := instructionsResult.Exists() && strings.TrimSpace(instructionsResult.String()) != ""
 	isCompactionSummary := codexCompactionSummaryFromContext(ctx)
@@ -513,9 +514,13 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if err != nil {
 		return resp, err
 	}
-	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, false, nil, from)
+	normalizeAudio := shouldNormalizeCodexInputAudioToDataURL(ctx, auth, baseURL, opts.Headers)
+	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, false, normalizeAudio, nil, from)
 
 	doc := ojson.NewDoc(body)
+	if normalizeAudio {
+		helps.NormalizeCodexInputAudioDoc(doc)
+	}
 	if err = helps.ApplyRequestThinkingDoc(doc, req, opts, from.String(), to.String(), e.Identifier(), updatesChanged); err != nil {
 		return resp, err
 	}
