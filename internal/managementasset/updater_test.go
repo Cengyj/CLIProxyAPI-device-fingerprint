@@ -81,6 +81,7 @@ func TestFetchLatestAssetOmitsAuthorizationWithoutToken(t *testing.T) {
 }
 
 func TestAutoUpdateSkipReason(t *testing.T) {
+	t.Setenv("MANAGEMENT_STATIC_PATH", t.TempDir())
 	tests := []struct {
 		name       string
 		cfg        *config.Config
@@ -135,31 +136,36 @@ func TestAutoUpdateSkipReason(t *testing.T) {
 	}
 }
 
-func TestBundledPanelSelection(t *testing.T) {
-	previous := bundledPanelPath
-	t.Cleanup(func() { bundledPanelPath = previous })
-	const imagePath = "/CLIProxyAPI/panel/management.html"
+func TestBundledManagementPanel(t *testing.T) {
+	previous := bundledPanel
+	t.Cleanup(func() { bundledPanel = previous })
+	t.Setenv("MANAGEMENT_STATIC_PATH", "")
+	cfg := &config.Config{}
+	bundledPanel = nil
+	if _, skip := autoUpdateSkipReason(cfg); skip || BundledPanel(cfg) != nil {
+		t.Fatal("a Go-only build must retain the default asset policy")
+	}
+	bundledPanel = http.Dir(t.TempDir())
 	for _, tc := range []struct {
-		name, bundle, override, repo string
-		want                         string
+		name, path, repo string
+		bundled          bool
 	}{
-		{"standalone", "", "", "", ""},
-		{"image", imagePath, "", "", imagePath},
-		{"default repository", imagePath, "", config.DefaultPanelGitHubRepository, imagePath},
-		{"custom repository", imagePath, "", "https://github.com/example/other-panel", ""},
-		{"explicit directory", imagePath, "/custom/static", "", ""},
-		{"explicit file", imagePath, "/custom/management.html", "", ""},
+		{"default", "", "", true},
+		{"official", "", config.DefaultPanelGitHubRepository, true},
+		{"custom repo", "", "https://github.com/example/panel", false},
+		{"static directory", "/static", "", false},
+		{"static file", "/static/management.html", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MANAGEMENT_STATIC_PATH", tc.override)
-			bundledPanelPath = tc.bundle
-			cfg := &config.Config{RemoteManagement: config.RemoteManagement{PanelGitHubRepository: tc.repo}}
-			if got := BundledPanelPath(cfg); got != tc.want {
-				t.Fatalf("panel path = %q, want %q", got, tc.want)
-			}
-			if reason, skip := autoUpdateSkipReason(cfg); skip != (tc.want != "") {
-				t.Fatalf("unexpected panel updater decision: skip=%v reason=%q", skip, reason)
+			t.Setenv("MANAGEMENT_STATIC_PATH", tc.path)
+			cfg.RemoteManagement.PanelGitHubRepository = tc.repo
+			if _, skip := autoUpdateSkipReason(cfg); skip != tc.bundled || (BundledPanel(cfg) != nil) != tc.bundled {
+				t.Fatal("serving and updating disagree on panel ownership")
 			}
 		})
+	}
+	if BundledPanel(nil) != nil || BundledPanel(&config.Config{Home: config.HomeConfig{Enabled: true}}) != nil ||
+		BundledPanel(&config.Config{RemoteManagement: config.RemoteManagement{DisableControlPanel: true}}) != nil {
+		t.Fatal("inactive panel is accessible")
 	}
 }

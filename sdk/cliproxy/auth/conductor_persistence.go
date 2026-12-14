@@ -233,6 +233,12 @@ func (m *Manager) persistLocked(ctx context.Context, auth *Auth) error {
 	return err
 }
 
+// persistRuntimeLocked saves runtime state without treating stale Codex
+// fingerprint or application settings as intentional configuration changes.
+func (m *Manager) persistRuntimeLocked(ctx context.Context, auth *Auth) error {
+	return m.persistLocked(withCodexRuntimeSaveContext(ctx, auth), auth)
+}
+
 // mergeAuthSaveDelta handles all exported value fields, not a store-specific
 // allowlist. Map entries are independent fields; nested values are atomic.
 // Identity/version fields belong exclusively to the manager. Store-owned shared
@@ -418,7 +424,7 @@ func (m *Manager) PersistMetadataEntry(ctx context.Context, id string, expectedE
 		updated.Metadata = make(map[string]any)
 	}
 	updated.Metadata[key] = value
-	errPersist := m.persistLocked(persistCtx, updated)
+	errPersist := m.persistRuntimeLocked(persistCtx, updated)
 	if errPersist != nil {
 		if !preempted.Load() {
 			log.WithFields(log.Fields{"auth_id": updated.ID, "credential": updated.ID, "provider": updated.Provider}).Warnf("failed to persist metadata for auth %s (%s): %v", updated.Provider, updated.ID, errPersist)

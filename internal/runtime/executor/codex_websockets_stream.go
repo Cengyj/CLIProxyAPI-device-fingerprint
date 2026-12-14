@@ -28,6 +28,12 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctxFingerprint, errFingerprint := helps.PrepareCodexFingerprint(ctx, e.cfg, auth, req, opts)
+	if errFingerprint != nil {
+		return nil, errFingerprint
+	}
+	ctx = ctxFingerprint
+	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	ctx = helps.WithCodexCommentaryPolicy(ctx, e.cfg)
 	if opts.Alt == "responses/compact" {
 		return nil, statusErr{code: http.StatusBadRequest, msg: "streaming not supported for /responses/compact"}
@@ -61,7 +67,12 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	}
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, baseModel, auth)
-	defer reporter.TrackFailure(ctx, &err)
+	fellBackToHTTP := false
+	defer func() {
+		if !fellBackToHTTP {
+			reporter.TrackFailure(ctx, &err)
+		}
+	}()
 
 	executionSessionID := executionSessionIDFromOptions(opts)
 	var sess *codexWebsocketSession
@@ -94,7 +105,14 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		unlockStreamSession()
 		return nil, codexWebsocketTurnEventID(err, req.Payload)
 	}
-	ctx = prepared.identity.Context(ctx)
+	if prepared.fingerprint != nil || helps.CodexFingerprintFromContext(ctx) != nil {
+		ctx = helps.WithCodexFingerprintSnapshot(ctx, prepared.fingerprint)
+		if sess != nil {
+			sess.connMu.Lock()
+			sess.turnContext = ctx
+			sess.connMu.Unlock()
+		}
+	}
 	if prepared.upstreamModel != "" && prepared.upstreamModel != baseModel {
 		reporter.SetUpstreamModel(prepared.upstreamModel)
 	}
@@ -137,7 +155,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	var respHS *http.Response
 	var errDial error
 	dialCtx := ctx
-	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || prepared.sessionInstructions.ConnectionBound() || prepared.identity.ThreadBound() {
+	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || prepared.sessionInstructions.ConnectionBound() || prepared.fingerprintPinned {
 		conn, closer = existingWebsocketSessionConn(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC)
 		if conn == nil {
 			unlockStreamSession()
@@ -162,6 +180,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	var upstreamHeaders http.Header
 	if respHS != nil {
 		upstreamHeaders = respHS.Header.Clone()
+		if !cliproxyexecutor.DownstreamWebsocket(ctx) {
+			stripWebsocketUpgradeResponseHeaders(upstreamHeaders)
+		}
 	}
 	if errDial != nil {
 		if cliproxyexecutor.IsUpstreamWebsocketTurnError(errDial) {
@@ -169,15 +190,17 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			return nil, codexWebsocketTurnEventID(errDial, originalPayload)
 		}
 		bodyErr := recordWebsocketDialFailure(ctx, e.cfg, wsReqLog, respHS, errDial)
+		if opts.ExecutionLifecycle == nil && !cliproxyexecutor.DownstreamWebsocket(ctx) && shouldFallbackCodexHTTPOnDialFailure(respHS) {
+			fellBackToHTTP = true
+			unlockStreamSession()
+			return e.CodexExecutor.ExecuteStream(ctx, auth, req, opts)
+		}
 		if respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired {
 			unlockStreamSession()
-			if opts.ExecutionLifecycle == nil && !cliproxyexecutor.DownstreamWebsocket(ctx) {
-				return e.CodexExecutor.ExecuteStream(ctx, auth, req, opts)
-			}
 			if cliproxyexecutor.UpstreamAttempted(dialCtx) {
 				cliproxyexecutor.MarkUpstreamAttempt(ctx)
 			}
-			return nil, statusErr{code: respHS.StatusCode, msg: string(bodyErr)}
+			return nil, codexWebsocketUpgradeError{statusErr{code: respHS.StatusCode, msg: string(bodyErr)}}
 		}
 		if cliproxyexecutor.UpstreamAttempted(dialCtx) {
 			cliproxyexecutor.MarkUpstreamAttempt(ctx)
@@ -221,7 +244,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	effortUpdate := sess.inheritEffort(reporter, clientBody)
 	prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
 	cliproxyexecutor.MarkUpstreamAttempt(ctx)
-	if errSend := writeCodexWebsocketMessage(sess, conn, wsReqBody); errSend != nil {
+	if errSend := writeCodexWebsocketRequest(ctx, sess, conn, closer, wsReqBody); errSend != nil {
 		errSend = mapCodexWebsocketWriteError(sess, conn, errSend)
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
 		if sess != nil && !isEphemeralSession && cliproxyexecutor.DownstreamWebsocket(ctx) {
@@ -238,7 +261,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 		}
 		if sess != nil && !isEphemeralSession {
-			if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || prepared.identity.ThreadBound() {
+			if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
 				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "send_error", errSend)
 				sess.clearActive(conn, readCh)
 				sess.reqMu.Unlock()
@@ -323,7 +346,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		}
 	}
 
-	sess.commitThread(ctx, conn, prepared.observation)
 	if optimizeMultiAgentV2 || multiAgentV2Conflict {
 		sess.setMultiAgentV2Optimized(conn, optimizeMultiAgentV2 && !multiAgentV2Conflict)
 	}
@@ -932,8 +954,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 // codexWebsocketPrepared contains the request pipeline output shared by the
 // ordinary per-response stream and subsequent creates on a duplex connection.
 type codexWebsocketPrepared struct {
-	observation          helps.CodexThreadObservation
-	identity             *helps.CodexIdentitySnapshot
+	fingerprint          *helps.CodexFingerprintSnapshot
+	fingerprintPinned    bool
 	from                 sdktranslator.Format
 	responseFormat       sdktranslator.Format
 	to                   sdktranslator.Format
@@ -956,6 +978,11 @@ type codexWebsocketPrepared struct {
 }
 
 func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, sessions ...*codexWebsocketSession) (*codexWebsocketPrepared, error) {
+	ctxFingerprint, errFingerprint := helps.PrepareCodexFingerprint(ctx, e.cfg, auth, req, opts)
+	if errFingerprint != nil {
+		return nil, errFingerprint
+	}
+	ctx = ctxFingerprint
 	if errPrev := rejectSyntheticCompactionPreviousResponseID(ctx, req.Payload); errPrev != nil {
 		return nil, errPrev
 	}
@@ -977,16 +1004,6 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 		}
 	}
 	var err error
-	var sess *codexWebsocketSession
-	if len(sessions) > 0 {
-		sess = sessions[0]
-	}
-	ctx, err = helps.WithCodexIdentity(ctx, e.cfg, auth, useSIWC, &req, &opts, true, func() helps.CodexHandshake {
-		return sess.threadHandshake(nil)
-	})
-	if err != nil {
-		return nil, err
-	}
 	from := opts.SourceFormat
 	responseFormat := cliproxyexecutor.ResponseFormatOrSource(opts)
 	preserveNativeOutput := helps.IsNativeCodexRequest(req.Payload, opts)
@@ -1007,6 +1024,10 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 		originalTranslated = helps.PreserveCodexOpenAIResponsesInclude(originalTranslated, originalPayload, from)
 		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
 	}
+	if shouldNormalizeCodexInputAudioToDataURL(ctx, auth, baseURL, opts.Headers) {
+		originalTranslated = helps.NormalizeCodexInputAudio(originalTranslated)
+		helps.NormalizeCodexInputAudioDoc(doc)
+	}
 	normalizeCodexOutputBudgetDoc(doc)
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 
@@ -1018,6 +1039,9 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	hasExplicitInstructions := instructionsResult.Exists() && strings.TrimSpace(instructionsResult.String()) != ""
 	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, "codex-websockets", baseModel, to.String(), "", originalTranslated, req, opts, auth))
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
+	if !cliproxyexecutor.DownstreamWebsocket(ctx) && codexHTTPToWebsocketsEnabled(auth) {
+		normalizeCodexHTTPOptionsDoc(doc, true)
+	}
 	ensureWebSearchToolForHistoryDoc(doc, opts.Headers)
 	// Do not let a built-in empty default become caller-provided on the next turn.
 	hadUnconfiguredInstructions := doc.Get("instructions").Exists()
@@ -1028,7 +1052,9 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 			if strings.TrimSpace(checkModel) == "" {
 				checkModel = baseModel
 			}
-			ensureImageGenerationToolDoc(doc, checkModel, auth, opts.Headers)
+			if helps.CodexAllowsHostedImageDefault(ctx, req.Payload) {
+				ensureImageGenerationToolDoc(doc, checkModel, auth, opts.Headers)
+			}
 			if !codexAuthUsesAPIKey(auth) {
 				normalizeCodexImageGenerationToolsDoc(doc)
 			}
@@ -1050,7 +1076,8 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 		return nil, err
 	}
 
-	wsHeaders, _, errPromptCache := applyCodexPromptCacheHeadersWithContextDoc(ctx, from, req, doc, opts.Headers)
+	var cacheProvenance codexPromptCacheProvenance
+	wsHeaders, _, errPromptCache := applyCodexPromptCacheHeadersWithSourceDoc(ctx, from, req, doc, &cacheProvenance, opts.Headers)
 	if errPromptCache != nil {
 		return nil, errPromptCache
 	}
@@ -1064,11 +1091,25 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	if useSIWC {
 		applyCodexSIWCWebsocketBodyRulesDoc(doc, hasExplicitInstructions, cliproxyexecutor.Options{KeepTopLevelEffort: thinking.HasThinkingSuffix(req.Model)})
 	}
+	var sess *codexWebsocketSession
+	if len(sessions) > 0 {
+		sess = sessions[0]
+	}
 	sessionInstructions, errSession := e.prepareSessionInstructions(ctx, doc, auth, req, opts, sess, wsURL, useSIWC)
 	if errSession != nil {
 		return nil, errSession
 	}
+	ctx, err = e.pinCodexWebsocketFingerprint(ctx, auth, req, opts, sess, wsURL, useSIWC, sessionInstructions.ConnectionBound())
+	if err != nil {
+		return nil, err
+	}
+	if errFingerprintBody := finalizeCodexWebsocketFingerprintBody(ctx, doc, !useSIWC, cacheProvenance); errFingerprintBody != nil {
+		return nil, errFingerprintBody
+	}
 	helps.FinalizePayloadDoc(ctx, doc)
+	if errBudget := validateCodexTranslatedOutputBudgetDoc(doc, req, from); errBudget != nil {
+		return nil, errBudget
+	}
 	body = doc.Bytes()
 	if errMarker := helps.ValidateCodexSessionInstructionMarker(body, from); errMarker != nil {
 		return nil, errMarker
@@ -1077,18 +1118,19 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 		return nil, errFinal
 	}
 	upstreamModel := strings.TrimSpace(doc.Get("model").String())
-	ctx, wsHeaders = e.prepareHandshake(ctx, wsHeaders, auth, apiKey, preserveNativeOutput, opts.Headers, upstreamModel, body)
-	observation, errIdentity := e.checkIdentity(ctx, sess, wsHeaders, body, auth, wsURL, useSIWC)
-	if errIdentity != nil {
-		return nil, errIdentity
+	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, opts.Headers)
+	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, body, opts.Headers)
+	overrides := applyModelHeaderOverrides(wsHeaders, upstreamModel)
+	if errFingerprintHeaders := helps.FinalizeCodexWebsocketHeaders(ctx, wsHeaders, auth, opts.Headers, overrides, useSIWC, doc); errFingerprintHeaders != nil {
+		return nil, errFingerprintHeaders
 	}
 	if errValidate := helps.ValidateCodexHostedImageGenerationDoc(doc, wsHeaders, e.cfg, !useSIWC && !codexAuthUsesAPIKey(auth)); errValidate != nil {
 		return nil, errValidate
 	}
 
 	return &codexWebsocketPrepared{
-		observation:          observation,
-		identity:             helps.CodexIdentity(ctx),
+		fingerprint:          helps.CodexFingerprintFromContext(ctx),
+		fingerprintPinned:    helps.CodexFingerprintConnectionPinned(ctx),
 		from:                 from,
 		responseFormat:       responseFormat,
 		to:                   to,

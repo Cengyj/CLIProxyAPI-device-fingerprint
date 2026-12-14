@@ -365,7 +365,7 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 		root.Get("max_tokens"),
 	} {
 		if v.Type == ojson.Number {
-			_ = outDoc.Set("max_output_tokens", v.Int())
+			_ = outDoc.SetRaw("max_output_tokens", v.Raw)
 			break
 		}
 	}

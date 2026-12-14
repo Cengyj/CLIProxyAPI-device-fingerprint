@@ -644,9 +644,8 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	if codexResponseSteering {
 		duplexInput = input
 	}
-	downstreamSessionKey := websocketDownstreamSessionKey(c.Request)
-	var codexHistory codexFallbackHistory
-	defer codexHistory.close()
+	logicalToolSession := websocketDownstreamSessionKey(upgradeRequest)
+	downstreamSessionKey := websocketToolCacheOwnerKey(logicalToolSession, upgradeScope, passthroughSessionID)
 	retainResponsesWebsocketToolCaches(downstreamSessionKey)
 	clientIP := websocketClientAddress(c)
 	log.Infof("responses websocket: client connected id=%s remote=%s", passthroughSessionID, clientIP)
@@ -928,6 +927,13 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			continue
 		}
+		// A deferred authenticator may resolve the principal only at this turn.
+		toolCacheKey := websocketToolCacheOwnerKey(logicalToolSession, c.GetString(handlers.WebsocketCallerScopeKey), passthroughSessionID)
+		if toolCacheKey != downstreamSessionKey {
+			retainResponsesWebsocketToolCaches(toolCacheKey)
+			releaseResponsesWebsocketToolCaches(downstreamSessionKey)
+			downstreamSessionKey = toolCacheKey
+		}
 		if msgEpoch < inputEpoch.Load() {
 			if errWrite := writeResponsesWebsocketPreviousResponseNotFound(writer, wsTimelineLog, payload); errWrite != nil {
 				wsTerminateErr = errWrite
@@ -1162,14 +1168,13 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 
 		var toolCacheTurn *responsesWebsocketToolCacheTurn
-		beforeToolRepair := requestJSON
 		nextLastRequest := lastRequest
 		if nativeWebsocketPassthrough {
 			if modelName := strings.TrimSpace(ojson.GetBytesNoCopy(requestJSON, "model").String()); modelName != "" {
 				passthroughModelName = strings.Clone(modelName)
 			}
 		} else {
-			requestJSON, toolCacheTurn = codexHistory.prepare(downstreamSessionKey, requestJSON)
+			requestJSON, toolCacheTurn = prepareResponsesWebsocketFallbackTurn(downstreamSessionKey, requestJSON)
 			nextLastRequest = requestJSON
 		}
 
@@ -1218,8 +1223,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				finishDelivery(deliveryErr)
 				cancelExecution(params...)
 			}
-			cliCtx = cliproxyexecutor.WithDownstreamWebsocket(cliCtx)
-			cliCtx = codexHistory.context(cliCtx, payload, beforeToolRepair, requestJSON, toolCacheTurn, len(lastRequest) > 0 && pendingPrewarmID == "")
+			cliCtx = cliproxyexecutor.WithDownstreamWebsocketSession(cliCtx, passthroughSessionID)
 			if !nativeWebsocketPassthrough && !ojson.GetBytesNoCopy(payload, "instructions").Exists() {
 				if inherited := ojson.GetBytesNoCopy(requestJSON, "instructions"); inherited.Exists() {
 					cliCtx = cliproxyexecutor.WithInheritedWebsocketInstructions(cliCtx, strings.Clone(inherited.Raw))
@@ -1229,8 +1233,10 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			cliCtx = cliproxyexecutor.WithWebsocketInputEpoch(cliCtx, &inputEpoch, msgEpoch)
 			if duplexInput != nil {
 				cliCtx = cliproxyexecutor.WithWebsocketInput(cliCtx, duplexInput)
-				// Check status and ownership on the same live credential snapshot.
-				cliCtx = h.AuthManager.WithCodexWebsocketLookup(cliCtx, sessionAuthByID)
+				cliCtx = cliproxyexecutor.WithWebsocketAuthCheck(cliCtx, func(authID string) bool {
+					current, ok := sessionAuthByID(authID)
+					return ok && current != nil && !current.Disabled && current.Status != coreauth.StatusDisabled
+				})
 				boundPrincipal := usage.APIKeyFromContext(cliCtx)
 				cliCtx = cliproxyexecutor.WithWebsocketTurnAuthorizer(cliCtx, func(turnPayload []byte) ([]byte, error) {
 					principal, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, turnPayload, modelName, false)
@@ -1397,6 +1403,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 					duplexStream: func() bool {
 						return codexDuplexStream.Load() && !cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
 					},
+					toolCacheKey:       downstreamSessionKey,
 					toolCacheTurn:      toolCacheTurn,
 					suppressError:      replayPinnedAuthFailure,
 					onDownstreamCommit: func() { downstreamCommitted.Store(true) },
@@ -1458,8 +1465,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 					failoverDoc := ojson.NewDoc(requestJSON)
 					_ = failoverDoc.Delete("type")
 					requestJSON = failoverDoc.Bytes()
-					beforeToolRepair = requestJSON
-					requestJSON, toolCacheTurn = codexHistory.prepare(downstreamSessionKey, requestJSON)
+					requestJSON, toolCacheTurn = prepareResponsesWebsocketFallbackTurn(downstreamSessionKey, requestJSON)
 					nextLastRequest = requestJSON
 					continue
 				}
@@ -1488,7 +1494,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			continue
 		}
 
-		nextLastRequest = codexHistory.commit(toolCacheTurn, nextLastRequest)
+		toolCacheTurn.commit()
 		pendingPrewarmID = ""
 		localTurnExecuted := cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
 		if localTurnExecuted {

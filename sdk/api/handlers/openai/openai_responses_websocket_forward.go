@@ -24,6 +24,7 @@ import (
 )
 
 type responsesWebsocketForwardOptions struct {
+	toolCacheKey             string
 	preserveCompletionOutput func() bool
 	duplexStream             func() bool
 	toolCacheTurn            *responsesWebsocketToolCacheTurn
@@ -66,10 +67,6 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 	outputItemsByIndex := make(map[int64][]byte)
 	var outputItemsFallback [][]byte
 	pendingToolCallIDs := make(map[string]struct{})
-	downstreamSessionKey := ""
-	if c != nil && c.Request != nil {
-		downstreamSessionKey = websocketDownstreamSessionKey(c.Request)
-	}
 
 	markDownstreamCommitted := func() {
 		if opts.onDownstreamCommit != nil {
@@ -269,7 +266,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				if toolCacheTurn != nil {
 					toolCacheTurn.recordResponse(payloads[i])
 				} else {
-					recordResponsesWebsocketToolCallsFromPayload(downstreamSessionKey, payloads[i])
+					recordResponsesWebsocketToolCallsFromPayload(opts.toolCacheKey, payloads[i])
 				}
 				recordPendingToolCallIDsFromPayload(pendingToolCallIDs, payloads[i])
 				var payloadErrMsg *interfaces.ErrorMessage

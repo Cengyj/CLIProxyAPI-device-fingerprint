@@ -805,6 +805,9 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		}
 		return nil, termErr
 	}
+	if m.HomeEnabled() && continuitySessionFromContext(ctx) == nil {
+		ctx = bindCodexFingerprintContinuityOwner(ctx, continuitySession)
+	}
 	_, shareStreamAttempts := m.canRunCodexContinuity(ctx, normalized)
 	attempt := 0
 	if shareStreamAttempts {
@@ -996,7 +999,8 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		if !terminalRoundRejectedByScheduler && !continuitySession.terminated && hasAntigravityProvider(normalized) && shouldAttemptAntigravityCreditsFallbackForProvider(m, lastErrProvider, lastErr, normalized) {
 			if result, ok, errCredits := m.tryAntigravityCreditsExecuteStream(ctx, req, opts); errCredits != nil {
 				if isTerminalRequestStopErrorForProvider("antigravity", errCredits) ||
-					isTOSViolationErrorForProvider("antigravity", errCredits) || isAntigravityValidationRequiredError(errCredits) {
+					isTOSViolationErrorForProvider("antigravity", errCredits) ||
+					(!IsRequestScopedContinueError(errCredits) && isAntigravityValidationRequiredError(errCredits)) {
 					return nil, unwrapStoppedStreamError(errCredits)
 				}
 				errCredits = unwrapExecutionBoundaryError(errCredits)
@@ -2036,6 +2040,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			applyRequestScopedActionToResult(errPrepare, action, okAction, &result)
 			m.MarkResult(execCtx, result)
 			errPrepare = annotateTrustedRetryAfterByHint(errPrepare)
+			if shouldWrapRequestScopedContinueError(provider, errPrepare, action, okAction) {
+				errPrepare = wrapRequestScopedContinueError(errPrepare)
+			}
 			syncPreferredUpstreamError(&upstreamErr, errPrepare)
 			if isRequestStopError(errPrepare) {
 				return cliproxyexecutor.Response{}, errPrepare
@@ -2122,6 +2129,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			var resp cliproxyexecutor.Response
 			errExec := errIntercept
 			if errExec == nil {
+				execCtx = m.withCodexFingerprintExecution(execCtx, auth)
 				resp, errExec = executor.Execute(execCtx, auth, execReq, execOpts)
 			}
 			syncActiveAuth()
@@ -2141,7 +2149,6 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					return cliproxyexecutor.Response{}, errRefresh
 				} else if okRefresh {
 					preRefreshExecErr = errExec
-					execCtx = withCodexRefreshSource(execCtx, auth, execOpts)
 					auth = refreshed
 					activeAuth.Store(auth)
 					publishSelectedAuthMetadata(execOpts.Metadata, auth)
@@ -2150,8 +2157,8 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					execCtx = syncMetadataSessionToContext(execCtx, execOpts.Metadata)
 					executionSeq = m.nextExecutionSeq()
 					startRetry := time.Now()
+					execCtx = m.withCodexFingerprintExecution(execCtx, auth)
 					resp, errExec = executor.Execute(execCtx, auth, execReq, execOpts)
-					releaseCodexRefreshSource(execCtx)
 					syncActiveAuth()
 					errExec = markUpstreamExecutionAttemptFromContext(execCtx, errExec)
 					if !executorReportsAntigravityBusinessAttempt(executor) && (errExec == nil || hasUpstreamExecutionAttempt(errExec)) {
@@ -2194,7 +2201,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				}
 				action, okAction := matchRequestScopedErrorAction(auth, errExec, m.requestScopedErrorConfig(execCtx))
 				applyRequestScopedActionToResult(errExec, action, okAction, &result)
-				if okAction && !isRequestStopError(errExec) && !isAntigravityTerminalPolicyStopError(provider, errExec) && !isRequestScopedStop(action, okAction) {
+				if shouldWrapRequestScopedContinueError(provider, errExec, action, okAction) {
 					errExec = wrapRequestScopedContinueError(errExec)
 				}
 				if isResponsesCompactAvailabilityNeutralError(execOpts, errExec, result.Error) {
@@ -2392,6 +2399,9 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			applyRequestScopedActionToResult(errPrepare, action, okAction, &result)
 			m.MarkResult(execCtx, result)
 			errPrepare = annotateTrustedRetryAfterByHint(errPrepare)
+			if shouldWrapRequestScopedContinueError(provider, errPrepare, action, okAction) {
+				errPrepare = wrapRequestScopedContinueError(errPrepare)
+			}
 			syncPreferredUpstreamError(&upstreamErr, errPrepare)
 			if isRequestStopError(errPrepare) {
 				return cliproxyexecutor.Response{}, errPrepare
@@ -2544,7 +2554,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 				// explicit 501 / unsupported-capability error. Record the failure
 				// for hooks and metrics without suspending a model that remains
 				// usable through the messages endpoint.
-				if okAction && !isRequestStopError(errExec) && !isAntigravityTerminalPolicyStopError(provider, errExec) && !isRequestScopedStop(action, okAction) {
+				if shouldWrapRequestScopedContinueError(provider, errExec, action, okAction) {
 					errExec = wrapRequestScopedContinueError(errExec)
 				}
 				if isCountTokensEndpointNotFoundError(errExec, execReq.Model) && (result.Error == nil || result.Error.Code != ErrorCodeForceCooldown) {
@@ -2984,7 +2994,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 				m.MarkResult(execCtx, result)
 			}
 			errPrepare = annotateTrustedRetryAfterByHint(errPrepare)
-			if okAction && !isRequestStopError(errPrepare) && !isAntigravityTerminalPolicyStopError(provider, errPrepare) && !isRequestScopedStop(action, okAction) {
+			if shouldWrapRequestScopedContinueError(provider, errPrepare, action, okAction) {
 				errPrepare = wrapRequestScopedContinueError(errPrepare)
 			}
 			syncPreferredUpstreamError(&upstreamErr, errPrepare)
@@ -3781,6 +3791,11 @@ func (m *Manager) prepareHomeAuthSnapshot(ctx context.Context, executor Provider
 	if m == nil || executor == nil || auth == nil {
 		return auth, nil
 	}
+	var errFingerprint error
+	auth, errFingerprint = m.prepareCodexFingerprintAuth(ctx, auth)
+	if errFingerprint != nil {
+		return nil, errFingerprint
+	}
 	preparer, ok := executor.(RequestAuthPreparer)
 	if !ok || preparer == nil {
 		return auth, nil
@@ -3910,6 +3925,11 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 	if m == nil || executor == nil || auth == nil {
 		return auth, nil
 	}
+	var errFingerprint error
+	auth, errFingerprint = m.prepareCodexFingerprintAuth(ctx, auth)
+	if errFingerprint != nil {
+		return nil, errFingerprint
+	}
 	if errOwnership := verifyAntigravityRequestCredentialForExecutor(ctx, auth.Provider, executor, auth, false); errOwnership != nil {
 		return nil, errOwnership
 	}
@@ -3924,6 +3944,11 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 func (m *Manager) prepareRequestAuthAtVersion(ctx context.Context, executor ProviderExecutor, auth *Auth, expectedEpoch, expectedVersion uint64) (*Auth, error) {
 	if m == nil || executor == nil || auth == nil {
 		return auth, nil
+	}
+	var errFingerprint error
+	auth, errFingerprint = m.prepareCodexFingerprintAuth(ctx, auth)
+	if errFingerprint != nil {
+		return nil, errFingerprint
 	}
 	if errOwnership := verifyAntigravityRequestCredentialForExecutor(ctx, auth.Provider, executor, auth, false); errOwnership != nil {
 		return nil, errOwnership
@@ -4377,6 +4402,12 @@ type RequestPreparer interface {
 	PrepareRequest(req *http.Request, auth *Auth) error
 }
 
+// RequestContextPreparer retains provider-owned request state when an SDK caller
+// supplies a new context. The caller's cancellation and values stay authoritative.
+type RequestContextPreparer interface {
+	PrepareRequestContext(ctx, prepared context.Context) context.Context
+}
+
 func executorKeyFromAuth(auth *Auth) string {
 	if auth == nil {
 		return ""
@@ -4590,6 +4621,11 @@ func (m *Manager) InjectCredentials(req *http.Request, authID string) error {
 
 func (m *Manager) prepareHTTPRequestWithExecutionAuthRefresh(req *http.Request, auth *Auth, preparer RequestPreparer) error {
 	origCtx := req.Context()
+	preparedAuth, errFingerprint := m.prepareCodexFingerprintAuth(origCtx, auth)
+	if errFingerprint != nil {
+		return errFingerprint
+	}
+	auth = preparedAuth
 	if errOwnership := verifyAntigravityRequestCredential(origCtx, auth.Provider, auth, false); errOwnership != nil {
 		return errOwnership
 	}
@@ -4615,9 +4651,15 @@ func (m *Manager) PrepareHttpRequest(ctx context.Context, auth *Auth, req *http.
 	if req == nil {
 		return &Error{Code: "invalid_request", Message: "http request is nil"}
 	}
+	preparedContext := req.Context()
 	if ctx != nil {
 		*req = *req.WithContext(ctx)
 	}
+	preparedAuth, errFingerprint := m.prepareCodexFingerprintAuth(req.Context(), auth)
+	if errFingerprint != nil {
+		return errFingerprint
+	}
+	auth = preparedAuth
 	providerKey := executorKeyFromAuth(auth)
 	if providerKey == "" {
 		return &Error{Code: "provider_not_found", Message: "auth provider is empty"}
@@ -4629,6 +4671,13 @@ func (m *Manager) PrepareHttpRequest(ctx context.Context, auth *Auth, req *http.
 	preparer, ok := exec.(RequestPreparer)
 	if !ok || preparer == nil {
 		return &Error{Code: "not_supported", Message: "executor does not support http request preparation"}
+	}
+	if contextPreparer, okContext := exec.(RequestContextPreparer); okContext {
+		requestContext := contextPreparer.PrepareRequestContext(req.Context(), preparedContext)
+		if requestContext == nil {
+			return &Error{Code: "invalid_request", Message: "executor returned a nil request context"}
+		}
+		*req = *req.WithContext(requestContext)
 	}
 	return m.prepareHTTPRequestWithExecutionAuthRefresh(req, auth, preparer)
 }
@@ -4680,6 +4729,11 @@ func (m *Manager) HttpRequest(ctx context.Context, auth *Auth, req *http.Request
 	}
 	if ctx == nil {
 		ctx = req.Context()
+	}
+	var errFingerprint error
+	auth, errFingerprint = m.prepareCodexFingerprintAuth(ctx, auth)
+	if errFingerprint != nil {
+		return nil, errFingerprint
 	}
 	return exec.HttpRequest(m.withExecutionAuthRefresh(ctx, executionAuthRefreshOptions{}), auth, req)
 }
@@ -5089,6 +5143,10 @@ func (m *Manager) VerifyInference(ctx context.Context, id, model string) (*Auth,
 		return auth, errCtx
 	}
 	baseCtx = m.WithAuthTransport(baseCtx, auth)
+	baseCtx = m.withIsolatedCodexFingerprintExecution(baseCtx, auth)
+	if cliproxyexecutor.CodexFingerprintOperationFromContext(baseCtx) != nil {
+		opts.Metadata[cliproxyexecutor.ExecutionSessionMetadataKey] = sessionID
+	}
 	execCtx := syncMetadataSessionToContext(m.newUpstreamAttemptContext(baseCtx), opts.Metadata)
 	executionSeq := m.nextExecutionSeq()
 
@@ -5179,6 +5237,7 @@ func (m *Manager) VerifyInference(ctx context.Context, id, model string) (*Auth,
 
 	for {
 		activeVerifyAuth.Store(auth)
+		execCtx = m.withCodexFingerprintExecution(execCtx, auth)
 		streamRes, errStream := executor.ExecuteStream(verifyRefreshCtx(execCtx), auth, req, opts)
 		syncVerifyAuth()
 		if errStream != nil {

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/MoeForge/moego/json"
@@ -37,7 +36,6 @@ type websocketToolOutputSession struct {
 }
 
 type responsesWebsocketToolCacheTurn struct {
-	selected    atomic.Pointer[codexFallbackAttempt]
 	sessionKey  string
 	outputs     map[string]json.RawMessage
 	outputOrder []string
@@ -172,6 +170,18 @@ func websocketDownstreamSessionKey(req *http.Request) string {
 	return ""
 }
 
+// The logical key is client supplied. Prefix it with the authenticated caller
+// scope, or the server-issued socket ID when no principal is available.
+func websocketToolCacheOwnerKey(logical, callerScope, socketID string) string {
+	if logical == "" {
+		return ""
+	}
+	if callerScope != "" {
+		return "caller:" + callerScope + ":" + logical
+	}
+	return "socket:" + socketID + ":" + logical
+}
+
 type websocketToolSessionRefCounter struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -250,11 +260,7 @@ func newResponsesWebsocketToolCacheTurn(sessionKey string) *responsesWebsocketTo
 }
 
 func (t *responsesWebsocketToolCacheTurn) recordResponse(payload []byte) {
-	if t == nil || t.sessionKey == "" || len(payload) == 0 {
-		return
-	}
-	if selected := t.selected.Load(); selected != nil {
-		selected.turn.recordResponse(payload)
+	if t == nil || len(payload) == 0 {
 		return
 	}
 	switch strings.TrimSpace(util.GetGJSONBytesNoCopy(payload, "type").String()) {

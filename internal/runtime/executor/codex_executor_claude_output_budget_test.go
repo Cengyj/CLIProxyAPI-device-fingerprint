@@ -79,6 +79,7 @@ func TestCodexClaudeOutputBudgetBoundariesAndPayloadRules(t *testing.T) {
 		from    sdktranslator.Format
 		payload config.PayloadConfig
 		want    string
+		reject  bool
 	}{
 		{name: "one", field: `,"max_tokens":1`, want: "16"},
 		{name: "fifteen", field: `,"max_tokens":15`, want: "16"},
@@ -87,11 +88,9 @@ func TestCodexClaudeOutputBudgetBoundariesAndPayloadRules(t *testing.T) {
 		{name: "normal budget", field: `,"max_tokens":1024`, want: "1024"},
 		{name: "absent"},
 		{name: "fallback field", field: `,"max_output_tokens":1`, want: "16"},
-		{name: "zero remains invalid", field: `,"max_tokens":0`, want: "0"},
-		{name: "negative remains invalid", field: `,"max_tokens":-1`, want: "-1"},
-		// The Claude translator truncates 1.5 to the integer 1 before the executor
-		// sees it, so the translated payload carries a sub-minimum integer budget.
-		{name: "fractional input truncated by translator", field: `,"max_tokens":1.5`, want: "16"},
+		{name: "cache prewarming unsupported by Codex bridge", field: `,"max_tokens":0`, reject: true},
+		{name: "negative rejected before upstream", field: `,"max_tokens":-1`, reject: true},
+		{name: "fractional input rejected without truncation", field: `,"max_tokens":1.5`, reject: true},
 		{name: "non-numeric input", field: `,"max_tokens":"1"`},
 		{
 			name: "override matches normalized value", field: `,"max_tokens":1`, want: "8",
@@ -163,17 +162,28 @@ func TestCodexClaudeOutputBudgetBoundariesAndPayloadRules(t *testing.T) {
 					opts := cliproxyexecutor.Options{SourceFormat: from, Stream: stream}
 					auth := codexOAuthTestAuth(server.URL)
 					auth.ID = "codex-output-budget-test"
+					var errExecute error
 					if stream {
 						result, errStream := executor.ExecuteStream(context.Background(), auth, req, opts)
-						if errStream != nil {
-							t.Fatalf("ExecuteStream: %v", errStream)
-						}
-						for chunk := range result.Chunks {
-							if chunk.Err != nil {
-								t.Fatalf("stream chunk: %v", chunk.Err)
+						errExecute = errStream
+						if result != nil {
+							for chunk := range result.Chunks {
+								if chunk.Err != nil {
+									errExecute = chunk.Err
+								}
 							}
 						}
-					} else if _, errExecute := executor.Execute(context.Background(), auth, req, opts); errExecute != nil {
+					} else {
+						_, errExecute = executor.Execute(context.Background(), auth, req, opts)
+					}
+					if tc.reject {
+						assertCodexRound4BudgetRejection(t, errExecute)
+						if len(requests) != 0 {
+							t.Fatal("invalid budget reached upstream")
+						}
+						return
+					}
+					if errExecute != nil {
 						t.Fatalf("Execute: %v", errExecute)
 					}
 					body := <-requests

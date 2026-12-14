@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	neturl "net/url"
 	"runtime"
@@ -52,6 +51,13 @@ func translateCodexRequestPairWithUpdateIntentContext(ctx context.Context, from,
 		ctx = context.Background()
 	}
 	translate := func(raw []byte) ([]byte, bool, error) {
+		if from == sdktranslator.FormatOpenAI && to == sdktranslator.FormatCodex {
+			adapted, errTools := helps.CodexChatToolInput(ctx, raw)
+			if errTools != nil {
+				return nil, false, errTools
+			}
+			raw = adapted
+		}
 		if isCompat && from == sdktranslator.FormatClaude && to == sdktranslator.FormatCodex {
 			body, err := helps.TranslateRequestReturningError(ctx, nil, nil, from, to, model, raw, stream, true)
 			return body, false, err
@@ -83,6 +89,13 @@ func shouldPreserveFullCodexOpenAIInclude(ctx context.Context, auth *cliproxyaut
 	return !helps.IsChatGPTCodexBackendBaseURL(baseURL)
 }
 
+// shouldNormalizeCodexInputAudioToDataURL reports whether the target Codex
+// upstream is the ChatGPT Codex backend, which expects input_audio content
+// parts to use a sibling audio_url data URL instead of a nested input_audio object.
+func shouldNormalizeCodexInputAudioToDataURL(ctx context.Context, auth *cliproxyauth.Auth, baseURL string, headers http.Header) bool {
+	return !shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, headers)
+}
+
 // normalizeCodexOutputBudgetDoc raises small positive integer output budgets to the
 // Codex minimum. It judges the translated payload (max_output_tokens) rather than the
 // client payload so every source format and budget field (max_tokens,
@@ -90,18 +103,19 @@ func shouldPreserveFullCodexOpenAIInclude(ctx context.Context, auth *cliproxyaut
 // are missing, non-numeric, non-integral, or <= 0 are left untouched for the upstream
 // to reject. This runs before user payload rules so overrides and filters stay final.
 func normalizeCodexOutputBudgetDoc(doc *ojson.Doc) {
-	if doc == nil {
-		return
+	helps.NormalizeCodexMinimumOutputBudgetDoc(doc, codexMinOutputTokens)
+}
+
+func validateCodexTranslatedOutputBudgetDoc(doc *ojson.Doc, req cliproxyexecutor.Request, from sdktranslator.Format) error {
+	if errBudget := helps.ValidateCodexTranslatedOutputBudgetDoc(doc, req.Payload, from); errBudget != nil {
+		return statusErr{code: http.StatusBadRequest, msg: errBudget.Error()}
 	}
-	translated := doc.Get("max_output_tokens")
-	if translated.Type != ojson.Number {
-		return
-	}
-	tokens, errFloat := strconv.ParseFloat(translated.Raw, 64)
-	if errFloat != nil || tokens < 1 || tokens >= codexMinOutputTokens || tokens != math.Trunc(tokens) {
-		return
-	}
-	_ = doc.Set("max_output_tokens", codexMinOutputTokens)
+	return nil
+}
+
+// PrepareRequestContext inherits only Codex state owned by the prepared request.
+func (e *CodexExecutor) PrepareRequestContext(ctx, prepared context.Context) context.Context {
+	return helps.InheritCodexFingerprintHTTPRequest(ctx, prepared)
 }
 
 // PrepareRequest injects Codex credentials into the outgoing HTTP request.
@@ -109,16 +123,20 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
 	if req == nil {
 		return nil
 	}
-	apiKey, _ := codexCredsForRequest(req.Context(), auth, req.Header)
-	if codexUseSIWCForRequest(req.Context(), auth, req.Header) && req.URL != nil && req.URL.Scheme == "https" &&
+	sourceHeaders := helps.CodexFingerprintOriginalHTTPRequestHeaders(req)
+	apiKey, _ := codexCredsForRequest(req.Context(), auth, sourceHeaders)
+	if codexUseSIWCForRequest(req.Context(), auth, sourceHeaders) && req.URL != nil && req.URL.Scheme == "https" &&
 		req.URL.Host == "chatgpt.com" && req.URL.Path == "/backend-api/codex/alpha/search" {
 		// ChatGPT Alpha Search requires the original OAuth partition, not SIWC.
 		apiKey, _ = auth.Metadata["access_token"].(string)
 		if strings.TrimSpace(apiKey) == "" {
 			return statusErr{code: http.StatusUnauthorized, msg: "codex executor: original OAuth access_token is required for ChatGPT Alpha Search"}
 		}
-	} else if errSIWC := ensureCodexSIWCCredentialsForRequest(req.Context(), auth, apiKey, req.Header); errSIWC != nil {
+	} else if errSIWC := ensureCodexSIWCCredentialsForRequest(req.Context(), auth, apiKey, sourceHeaders); errSIWC != nil {
 		return errSIWC
+	}
+	if errFingerprint := helps.PrepareCodexFingerprintHTTPRequest(req, e.cfg, auth); errFingerprint != nil {
+		return errFingerprint
 	}
 	if strings.TrimSpace(apiKey) != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
@@ -129,7 +147,11 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
 	if auth != nil {
 		attrs = auth.Attributes
 	}
-	util.ApplyCustomHeadersFromAttrs(req, attrs)
+	if helps.CodexFingerprintFromContext(req.Context()) != nil {
+		util.ApplyCustomHeadersFromAttrs(req, attrs, sourceHeaders)
+	} else {
+		util.ApplyCustomHeadersFromAttrs(req, attrs)
+	}
 	alignCodexContentEncoding(req)
 	return nil
 }
@@ -142,11 +164,15 @@ func (e *CodexExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.Auth
 	if ctx == nil {
 		ctx = req.Context()
 	}
-	httpReq := req.WithContext(ctx)
+	httpReq := req.WithContext(helps.InheritCodexFingerprintHTTPRequest(ctx, req.Context()))
 	if err := e.PrepareRequest(httpReq, auth); err != nil {
 		return nil, err
 	}
-	httpClient := helps.NewUtlsHTTPClient(ctx, e.cfg, auth, 0)
+	httpClient, errClient := helps.NewCodexHTTPClient(httpReq.Context(), e.cfg, auth, true)
+	if errClient != nil {
+		return nil, errClient
+	}
+	helps.MarkCodexFingerprintHTTPRequestSent(httpReq.Context())
 	return httpClient.Do(httpReq)
 }
 
@@ -155,67 +181,49 @@ func (e *CodexExecutor) cacheHelper(ctx context.Context, from sdktranslator.Form
 	return e.cacheHelperDoc(ctx, from, url, req, doc, auth, headerSets...)
 }
 
+// Converted HTTP requests must not turn generate:false into a WebSocket warmup.
+func normalizeCodexHTTPOptionsDoc(doc *ojson.Doc, stream bool) {
+	_ = doc.Delete("generate")
+	_ = doc.Delete("prompt_cache_retention")
+	_ = doc.Delete("safety_identifier")
+	if stream {
+		if delivery := doc.Get("stream_options.reasoning_summary_delivery"); delivery.Exists() {
+			value := delivery.Value()
+			_ = doc.Delete("stream_options")
+			_ = doc.Set("stream_options.reasoning_summary_delivery", value)
+			return
+		}
+	}
+	_ = doc.Delete("stream_options")
+}
+
 func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.Format, url string, req cliproxyexecutor.Request, doc *ojson.Doc, auth *cliproxyauth.Auth, headerSets ...http.Header) (*http.Request, []byte, error) {
 	var headers http.Header
 	if len(headerSets) > 0 {
 		headers = headerSets[0]
 	}
-	var cache helps.CodexCache
-	identity := helps.CodexIdentity(ctx)
-	if identity.Projects() {
-		identity.ApplyCache(doc)
-		if err := identity.ProjectBody(doc); err != nil {
-			return nil, nil, err
-		}
-	} else if sourceFormatEqual(from, sdktranslator.FormatClaude) {
-		modelName := ""
-		if doc != nil {
-			modelName = strings.TrimSpace(doc.Get("model").String())
-		}
-		if modelName == "" {
-			modelName = thinking.ParseSuffix(req.Model).ModelName
-		}
-		cached, ok, errCache := helps.ClaudeCodePromptCache(ctx, modelName, req.Payload, headers)
-		if errCache != nil {
-			return nil, nil, errCache
-		}
-		if ok {
-			cache = cached
-		}
-	} else if sourceFormatEqual(from, sdktranslator.FormatOpenAIResponse) {
-		promptCacheKey := ojson.GetBytesNoCopy(req.Payload, "prompt_cache_key")
-		if promptCacheKey.Exists() {
-			cache.ID = strings.Clone(promptCacheKey.String())
-		}
-	} else if sourceFormatEqual(from, sdktranslator.FormatOpenAI) {
-		if promptCacheKey := ojson.GetBytesNoCopy(req.Payload, "prompt_cache_key"); promptCacheKey.Exists() {
-			cache.ID = strings.Clone(strings.TrimSpace(promptCacheKey.String()))
-		}
-		if cache.ID == "" {
-			cache.ID = helps.ProviderSessionUUID("codex", req.Metadata)
-		}
-		if cache.ID == "" {
-			if apiKey := strings.TrimSpace(helps.APIKeyFromContext(ctx)); apiKey != "" {
-				cache.ID = uuid.NewSHA1(uuid.NameSpaceOID, []byte("cli-proxy-api:codex:prompt-cache:"+apiKey)).String()
-			}
-		}
-	}
-	if cache.ID == "" && !identity.Projects() {
-		cache.ID = helps.ProviderSessionUUID("codex", req.Metadata)
-	}
-
-	if cache.ID != "" {
-		helps.SetStringIfDifferentDoc(doc, "prompt_cache_key", cache.ID)
+	cache, errCache := helps.PrepareCodexPromptCache(ctx, helps.CodexCacheHTTP, from, req, headers, doc)
+	if errCache != nil {
+		return nil, nil, errCache
 	}
 	helps.SanitizeCodexInputItemIDsDoc(doc)
+	if cache.Enabled {
+		endpoint := helps.CodexHTTPDestination(url, codexUseSIWCForRequest(ctx, auth, headers))
+		if errFingerprint := helps.ApplyCodexFingerprintBody(ctx, doc, endpoint == helps.CodexResponses, cache.Automatic); errFingerprint != nil {
+			return nil, nil, errFingerprint
+		}
+		if errEndpoint := helps.PrepareCodexEndpointBody(ctx, doc, endpoint); errEndpoint != nil {
+			return nil, nil, errEndpoint
+		}
+		ctx = helps.WithCodexFingerprintCorrelation(ctx, cache.ID)
+	}
 	helps.FinalizePayloadDoc(ctx, doc)
+	if errBudget := validateCodexTranslatedOutputBudgetDoc(doc, req, from); errBudget != nil {
+		return nil, nil, errBudget
+	}
 	var rawJSON []byte
 	if doc != nil {
 		rawJSON = doc.Bytes()
-	}
-	ctx, err := identity.CheckHTTPBody(ctx, rawJSON)
-	if err != nil {
-		return nil, nil, err
 	}
 	if errMarker := helps.ValidateCodexSessionInstructionMarker(rawJSON, from); errMarker != nil {
 		return nil, nil, errMarker
@@ -248,11 +256,7 @@ func (e *CodexExecutor) cacheHelperDoc(ctx context.Context, from sdktranslator.F
 	if httpReq.Header.Get("Accept-Encoding") == "" {
 		httpReq.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
 	}
-	if identity.Projects() {
-		for name, values := range identity.CacheHeaders() {
-			httpReq.Header[name] = values
-		}
-	} else if cache.ID != "" {
+	if cache.ID != "" {
 		httpReq.Header.Set("Session-Id", cache.ID)
 	}
 	return httpReq, rawJSON, nil
@@ -343,10 +347,9 @@ func decodeCodexUpstreamResponse(resp *http.Response) error {
 }
 
 // doCodexRequest retries a rejected zstd body once without rerunning payload rules.
-func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte, prepareHeaders func(*http.Request), responseReady func(*http.Response)) (*http.Response, error) {
+func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte, prepareHeaders func(*http.Request), responseReady func(*http.Response), headerFinalizers ...func(*http.Request) error) (*http.Response, error) {
 	alignCodexContentEncoding(req)
 	compressed := req.Header.Get("Content-Encoding") == "zstd"
-	observation := helps.CodexHTTPThread(req)
 	resp, errDo := client.Do(req)
 	if errDo != nil {
 		return nil, errDo
@@ -358,9 +361,6 @@ func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte,
 		return nil, errDecode
 	}
 	if !compressed || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnsupportedMediaType) {
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			observation.Commit(req.Context(), helps.CodexHandshake{})
-		}
 		return resp, nil
 	}
 	if errClose := resp.Body.Close(); errClose != nil {
@@ -372,10 +372,15 @@ func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte,
 	}
 	plainReq.Header = req.Header.Clone()
 	plainReq.Header.Del("Content-Encoding")
-	// A device attempt already has the exact finalized headers, including
-	// its random session fallback and any explicit operator overrides.
-	if !helps.CodexIdentity(req.Context()).Projects() {
+	// The clone already owns the final headers of the rejected attempt. Only
+	// transport encoding changes; repeating semantic projection would rehash IDs.
+	if snapshot := helps.CodexFingerprintFromContext(req.Context()); snapshot == nil || snapshot.IdentityProfile != helps.CodexFingerprintIdentityProfile {
 		prepareHeaders(plainReq)
+		for _, finalize := range headerFinalizers {
+			if err := finalize(plainReq); err != nil {
+				return nil, err
+			}
+		}
 	}
 	alignCodexContentEncoding(plainReq)
 	resp, errDo = client.Do(plainReq)
@@ -387,9 +392,6 @@ func doCodexRequest(client *http.Client, req *http.Request, upstreamBody []byte,
 	}
 	if errDecode := decodeCodexUpstreamResponse(resp); errDecode != nil {
 		return nil, errDecode
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		observation.Commit(req.Context(), helps.CodexHandshake{})
 	}
 	return resp, nil
 }
@@ -404,7 +406,7 @@ func applyCodexHeaders(r *http.Request, auth *cliproxyauth.Auth, token string, s
 	applyCodexHeadersWithSIWC(r, auth, codexUseSIWCForRequest(r.Context(), auth, ginHeaders), token, stream, cfg, ginHeaders)
 }
 
-// applyModelHeaderOverrides forces models.json config.override_header onto upstream headers.
+// Return the same model settings for reapplying explicit values after projection.
 func applyModelHeaderOverrides(headers http.Header, modelName string) map[string]string {
 	if headers == nil {
 		return nil
@@ -581,7 +583,7 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Beta-Features", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "Version", "")
-	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Turn-Metadata", "")
+	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Turn-Metadata", helps.CodexTurnMetadataDefault(r.Context(), ginHeaders))
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Turn-State", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Client-Request-Id", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Window-Id", "")
@@ -618,7 +620,6 @@ func applyCodexHeadersWithSIWC(r *http.Request, auth *cliproxyauth.Auth, useSIWC
 	if auth != nil {
 		attrs = auth.Attributes
 	}
-	helps.CodexIdentity(r.Context()).ApplyHeaders(r.Header, ginHeaders)
 	util.ApplyCustomHeadersFromAttrs(r, attrs, ginHeaders)
 	applyCodexCloakingHeaders(r.Header, cfg, auth)
 }
@@ -889,16 +890,17 @@ func ensureImageGenerationToolDoc(doc *ojson.Doc, baseModel string, auth *clipro
 		return false
 	}
 	modelName := strings.TrimSpace(thinking.ParseSuffix(baseModel).ModelName)
+	docModelName := strings.TrimSpace(thinking.ParseSuffix(doc.Get("model").String()).ModelName)
 	if modelName == "" {
-		modelName = strings.TrimSpace(thinking.ParseSuffix(doc.Get("model").String()).ModelName)
+		modelName = docModelName
+	}
+	if helps.CodexModelSkipsAutoImageGeneration(modelName) || (docModelName != "" && docModelName != modelName && helps.CodexModelSkipsAutoImageGeneration(docModelName)) {
+		return false
 	}
 	if isCodexResponsesLiteRequestForAuthDoc(doc, modelName, auth, headers) {
 		return false
 	}
 	if isCodexResponsesLiteModel(modelName) && codexRequestHasReasoningForHostedImageDoc(doc, baseModel) {
-		return false
-	}
-	if strings.HasSuffix(strings.ToLower(modelName), "spark") {
 		return false
 	}
 	return appendImageGenerationToolDoc(doc)

@@ -35,9 +35,11 @@ func newInFlightTracker() *inFlightTracker {
 
 // inFlightScope represents one tracked execution until its end is called.
 type inFlightScope struct {
-	tracker  *inFlightTracker
-	provider string
-	done     sync.Once
+	tracker              *inFlightTracker
+	provider             string
+	done                 sync.Once
+	fingerprintMu        sync.Mutex
+	fingerprintOperation *cliproxyexecutor.CodexFingerprintOperation
 }
 
 // setProvider updates the provider attribution of an in-flight scope without

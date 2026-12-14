@@ -28,10 +28,20 @@ type localWebsocketTurnTracker struct {
 
 // WithDownstreamWebsocket marks the current request as coming from a downstream websocket connection.
 func WithDownstreamWebsocket(ctx context.Context) context.Context {
+	if DownstreamWebsocket(ctx) {
+		return ctx
+	}
+	return WithDownstreamWebsocketSession(ctx, "")
+}
+
+// WithDownstreamWebsocketSession records the owner ID created for this socket.
+// A logical execution session supplied independently by an SDK caller has no
+// such transport ownership.
+func WithDownstreamWebsocketSession(ctx context.Context, socketID string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, downstreamWebsocketContextKey{}, true)
+	return context.WithValue(ctx, downstreamWebsocketContextKey{}, socketID)
 }
 
 // DownstreamWebsocket reports whether the current request originates from a downstream websocket connection.
@@ -39,9 +49,17 @@ func DownstreamWebsocket(ctx context.Context) bool {
 	if ctx == nil {
 		return false
 	}
-	raw := ctx.Value(downstreamWebsocketContextKey{})
-	enabled, ok := raw.(bool)
-	return ok && enabled
+	_, present := ctx.Value(downstreamWebsocketContextKey{}).(string)
+	return present
+}
+
+// DownstreamWebsocketSessionID is empty for unbound or detached transports.
+func DownstreamWebsocketSessionID(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	socketID, _ := ctx.Value(downstreamWebsocketContextKey{}).(string)
+	return socketID
 }
 
 // WithoutWebsocketTransport returns a child context detached from outer downstream
@@ -51,7 +69,7 @@ func WithoutWebsocketTransport(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx = context.WithValue(ctx, downstreamWebsocketContextKey{}, false)
+	ctx = context.WithValue(ctx, downstreamWebsocketContextKey{}, nil)
 	ctx = context.WithValue(ctx, requireUpstreamWebsocketContextKey{}, false)
 	ctx = context.WithValue(ctx, websocketInputKey{}, nil)
 	ctx = context.WithValue(ctx, localWebsocketTurnTrackerContextKey{}, nil)

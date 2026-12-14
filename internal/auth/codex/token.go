@@ -64,6 +64,14 @@ var syncTempCredentialFile = func(tmpFile *os.File) error {
 
 // WriteJSONFileAtomic writes data as JSON to authFilePath atomically via a temporary file in the same directory.
 func WriteJSONFileAtomic(authFilePath string, data map[string]any) error {
+	raw, errMarshal := json.Marshal(data)
+	if errMarshal != nil {
+		return fmt.Errorf("failed to marshal token data: %w", errMarshal)
+	}
+	return writeCredentialBytesAtomic(authFilePath, raw)
+}
+
+func writeCredentialBytesAtomic(authFilePath string, raw []byte) error {
 	dir := filepath.Dir(authFilePath)
 	tmpFile, errTmp := os.CreateTemp(dir, filepath.Base(authFilePath)+".tmp.*")
 	if errTmp != nil {
@@ -80,11 +88,6 @@ func WriteJSONFileAtomic(authFilePath string, data map[string]any) error {
 	if errChmod := tmpFile.Chmod(0o600); errChmod != nil {
 		_ = tmpFile.Close()
 		return fmt.Errorf("failed to chmod temp credential file: %w", errChmod)
-	}
-	raw, errMarshal := json.Marshal(data)
-	if errMarshal != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("failed to marshal token data: %w", errMarshal)
 	}
 	if _, errWrite := tmpFile.Write(raw); errWrite != nil {
 		_ = tmpFile.Close()
@@ -175,6 +178,7 @@ func MergeWithDiskMap(diskMap, incomingMap map[string]any) map[string]any {
 	if _, exists := diskMap["siwc"]; !exists && len(diskMap) > 0 {
 		delete(merged, "siwc")
 	}
+	preserveFingerprintSeed(diskMap, merged)
 	return merged
 }
 
@@ -230,6 +234,7 @@ func MergeCodexCredentialsFromDisk(diskMap, incomingMetadata map[string]any) map
 			merged["use_siwc"] = value
 		}
 	}
+	preserveFingerprintSeed(diskMap, merged)
 	return merged
 }
 
@@ -264,6 +269,8 @@ type CodexTokenStorage struct {
 	ReplaceCredentials bool `json:"-"`
 	// RefreshPatch updates only refreshed partitions during a direct storage save.
 	RefreshPatch *CredentialRefreshPatch `json:"-"`
+	// PreserveFingerprintConfiguration marks a runtime save with no operator edits.
+	PreserveFingerprintConfiguration bool `json:"-"`
 
 	// Metadata holds arbitrary key-value pairs injected via hooks.
 	// It is not exported to JSON directly to allow flattening during serialization.
@@ -286,6 +293,11 @@ func (ts *CodexTokenStorage) SaveTokenToFile(authFilePath string) error {
 		if errMerge != nil {
 			return fmt.Errorf("failed to merge metadata: %w", errMerge)
 		}
+		if !ts.PreserveFingerprintConfiguration {
+			if errFingerprint := ValidateFingerprintMetadata(data); errFingerprint != nil {
+				return fmt.Errorf("invalid Codex fingerprint configuration: %w", errFingerprint)
+			}
+		}
 
 		existingBytes, errRead := os.ReadFile(authFilePath)
 		if errRead != nil && !os.IsNotExist(errRead) {
@@ -297,7 +309,12 @@ func (ts *CodexTokenStorage) SaveTokenToFile(authFilePath string) error {
 				return fmt.Errorf("invalid existing credential JSON")
 			}
 			if ts.RefreshPatch != nil {
-				return WriteJSONFileAtomic(authFilePath, ts.RefreshPatch.Apply(diskMap))
+				return WriteJSONFileAtomic(authFilePath, FingerprintSaveValues(existingBytes, diskMap, ts.RefreshPatch.Apply(diskMap)))
+			}
+			if ts.PreserveFingerprintConfiguration {
+				if errPreserve := PreserveFingerprintRuntimeConfiguration(diskMap, data); errPreserve != nil {
+					return errPreserve
+				}
 			}
 			merged := MergeWithDiskMap(diskMap, data)
 			if ts.ReplaceCredentials {
@@ -307,7 +324,7 @@ func (ts *CodexTokenStorage) SaveTokenToFile(authFilePath string) error {
 					}
 				}
 			}
-			data = merged
+			data = FingerprintSaveValues(existingBytes, diskMap, merged)
 		}
 
 		return WriteJSONFileAtomic(authFilePath, data)

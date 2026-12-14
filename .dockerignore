@@ -20,10 +20,15 @@ auths
 logs
 conv
 config.yaml
+.env
+codex-fingerprint-lab
+static
+web/codex-panel/dist/management.html
+cli-proxy-api
+test-output
 
 # Development/editor
 bin
-web/codex-panel/dist
 .vscode
 .claude
 .codex

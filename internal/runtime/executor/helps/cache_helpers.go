@@ -34,7 +34,6 @@ func startCodexCacheCleanup() {
 		defer ticker.Stop()
 		for range ticker.C {
 			purgeExpiredCodexCache()
-			codexThreads.purge(time.Now())
 		}
 	}()
 }

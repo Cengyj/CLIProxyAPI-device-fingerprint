@@ -38,7 +38,7 @@ func ConvertOpenAIResponsesRequestToCodex(modelName string, inputRawJSON []byte,
 	if maxOutputTokens := ojson.GetBytesNoCopy(rawJSON, "max_output_tokens"); !maxOutputTokens.Exists() || maxOutputTokens.Type == ojson.Null {
 		for _, path := range []string{"max_completion_tokens", "max_tokens"} {
 			if v := ojson.GetBytesNoCopy(rawJSON, path); v.Type == ojson.Number {
-				_ = ensureDoc().Set("max_output_tokens", v.Int())
+				_ = ensureDoc().SetRaw("max_output_tokens", v.Raw)
 				break
 			}
 		}

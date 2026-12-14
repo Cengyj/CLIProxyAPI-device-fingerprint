@@ -475,10 +475,12 @@ func (m *Manager) wrapStreamResultWithCancelAndAuthResolver(ctx context.Context,
 					poolModel = resultModel
 				}
 				chunk.Err = m.AnnotateMidStreamOverloadRetryAfter(ctx, poolProviders, poolModel, opts, active.ID, chunk.Err)
-				if okAction && !isRequestTerminatedError(chunk.Err) && !isRequestStopError(chunk.Err) && !isAntigravityTerminalPolicyStopError(provider, chunk.Err) {
+				if okAction && !isRequestTerminatedError(chunk.Err) {
 					if isRequestScopedStop(action, okAction) {
-						chunk.Err = wrapRequestStopError(chunk.Err)
-					} else {
+						if !isRequestStopError(chunk.Err) && !isAntigravityTerminalPolicyStopError(provider, chunk.Err) {
+							chunk.Err = wrapRequestStopError(chunk.Err)
+						}
+					} else if shouldWrapRequestScopedContinueError(provider, chunk.Err, action, okAction) {
 						chunk.Err = wrapRequestScopedContinueError(chunk.Err)
 					}
 				}
@@ -1018,6 +1020,9 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 	}
 	executor = executorForAuth(executor, auth)
 	baseCtx := contextWithRequestedModelAlias(ctx, opts, routeModel)
+	// Allocate only for the already-selected enabled OAuth credential, and
+	// carry that operation through every transport/bootstrap refresh attempt.
+	baseCtx = m.withCodexFingerprintExecution(baseCtx, auth)
 	var lastErr error
 	var upstreamErr error
 	didRefreshOnUnauthorized := false
@@ -1149,6 +1154,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 		var streamResult *cliproxyexecutor.StreamResult
 		errStream := errIntercept
 		if errStream == nil {
+			attemptCtx = m.withCodexFingerprintExecution(attemptCtx, auth)
 			streamResult, errStream = executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
 		}
 		syncActiveAuth()
@@ -1176,7 +1182,6 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 				}
 				if okRefresh {
 					preRefreshStreamErr = errStream
-					execCtx = withCodexRefreshSource(execCtx, auth, execOpts)
 					auth = refreshed
 					publishSelectedAuthMetadata(execOpts.Metadata, auth)
 					didRefreshOnUnauthorized = true
@@ -1186,8 +1191,8 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 					accessToken = authAccessTokenForRequest(execCtx, auth, execOpts.Headers)
 					attemptCtx = startAttempt(execCtx)
 					startRetry := time.Now()
+					attemptCtx = m.withCodexFingerprintExecution(attemptCtx, auth)
 					streamResult, errStream = executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
-					releaseCodexRefreshSource(execCtx)
 					syncActiveAuth()
 					errStream = markUpstreamExecutionAttemptFromContext(attemptCtx, errStream)
 					if !executorReportsAntigravityBusinessAttempt(executor) && (errStream == nil || hasUpstreamExecutionAttempt(errStream)) {
@@ -1230,7 +1235,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 			applyRequestScopedActionToResult(errStream, action, okAction, &result)
 			m.recordExecutionResult(execCtx, result, auth, ephemeralResult)
 			errStream = annotateTrustedRetryAfterByHint(errStream)
-			if okAction && !isRequestStopError(errStream) && !isAntigravityTerminalPolicyStopError(provider, errStream) && !isRequestScopedStop(action, okAction) {
+			if shouldWrapRequestScopedContinueError(provider, errStream, action, okAction) {
 				errStream = wrapRequestScopedContinueError(errStream)
 			}
 			if hasUpstreamExecutionAttempt(errStream) {
@@ -1288,7 +1293,6 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 				if okRefresh {
 					preRefreshBootstrapErr = bootstrapErr
 					preRefreshBootstrapHeaders = streamResult.Headers
-					execCtx = withCodexRefreshSource(execCtx, auth, execOpts)
 					auth = refreshed
 					publishSelectedAuthMetadata(execOpts.Metadata, auth)
 					didRefreshOnUnauthorized = true
@@ -1298,8 +1302,8 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 					accessToken = authAccessTokenForRequest(execCtx, auth, execOpts.Headers)
 					attemptCtx = startAttempt(execCtx)
 					startRetry := time.Now()
+					attemptCtx = m.withCodexFingerprintExecution(attemptCtx, auth)
 					retryStream, retryErr := executor.ExecuteStream(attemptCtx, auth, execReq, execOpts)
-					releaseCodexRefreshSource(execCtx)
 					syncActiveAuth()
 					retryErr = markUpstreamExecutionAttemptFromContext(attemptCtx, retryErr)
 					retryStream, retryErr = validateStreamResult(retryStream, retryErr)
@@ -1361,6 +1365,9 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 				applyRequestScopedActionToResult(bootstrapErr, action, okAction, &result)
 				m.recordExecutionResult(execCtx, result, auth, ephemeralResult)
 				bootstrapErr = annotateTrustedRetryAfterByHint(bootstrapErr)
+				if shouldWrapRequestScopedContinueError(provider, bootstrapErr, action, okAction) {
+					bootstrapErr = wrapRequestScopedContinueError(bootstrapErr)
+				}
 				if isRequestStopError(bootstrapErr) {
 					headerErr := newStreamHeaderError(bootstrapErr, streamResult.Headers)
 					syncPreferredUpstreamError(&upstreamErr, headerErr)

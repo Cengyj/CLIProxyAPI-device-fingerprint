@@ -315,9 +315,9 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	if bundled := managementasset.BundledPanelPath(cfg); bundled != "" {
+	if panel := managementasset.BundledPanel(cfg); panel != nil {
 		c.Header("Cache-Control", "no-cache")
-		c.File(bundled)
+		c.FileFromFS(managementasset.ManagementFileName, panel)
 		return
 	}
 	filePath := managementasset.FilePath(s.configFilePath)

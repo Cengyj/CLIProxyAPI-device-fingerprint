@@ -116,6 +116,11 @@ func (e *CodexExecutor) shouldCompactCompatResponsesTrigger(isCompat bool, req c
 }
 
 func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	ctxFingerprint, errFingerprint := helps.PrepareCodexFingerprint(ctx, e.cfg, auth, req, opts)
+	if errFingerprint != nil {
+		return resp, errFingerprint
+	}
+	ctx = ctxFingerprint
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	ctx = helps.WithCodexCommentaryPolicy(ctx, e.cfg)
 	if opts.Alt == "responses/compact" {
@@ -147,11 +152,6 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		baseURL = "https://chatgpt.com/backend-api/codex"
 	}
 
-	useSIWC := codexUseSIWCForRequest(ctx, auth, opts.Headers)
-	ctx, err = helps.WithCodexIdentity(ctx, e.cfg, auth, useSIWC, &req, &opts, false)
-	if err != nil {
-		return resp, err
-	}
 	reporter := helps.NewExecutorUsageReporter(ctx, e, baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
 
@@ -174,6 +174,10 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		originalTranslated = helps.PreserveCodexOpenAIResponsesInclude(originalTranslated, originalPayload, from)
 		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
 	}
+	if shouldNormalizeCodexInputAudioToDataURL(ctx, auth, baseURL, opts.Headers) {
+		originalTranslated = helps.NormalizeCodexInputAudio(originalTranslated)
+		helps.NormalizeCodexInputAudioDoc(doc)
+	}
 	normalizeCodexOutputBudgetDoc(doc)
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 
@@ -185,10 +189,8 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 	helps.SetBoolIfDifferentDoc(doc, "stream", true)
 	_ = doc.Delete("previous_response_id")
-	_ = doc.Delete("generate")
-	_ = doc.Delete("prompt_cache_retention")
-	_ = doc.Delete("safety_identifier")
-	_ = doc.Delete("stream_options")
+	normalizeCodexHTTPOptionsDoc(doc, false)
+	useSIWC := codexUseSIWCForRequest(ctx, auth, opts.Headers)
 	instructionsResult := ojson.GetBytesNoCopy(req.Payload, "instructions")
 	hasExplicitInstructions := instructionsResult.Exists() && strings.TrimSpace(instructionsResult.String()) != ""
 	isCompactionSummary := codexCompactionSummaryFromContext(ctx)
@@ -202,7 +204,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 			if strings.TrimSpace(checkModel) == "" {
 				checkModel = baseModel
 			}
-			ensureImageGenerationToolDoc(doc, checkModel, auth, opts.Headers)
+			if helps.CodexAllowsHostedImageDefault(ctx, req.Payload) {
+				ensureImageGenerationToolDoc(doc, checkModel, auth, opts.Headers)
+			}
 			if !codexAuthUsesAPIKey(auth) {
 				normalizeCodexImageGenerationToolsDoc(doc)
 			}
@@ -244,7 +248,8 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		alignCodexContentEncoding(request)
 	}
 	prepareHeaders(httpReq)
-	if errHeaders := helps.CodexIdentity(ctx).CheckHeaders(httpReq.Header); errHeaders != nil {
+	finalizeHeaders := helps.CodexHTTPHeaderFinalizer(auth, opts.Headers, upstreamModel, helps.CodexHTTPDestination(url, useSIWC), doc)
+	if errHeaders := finalizeHeaders(httpReq); errHeaders != nil {
 		return resp, errHeaders
 	}
 	if errValidate := helps.ValidateCodexHostedImageGenerationDoc(doc, httpReq.Header, e.cfg, !useSIWC && !codexAuthUsesAPIKey(auth)); errValidate != nil {
@@ -267,9 +272,12 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		AuthType:  authType,
 		AuthValue: authValue,
 	})
-	httpClient := helps.NewUtlsHTTPClient(ctx, e.cfg, auth, 0)
+	httpClient, errClient := helps.NewCodexHTTPClient(ctx, e.cfg, auth, true)
+	if errClient != nil {
+		return resp, errClient
+	}
 	httpClient = reporter.TrackHTTPClient(httpClient)
-	httpResp, err := doCodexRequest(httpClient, httpReq, upstreamBody, prepareHeaders, nil)
+	httpResp, err := doCodexRequest(httpClient, httpReq, upstreamBody, prepareHeaders, nil, finalizeHeaders)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
@@ -449,7 +457,7 @@ func (e *CodexExecutor) executeCodexResponsesCompaction(ctx context.Context, aut
 	summaryOpts.ResponseFormat = sdktranslator.FormatOpenAIResponse
 	summaryOpts.CompactionHooks = nil
 
-	return e.Execute(withCodexCompactionSummary(ctx, e.Identifier(), baseModel, opts, decision), auth, summaryReq, summaryOpts)
+	return e.Execute(withCodexCompactionSummary(helps.WithCodexFingerprintSuboperation(ctx, "compaction-summary"), e.Identifier(), baseModel, opts, decision), auth, summaryReq, summaryOpts)
 }
 
 func (e *CodexExecutor) executeCodexResponsesCompactionStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
@@ -478,6 +486,11 @@ func (e *CodexExecutor) executeCodexResponsesCompactionStream(ctx context.Contex
 }
 
 func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	ctxFingerprint, errFingerprint := helps.PrepareCodexFingerprint(ctx, e.cfg, auth, req, opts)
+	if errFingerprint != nil {
+		return resp, errFingerprint
+	}
+	ctx = ctxFingerprint
 	if errExpand := helps.ExpandRecognizedResponsesCompactionCapsulesWithContext(ctx, &req, &opts, e.Identifier()); errExpand != nil {
 		return resp, compactionExpandError(errExpand)
 	}
@@ -491,11 +504,6 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		baseURL = "https://chatgpt.com/backend-api/codex"
 	}
 
-	useSIWC := codexUseSIWCForRequest(ctx, auth, opts.Headers)
-	ctx, err = helps.WithCodexIdentity(ctx, e.cfg, auth, useSIWC, &req, &opts, false)
-	if err != nil {
-		return resp, err
-	}
 	reporter := helps.NewExecutorUsageReporter(ctx, e, baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
 
@@ -516,6 +524,10 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
 
 	doc := ojson.NewDoc(body)
+	if shouldNormalizeCodexInputAudioToDataURL(ctx, auth, baseURL, opts.Headers) {
+		originalTranslated = helps.NormalizeCodexInputAudio(originalTranslated)
+		helps.NormalizeCodexInputAudioDoc(doc)
+	}
 	if err = helps.ApplyRequestThinkingDoc(doc, req, opts, from.String(), to.String(), e.Identifier(), updatesChanged); err != nil {
 		return resp, err
 	}
@@ -523,7 +535,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	ctx = helps.WithPayloadFinalizer(ctx, helps.NewPayloadFinalizer(e.cfg, e.Identifier(), baseModel, to.String(), "", originalTranslated, req, opts, auth))
 	helps.SetStringIfDifferentDoc(doc, "model", baseModel)
 	_ = doc.Delete("stream")
-	if !useSIWC {
+	if !codexUseSIWCForRequest(ctx, auth, opts.Headers) {
 		normalizeCodexInstructionsDoc(doc, helps.IsNativeCodexRequest(req.Payload, opts))
 	} else {
 		instructionsResult := ojson.GetBytesNoCopy(req.Payload, "instructions")
@@ -551,7 +563,8 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		alignCodexContentEncoding(request)
 	}
 	prepareHeaders(httpReq)
-	if errHeaders := helps.CodexIdentity(ctx).CheckHeaders(httpReq.Header); errHeaders != nil {
+	finalizeHeaders := helps.CodexHTTPHeaderFinalizer(auth, opts.Headers, baseModel, helps.CodexHTTPDestination(url, codexUseSIWCForRequest(ctx, auth, opts.Headers)), doc)
+	if errHeaders := finalizeHeaders(httpReq); errHeaders != nil {
 		return resp, errHeaders
 	}
 	var authID, authLabel, authType, authValue string
@@ -571,9 +584,12 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		AuthType:  authType,
 		AuthValue: authValue,
 	})
-	httpClient := helps.NewUtlsHTTPClient(ctx, e.cfg, auth, 0)
+	httpClient, errClient := helps.NewCodexHTTPClient(ctx, e.cfg, auth, true)
+	if errClient != nil {
+		return resp, errClient
+	}
 	httpClient = reporter.TrackHTTPClient(httpClient)
-	httpResp, err := doCodexRequest(httpClient, httpReq, upstreamBody, prepareHeaders, nil)
+	httpResp, err := doCodexRequest(httpClient, httpReq, upstreamBody, prepareHeaders, nil, finalizeHeaders)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err

@@ -42,8 +42,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 	input <-chan cliproxyexecutor.WebsocketInput, initial *codexWebsocketPrepared,
 	initialReporter *helps.UsageReporter, effortUpdate string, headers http.Header, unlock func(),
 ) *cliproxyexecutor.StreamResult {
-	ctx = initial.identity.DuplexContext(ctx)
-	identity := helps.CodexIdentity(ctx)
 	streamCtx, cancel := context.WithCancel(ctx)
 	// Duplex successors bypass dispatch, including automatic steering responses.
 	// Reader usage reporting uses ctx so post-cancel failure publishing still has
@@ -174,13 +172,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			cancel()
 		}
 		fail := func(err error) { failWithClassification(err, false) }
-		checkCredential := func() bool {
-			if err := identity.CheckLive(streamCtx, e.cfg, auth, req, opts); err != nil {
-				fail(err)
-				return false
-			}
-			return true
-		}
 		emitDuplexError := func(status int, errType, code, param, message, eventID string) bool {
 			errBody := map[string]string{
 				"type":    errType,
@@ -324,7 +315,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				return false
 			}
 		}
-		interceptTurnPayload := func(payload []byte, baseHeaders http.Header, observe func(cliproxyexecutor.RequestAfterAuthInterceptResponse)) ([]byte, http.Header, bool, bool) {
+		interceptTurnPayload := func(payload []byte, baseHeaders http.Header) ([]byte, http.Header, bool, bool) {
 			if opts.RequestBeforeAuthInterceptor == nil && opts.RequestAfterAuthInterceptor == nil {
 				return payload, baseHeaders, true, true
 			}
@@ -343,9 +334,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			if opts.RequestBeforeAuthInterceptor != nil {
 				resp := opts.RequestBeforeAuthInterceptor(streamCtx, interceptReq)
-				if observe != nil {
-					observe(resp)
-				}
 				curHeaders = finalBeforeHeaders(curHeaders, resp.Headers, resp.ClearHeaders)
 				if len(resp.Body) > 0 {
 					payload = resp.Body
@@ -359,9 +347,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			if opts.RequestAfterAuthInterceptor != nil {
 				interceptReq.ToFormat = sdktranslator.FromString("codex")
 				resp := opts.RequestAfterAuthInterceptor(streamCtx, interceptReq)
-				if observe != nil {
-					observe(resp)
-				}
 				curHeaders = mergeAfterHeaders(curHeaders, resp.Headers, resp.ClearHeaders)
 				if len(resp.Body) > 0 {
 					payload = resp.Body
@@ -409,17 +394,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			var turnHeaders http.Header
 			var allowed, keepOpen bool
-			turnCtx := streamCtx
-			payload, turnHeaders, allowed, keepOpen = interceptTurnPayload(payload, opts.Headers, func(update cliproxyexecutor.RequestAfterAuthInterceptResponse) {
-				turnCtx = identity.WithThreadIntercept(turnCtx, update)
-			})
+			payload, turnHeaders, allowed, keepOpen = interceptTurnPayload(payload, opts.Headers)
 			if !allowed {
 				return keepOpen
-			}
-			turnOpts := opts
-			turnOpts.Headers = turnHeaders
-			if !identity.MatchesTurn(streamCtx, e.cfg, auth, req, turnOpts) {
-				return rejectPreviousResponseNotFound(eventID)
 			}
 			model = req.Model
 			if model == "" {
@@ -478,6 +455,16 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			nextReq.Payload = payload
 			nextOpts.OriginalRequest = payload
 			nextOpts.Headers = turnHeaders
+			nextFingerprintCtx := helps.NewCodexFingerprintTurn(writerFollowupCtx)
+			nextFingerprintMode, _ := cliproxyauth.ResolveCodexFingerprintMode(e.cfg, auth)
+			if initial.fingerprint != nil || nextFingerprintMode.Capabilities().Enabled {
+				var errPin error
+				nextFingerprintCtx, errPin = helps.WithPinnedCodexFingerprintTurn(nextFingerprintCtx, initial.fingerprint)
+				if errPin != nil {
+					fail(errPin)
+					return false
+				}
+			}
 			turnBaseModel := thinking.ParseSuffix(nextReq.Model).ModelName
 			if turnIsCompat := e.resolveCodexModelIsCompat(auth, nextReq, turnBaseModel); e.shouldCompactCompatResponsesTrigger(turnIsCompat, nextReq, nextOpts) {
 				if _, errExpand := e.expandCodexResponsesCompaction(streamCtx, auth, &nextReq, &nextOpts, turnBaseModel); errExpand != nil {
@@ -503,7 +490,8 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				}) {
 					return false
 				}
-				if !checkCredential() {
+				if !cliproxyexecutor.WebsocketAuthEnabled(streamCtx, auth.ID) {
+					fail(fmt.Errorf("websocket credential is no longer enabled"))
 					return false
 				}
 				// Build business settings snapshot from the turn request (before summary
@@ -525,11 +513,12 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					to:                       sdktranslator.FromString("codex"),
 					clientBody:               snapshotDoc.Bytes(),
 					unconfiguredInstructions: strings.Clone(snapshotDoc.Get("instructions").Raw),
+					fingerprint:              helps.CodexFingerprintFromContext(nextFingerprintCtx),
 				}
 				metadataMu.Lock()
 				localCompactionDeliveredAny = false
 				metadataMu.Unlock()
-				compactionResp, errCompact := e.CodexExecutor.executeCodexResponsesCompaction(writerFollowupCtx, auth, nextReq, nextOpts)
+				compactionResp, errCompact := e.CodexExecutor.executeCodexResponsesCompaction(nextFingerprintCtx, auth, nextReq, nextOpts)
 				if errCompact != nil {
 					if streamCtx.Err() != nil {
 						return false
@@ -606,11 +595,8 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				consumedPayload = nil
 				return true
 			}
-			prepared, errPrepare := e.prepareCodexWebsocketStream(turnCtx, auth, nextReq, nextOpts, sess)
+			prepared, errPrepare := e.prepareCodexWebsocketStream(nextFingerprintCtx, auth, nextReq, nextOpts, sess)
 			if errPrepare != nil {
-				if helps.IsCodexIdentityError(errPrepare) {
-					return emitDuplexError(http.StatusBadRequest, "invalid_request_error", "", "", errPrepare.Error(), eventID)
-				}
 				if cliproxyexecutor.IsUpstreamWebsocketTurnError(errPrepare) {
 					return rejectPreviousResponseNotFound(eventID)
 				}
@@ -640,9 +626,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
 				return false
 			}
-			if !checkCredential() {
-				return false
-			}
 			payload = frameCodexWebsocketRequestBody(prepared.clientBody)
 			metadataMu.Lock()
 			if len(pending) >= 16 {
@@ -657,6 +640,10 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			if prepared.optimizeMultiAgentV2 || prepared.multiAgentV2Conflict {
 				sess.setMultiAgentV2Optimized(conn, prepared.optimizeMultiAgentV2 && !prepared.multiAgentV2Conflict)
 			}
+			if !cliproxyexecutor.WebsocketAuthEnabled(streamCtx, auth.ID) {
+				fail(fmt.Errorf("websocket credential is no longer enabled"))
+				return false
+			}
 			helps.RecordAPIWebsocketRequest(streamCtx, e.cfg, helps.UpstreamRequestLog{
 				URL: initial.wsURL, Method: "WEBSOCKET", Body: prepared.sessionInstructions.LogBody(payload), Provider: e.Identifier(), AuthID: auth.ID,
 			})
@@ -667,17 +654,15 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
 				return false
 			}
-			sess.commitThread(streamCtx, conn, prepared.observation)
 			log.Infof("codex websockets: request forwarded session=%s auth=%s url=%s event=%s", sess.sessionID, auth.ID, initial.wsURL, ojson.GetBytesNoCopy(payload, "type").String())
 			return true
 		}
 		flushPendingCreates := func() bool {
 			for len(pendingCreates) > 0 && readyForCreate() {
 				item := pendingCreates[0]
-				pendingCreates[0], pendingCreates = nil, pendingCreates[1:]
+				pendingCreates = pendingCreates[1:]
 				consumedPayload = item
-				// The credential may have changed while waiting for steer acknowledgments.
-				if !checkCredential() || !processCreatePayload(item) {
+				if !processCreatePayload(item) {
 					return false
 				}
 			}
@@ -709,19 +694,16 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					fail(message.Err)
 					return
 				}
-				if !checkCredential() {
+				if !cliproxyexecutor.WebsocketAuthEnabled(streamCtx, auth.ID) {
+					// A fresh client connection can select an enabled credential. Do not send
+					// this frame on a disabled account or replay it on a different socket.
+					fail(fmt.Errorf("websocket credential is no longer enabled"))
 					return
 				}
 				payload := message.Payload
 				consumedPayload = payload
 				if !json.Valid(payload) {
 					if !reject("invalid websocket request JSON") {
-						return
-					}
-					continue
-				}
-				if errIdentity := identity.CheckOriginal(payload); errIdentity != nil {
-					if !reject(errIdentity.Error()) {
 						return
 					}
 					continue
@@ -736,7 +718,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					}
 					var steerHeaders http.Header
 					var allowed, keepOpen bool
-					payload, steerHeaders, allowed, keepOpen = interceptTurnPayload(payload, opts.Headers, nil)
+					payload, steerHeaders, allowed, keepOpen = interceptTurnPayload(payload, opts.Headers)
 					if !allowed {
 						if !keepOpen {
 							return
@@ -749,18 +731,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					steerOpts := opts
 					steerOpts.OriginalRequest = payload
 					steerOpts.Headers = steerHeaders
-					if !identity.MatchesTurn(streamCtx, e.cfg, auth, steerReq, steerOpts) {
-						if !reject("websocket identity changed; resend full input") {
-							return
-						}
-						continue
-					}
-					if errIdentity := identity.CheckOriginal(payload); errIdentity != nil {
-						if !reject(errIdentity.Error()) {
-							return
-						}
-						continue
-					}
 					steerBaseModel := thinking.ParseSuffix(req.Model).ModelName
 					steerIsCompat, errExpand := e.expandCodexResponsesCompaction(streamCtx, auth, &steerReq, &steerOpts, steerBaseModel)
 					if errExpand != nil {
@@ -793,8 +763,20 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						thinking.StripConfigurationUpdatesDoc(steerDoc)
 					}
 					steerCtx := helps.WithPayloadFinalizer(streamCtx, helps.NewPayloadFinalizer(e.cfg, "codex-websockets", thinking.ParseSuffix(req.Model).ModelName, "codex", "", steerReq.Payload, steerReq, steerOpts, auth))
-					if errIdentity := identity.ProjectBody(steerDoc); errIdentity != nil {
-						if !reject("invalid Codex turn metadata") {
+					// Steering belongs to the addressed active turn, not the initial
+					// create or a newly generated turn. Payload configuration stays final.
+					steerParent := strings.TrimSpace(steerDoc.Get("previous_response_id").String())
+					metadataMu.Lock()
+					fingerprintSettings := responseSettings[steerParent]
+					if fingerprintSettings == nil {
+						fingerprintSettings = current
+					}
+					metadataMu.Unlock()
+					if fingerprintSettings != nil && fingerprintSettings.fingerprint != nil {
+						steerCtx = helps.WithCodexFingerprintSnapshot(steerCtx, fingerprintSettings.fingerprint)
+					}
+					if errFingerprintBody := helps.ApplyCodexFingerprintBody(steerCtx, steerDoc, false, false); errFingerprintBody != nil {
+						if !reject(errFingerprintBody.Error()) {
 							return
 						}
 						continue
@@ -804,12 +786,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					parent := strings.Clone(steerDoc.Get("previous_response_id").String())
 					steerEventID := strings.Clone(steerDoc.Get("event_id").String())
 					payload = steerDoc.Bytes()
-					if errIdentity := identity.CheckBody(payload); errIdentity != nil {
-						if !reject(errIdentity.Error()) {
-							return
-						}
-						continue
-					}
 					if errMarker := helps.ValidateCodexSessionInstructionMarker(payload, opts.SourceFormat); errMarker != nil {
 						if !reject(errMarker.Error()) {
 							return
@@ -833,9 +809,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						}
 						continue
 					}
-					if !checkCredential() {
-						return
-					}
 					metadataMu.Lock()
 					unacknowledgedSteers = append(unacknowledgedSteers, codexSteerSubmission{parent: parent, eventID: steerEventID})
 					consumedPayload = nil
@@ -846,6 +819,10 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					// Control frames bypass response.create translations and built-in defaults.
 					// Except for SIWC configuration_update stripping, unknown fields and unsupported
 					// input are left to upstream validation.
+					if !cliproxyexecutor.WebsocketAuthEnabled(streamCtx, auth.ID) {
+						fail(fmt.Errorf("websocket credential is no longer enabled"))
+						return
+					}
 					helps.RecordAPIWebsocketRequest(streamCtx, e.cfg, helps.UpstreamRequestLog{
 						URL: initial.wsURL, Method: "WEBSOCKET", Body: payload, Provider: e.Identifier(), AuthID: auth.ID,
 					})
@@ -1037,7 +1014,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				automatic := !firstResponse && len(pending) == 0
 				automaticActive = automatic
 				if len(pending) > 0 {
-					current, pending[0], pending = pending[0], nil, pending[1:]
+					current, pending = pending[0], pending[1:]
 				}
 				responseID = createdResponseID
 				latestTurnResponseID = createdResponseID
@@ -1046,10 +1023,6 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				// In-flight steering pins its parent's settings independently of this window.
 				snapshot := *current
 				snapshot.originalPayload, snapshot.wsHeaders = nil, nil
-				if snapshot.identity != nil {
-					// Inheritance needs neither the send proof nor model views into the frame.
-					snapshot.identity, snapshot.observation, snapshot.upstreamModel = nil, helps.CodexThreadObservation{}, ""
-				}
 				snapshotDoc := ojson.NewDoc([]byte("{}"))
 				if reasoning := ojson.GetBytesNoCopy(current.clientBody, "reasoning"); reasoning.Exists() {
 					_ = snapshotDoc.SetRawBytes("reasoning", []byte(reasoning.Raw))
@@ -1158,7 +1131,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				currentFailure := failedID != "" && failedID == responseID
 				ambiguous := failedID == "" && ((len(pending) > 0 && responseActive) || len(unacknowledgedSteers) > 0)
 				if len(pending) > 0 && !currentFailure && !ambiguous {
-					eventPrepared, pending[0], pending = pending[0], nil, pending[1:]
+					eventPrepared, pending = pending[0], pending[1:]
 					eventReporter = helps.NewExecutorUsageReporter(followupCtx, e, req.Model, auth)
 					eventReporter.SetCodexWebsocketMetadata(eventPrepared.clientBody)
 					sess.inheritEffort(eventReporter, eventPrepared.clientBody)

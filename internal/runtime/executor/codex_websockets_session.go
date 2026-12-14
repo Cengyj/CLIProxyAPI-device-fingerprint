@@ -53,6 +53,7 @@ func (c *websocketConnectionCloser) Close() error {
 type codexWebsocketSession struct {
 	sessionInstructions helps.CodexInstructionChain
 	sessionID           string
+	ephemeral           bool
 
 	reqMu sync.Mutex
 
@@ -67,9 +68,10 @@ type codexWebsocketSession struct {
 	authID                    string
 	proxyURL                  string
 	useSIWC                   bool
-	identity                  helps.CodexHandshake
 	connCfg                   *config.Config
 	hasConnCfg                bool
+	fingerprintKey            string
+	fingerprint               *helps.CodexFingerprintSnapshot
 	multiAgentV2OptimizedConn *websocket.Conn
 	lifecycleBindMu           sync.Mutex
 	lifecycle                 cliproxyexecutor.ExecutionLifecycle
@@ -477,7 +479,10 @@ func (s *codexWebsocketSession) bindExecutionLifecycle(opts cliproxyexecutor.Opt
 	if closer == nil {
 		return fmt.Errorf("codex websockets executor: websocket connection closer is nil")
 	}
-	if s == nil {
+	// Ephemeral sessions are closed before Execute/ExecuteStream hands control back
+	// to the conductor, so bind only the physical connection closer and let the
+	// conductor retain ownership of opts.ExecutionLifecycle.
+	if s == nil || s.ephemeral {
 		return cliproxyexecutor.BindExecutionResource(opts, closer)
 	}
 	lifecycle := opts.ExecutionLifecycle
@@ -545,6 +550,8 @@ func (s *codexWebsocketSession) detachConnection(conn *websocket.Conn, lifecycle
 		s.connCloser = nil
 		s.connCfg = nil
 		s.hasConnCfg = false
+		s.fingerprintKey = ""
+		s.fingerprint = nil
 		s.multiAgentV2OptimizedConn = nil
 		if s.readerConn == conn {
 			s.readerConn = nil
@@ -661,6 +668,8 @@ func detachMismatchedWebsocketSessionConn(sess *codexWebsocketSession, authID st
 	sess.connCloser = nil
 	sess.connCfg = nil
 	sess.hasConnCfg = false
+	sess.fingerprintKey = ""
+	sess.fingerprint = nil
 	sess.useSIWC = false
 	sess.multiAgentV2OptimizedConn = nil
 	if sess.readerConn == conn {
@@ -718,6 +727,7 @@ func (s *codexWebsocketSession) getLastEventType(conn *websocket.Conn) string {
 func newEphemeralCodexWebsocketSession() *codexWebsocketSession {
 	return &codexWebsocketSession{
 		sessionID:            "",
+		ephemeral:            true,
 		upstreamDisconnectCh: make(chan error, 1),
 	}
 }
@@ -846,7 +856,25 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 		}
 		return conn, closer, resp, err
 	}
-	proxyURL := executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth)
+	proxyConfig := sess.effectiveConfig(authID, e.cfg)
+	sess.connMu.Lock()
+	hadFingerprint := sess.fingerprint != nil
+	sess.connMu.Unlock()
+	if hadFingerprint || helps.CodexFingerprintFromContext(ctx) != nil {
+		// This path can establish a new connection. Bound continuations use
+		// existingWebsocketSessionConn with the original connection config.
+		proxyConfig = e.cfg
+	}
+	proxyURL := executionProxyURL(ctx, proxyConfig, auth)
+	fingerprintKey := helps.CodexFingerprintConnectionKey(ctx, headers)
+	sess.connMu.Lock()
+	identityConn := sess.conn
+	identityChanged := identityConn != nil && sess.fingerprintKey != fingerprintKey
+	sess.connMu.Unlock()
+	if identityChanged {
+		// This runs between turns under reqMu; active responses are not interrupted.
+		e.invalidateUpstreamConnWithoutDisconnectNotify(sess, identityConn, "fingerprint_changed", nil)
+	}
 	if staleConn, staleCloser, staleAuthID, staleWSURL, staleLifecycle := detachMismatchedWebsocketSessionConn(sess, authID, wsURL, proxyURL, useSIWC); staleConn != nil {
 		staleLastEvent := sess.getLastEventType(staleConn)
 		logCodexWebsocketDisconnectedWithLastEvent(sess, sess.sessionID, staleAuthID, staleWSURL, "target_changed", staleLastEvent, nil)
@@ -887,7 +915,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 	}
 
 	sess.connMu.Lock()
-	if sess.conn != nil && websocketSessionTargetMatches(sess, authID, wsURL, dialProxyURL, useSIWC) {
+	if sess.conn != nil && sess.fingerprintKey == fingerprintKey && websocketSessionTargetMatches(sess, authID, wsURL, dialProxyURL, useSIWC) {
 		previous := sess.conn
 		previousCloser := sess.connCloser
 		sess.connMu.Unlock()
@@ -901,12 +929,13 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 	sess.connCloser = closer
 	sess.connCfg = e.cfg
 	sess.hasConnCfg = true
+	sess.fingerprintKey = fingerprintKey
+	sess.fingerprint = helps.CodexFingerprintFromContext(ctx)
 	sess.multiAgentV2OptimizedConn = nil
 	sess.wsURL = wsURL
 	sess.authID = authID
 	sess.proxyURL = dialProxyURL
 	sess.useSIWC = useSIWC
-	sess.identity = helps.CodexIdentity(ctx).Handshake(headers)
 	sess.readerConn = conn
 	sess.connMu.Unlock()
 
@@ -1136,6 +1165,8 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 	sess.connCloser = nil
 	sess.connCfg = nil
 	sess.hasConnCfg = false
+	sess.fingerprintKey = ""
+	sess.fingerprint = nil
 	sess.multiAgentV2OptimizedConn = nil
 	if sess.readerConn == conn {
 		sess.readerConn = nil
@@ -1271,6 +1302,8 @@ func closeCodexWebsocketSession(sess *codexWebsocketSession, reason string) {
 	sess.connCloser = nil
 	sess.connCfg = nil
 	sess.hasConnCfg = false
+	sess.fingerprintKey = ""
+	sess.fingerprint = nil
 	sess.multiAgentV2OptimizedConn = nil
 	if sess.readerConn == conn {
 		sess.readerConn = nil

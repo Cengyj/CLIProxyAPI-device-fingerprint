@@ -101,7 +101,7 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, stream, 
 		maxOutputTokens = rootResult.Get("max_output_tokens")
 	}
 	if maxOutputTokens.Type == ojson.Number {
-		_ = templateDoc.Set("max_output_tokens", maxOutputTokens.Int())
+		_ = templateDoc.SetRaw("max_output_tokens", maxOutputTokens.Raw)
 	}
 	inputItems := translatorcommon.NewRawArrayItems(rootResult.Get("messages.#").Int())
 	toolsResult := rootResult.Get("tools")

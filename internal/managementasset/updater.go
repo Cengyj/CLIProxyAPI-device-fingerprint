@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/httpfetch"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+	codexpanel "github.com/router-for-me/CLIProxyAPI/v8/web/codex-panel"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
 )
@@ -39,19 +40,19 @@ const (
 // ManagementFileName exposes the control panel asset filename.
 const ManagementFileName = managementAssetName
 
-// Set by the image build. Standalone binaries retain the upstream asset policy.
-var bundledPanelPath string
+var bundledPanel = codexpanel.Files()
 
-// BundledPanelPath keeps the image's panel independent of the writable static
-// directory. Explicit operator choices still use the regular asset lifecycle.
-func BundledPanelPath(cfg *config.Config) string {
-	if bundledPanelPath == "" || cfg == nil || strings.TrimSpace(os.Getenv("MANAGEMENT_STATIC_PATH")) != "" {
-		return ""
+// BundledPanel and the updater use the same selection rule. Explicit operator
+// paths and custom repositories keep their existing asset lifecycle.
+func BundledPanel(cfg *config.Config) http.FileSystem {
+	if bundledPanel == nil || cfg == nil || cfg.Home.Enabled || cfg.RemoteManagement.DisableControlPanel ||
+		strings.TrimSpace(os.Getenv("MANAGEMENT_STATIC_PATH")) != "" {
+		return nil
 	}
 	if !strings.EqualFold(resolveReleaseURL(cfg.RemoteManagement.PanelGitHubRepository), defaultManagementReleaseURL) {
-		return ""
+		return nil
 	}
-	return bundledPanelPath
+	return bundledPanel
 }
 
 var (
@@ -133,8 +134,8 @@ func autoUpdateSkipReason(cfg *config.Config) (string, bool) {
 	if cfg.RemoteManagement.DisableAutoUpdatePanel {
 		return "disable-auto-update-panel is enabled", true
 	}
-	if BundledPanelPath(cfg) != "" {
-		return "panel is managed by the image", true
+	if BundledPanel(cfg) != nil {
+		return "using the embedded management panel", true
 	}
 	return "", false
 }

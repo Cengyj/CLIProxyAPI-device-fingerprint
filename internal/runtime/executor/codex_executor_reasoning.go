@@ -85,7 +85,7 @@ func codexReasoningReplayScopeFromRequestDoc(ctx context.Context, from sdktransl
 	inputItems := doc.Get("input").Array()
 	return codexReasoningReplayScope{
 		modelName:          modelName,
-		sessionKey:         helps.CodexIdentity(ctx).HistoryKey(codexReasoningReplaySessionKeyDoc(ctx, from, req, opts, doc)),
+		sessionKey:         codexReasoningReplaySessionKeyDoc(ctx, from, req, opts, doc),
 		requestFingerprint: codexReplayInputPrefixFingerprint(inputItems, len(inputItems)),
 	}
 }

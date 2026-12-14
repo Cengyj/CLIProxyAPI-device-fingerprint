@@ -446,7 +446,11 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		})
 		dialer := newProxyAwareSidebandDialer(runtimeConfig, current)
 		dialer.Subprotocols = websocket.Subprotocols(c.Request)
-		return dialer.DialContext(ctx, upstreamURL, req.Header)
+		connection, response, errDial := dialer.DialContext(req.Context(), upstreamURL, req.Header)
+		if errDial == nil && connection != nil {
+			helps.ObserveCodexFingerprintTurnState(req.Context(), current, response)
+		}
+		return connection, response, errDial
 	}
 
 	upstream, handshakeResponse, errDial := dialUpstream(selected)

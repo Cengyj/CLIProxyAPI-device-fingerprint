@@ -106,6 +106,9 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	if errValidate := cfg.Codex.LiveMediaRelay.Validate(); errValidate != nil {
 		return nil, errValidate
 	}
+	if errValidate := cfg.Codex.Fingerprint.Validate(); errValidate != nil {
+		return nil, fmt.Errorf("oauth.providers.codex.fingerprint: %w", errValidate)
+	}
 	if errAntigravity := cfg.Antigravity.Validate(); errAntigravity != nil {
 		return nil, errAntigravity
 	}
