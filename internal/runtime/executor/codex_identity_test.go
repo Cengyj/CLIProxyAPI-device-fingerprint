@@ -44,6 +44,10 @@ func codexIdentityServer(t *testing.T) (string, <-chan codexIdentityWire) {
 }
 
 func codexIdentityServerWithRetry(t *testing.T, unauthorized bool) (string, <-chan codexIdentityWire) {
+	return codexIdentityTestUpstream(t, unauthorized, false)
+}
+
+func codexIdentityTestUpstream(t *testing.T, unauthorized, created bool) (string, <-chan codexIdentityWire) {
 	t.Helper()
 	var connections atomic.Int32
 	captured := make(chan codexIdentityWire, 32)
@@ -77,6 +81,11 @@ func codexIdentityServerWithRetry(t *testing.T, unauthorized bool) (string, <-ch
 					return
 				}
 				capture(body)
+				if created {
+					if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_1"}}`)); errWrite != nil {
+						return
+					}
+				}
 				if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(identityDone)); errWrite != nil {
 					return
 				}
@@ -324,6 +333,15 @@ func TestCodexIdentityGinHeaders(t *testing.T) {
 }
 
 func TestCodexIdentityCompressionRetry(t *testing.T) {
+	testCodexIdentityCompressionRetry(t, http.StatusUnsupportedMediaType)
+}
+
+func TestCodexIdentityCompressionBadRequest(t *testing.T) {
+	testCodexIdentityCompressionRetry(t, http.StatusBadRequest)
+}
+
+func testCodexIdentityCompressionRetry(t *testing.T, rejected int) {
+	t.Helper()
 	for _, path := range []string{"http", "sse", "compact"} {
 		t.Run(path, func(t *testing.T) {
 			captured := make(chan codexIdentityWire, 2)
@@ -346,7 +364,7 @@ func TestCodexIdentityCompressionRetry(t *testing.T) {
 						return
 					}
 					captured <- codexIdentityWire{headers: r.Header.Clone(), body: raw}
-					w.WriteHeader(http.StatusUnsupportedMediaType)
+					w.WriteHeader(rejected)
 					return
 				}
 				captured <- codexIdentityWire{headers: r.Header.Clone(), body: raw}
@@ -809,8 +827,8 @@ func TestCodexIdentityDuplexLive(t *testing.T) {
 				if terminal == nil || terminal.Error() != "websocket credential is no longer enabled" {
 					t.Fatalf("expected credential revocation: %v", terminal)
 				}
-			} else if !coreexecutor.IsUpstreamWebsocketReplayRequired(terminal) {
-				t.Fatalf("expected replay after an identity change: %v", terminal)
+			} else {
+				requireCodexContextReset(t, terminal)
 			}
 			if len(wire) != 0 || helps.PayloadConfigEvaluationCount()-before != 3 {
 				t.Fatal("unsafe live turn or repeated payload rules")
@@ -926,15 +944,26 @@ func (e *codexIdentityRefreshExecutor) ExecuteStream(ctx context.Context, a *cor
 }
 
 func TestCodexIdentityRefreshBoundary(t *testing.T) {
+	testCodexIdentityRefresh(t, config.CodexConvergenceDevice)
+}
+
+func TestCodexOAuthOffRefreshBoundary(t *testing.T) {
+	testCodexIdentityRefresh(t, config.CodexConvergenceOff)
+}
+
+func testCodexIdentityRefresh(t *testing.T, mode config.CodexConvergenceMode) {
 	for _, path := range []string{"http", "sse", "compact", "ws", "ws-stream", "bootstrap"} {
-		for _, change := range []string{"token", "account", "independent"} {
+		for _, change := range []string{"token", "account", "empty", "independent"} {
 			t.Run(path+"/"+change, func(t *testing.T) {
 				upstream, wire := codexIdentityServerWithRetry(t, path != "bootstrap")
 				cfg := identityConfig()
+				cfg.Codex.IdentityConvergence.Mode = mode
 				a, req, opts := codexIdentityFixture(upstream)
 				a.ID, a.Status = t.Name(), coreauth.StatusActive
 				a.Metadata["refresh_token"] = "fixture"
-				if change != "independent" {
+				if change == "empty" {
+					req.Payload = []byte(`{"model":"gpt-5.5","input":[]}`)
+				} else if change != "independent" {
 					doc := ojson.NewDoc(req.Payload)
 					_ = doc.Set("previous_response_id", "original-parent")
 					req.Payload = doc.Bytes()
@@ -974,8 +1003,9 @@ func TestCodexIdentityRefreshBoundary(t *testing.T) {
 				if probe.retryCtx == nil || coreauth.CodexRefreshSource(probe.retryCtx) != nil {
 					t.Fatal("refresh source must only be available during the retry")
 				}
-				if change == "account" {
-					if !helps.IsCodexIdentityError(err) || len(wire) != 0 {
+				if change == "account" || change == "empty" {
+					requireCodexContextReset(t, err)
+					if len(wire) != 0 {
 						t.Fatalf("foreign parent reached refreshed attempt: %v", err)
 					}
 					return
@@ -987,6 +1017,9 @@ func TestCodexIdentityRefreshBoundary(t *testing.T) {
 				want := "6b185ee7-0e21-4b70-b3d2-24d11d9e5137"
 				if change == "independent" {
 					want = "57348c0e-1b2e-4a63-9b0a-c8d7367fe80e"
+				}
+				if mode == config.CodexConvergenceOff {
+					want = ""
 				}
 				if got.headers.Get("Authorization") != "Bearer rotated" || got.headers.Get("X-Codex-Installation-Id") != want {
 					t.Error("retry did not use refreshed identity")
@@ -1035,6 +1068,47 @@ func TestCodexIdentityRejectsAmbiguousFinalValues(t *testing.T) {
 					t.Fatalf("expected local rejection: %v", err)
 				}
 			})
+		}
+	}
+}
+
+func TestCodexOAuthFinalRebuildContext(t *testing.T) {
+	url, wire := codexIdentityServer(t)
+	for _, mode := range []config.CodexConvergenceMode{"off", "device"} {
+		for _, path := range []string{"http", "sse", "compact", "ws", "ws-stream"} {
+			for _, rule := range []string{"filter", "override"} {
+				t.Run(string(mode)+"/"+path+"/"+rule, func(t *testing.T) {
+					cfg := identityConfig()
+					cfg.Codex.IdentityConvergence.Mode = mode
+					models := []config.PayloadModelRule{{Name: "*"}}
+					if rule == "filter" {
+						cfg.Payload.Filter = []config.PayloadFilterRule{{Models: models, Params: []string{"input"}}}
+					} else {
+						cfg.Payload.Override = []config.PayloadRule{{Models: models, Params: map[string]any{"previous_response_id": "resp_old"}}}
+					}
+					a, req, opts := codexIdentityFixture(url)
+					opts.Metadata = map[string]any{coreexecutor.CrossAccountFailoverMetadataKey: true}
+					if path == "compact" {
+						opts.Alt = "responses/compact"
+					}
+					before := helps.PayloadConfigEvaluationCount()
+					var err error
+					switch path {
+					case "ws":
+						_, err = NewCodexWebsocketsExecutor(cfg).Execute(t.Context(), a, req, opts)
+					case "ws-stream":
+						_, err = NewCodexWebsocketsExecutor(cfg).ExecuteStream(t.Context(), a, req, opts)
+					case "sse":
+						_, err = NewCodexExecutor(cfg).ExecuteStream(t.Context(), a, req, opts)
+					default:
+						_, err = NewCodexExecutor(cfg).Execute(t.Context(), a, req, opts)
+					}
+					requireCodexContextReset(t, err)
+					if len(wire) > 0 || helps.PayloadConfigEvaluationCount() != before+1 {
+						t.Fatal("sent an incomplete rebuild or repeated payload rules")
+					}
+				})
+			}
 		}
 	}
 }
@@ -1369,6 +1443,42 @@ func TestCodexIdentityPayloadProtocol(t *testing.T) {
 				}
 				if got := body.Get("audit"); match && got.Raw != `["once"]` || !match && got.Exists() {
 					t.Error("unexpected rule execution count")
+				}
+			})
+		}
+	}
+}
+
+func TestCodexWebsocketPayloadRulesControlFinalEventType(t *testing.T) {
+	url, wire := codexIdentityServer(t)
+	for _, path := range []string{"ws", "ws-stream"} {
+		for _, action := range []string{"add", "override", "delete"} {
+			t.Run(path+"/"+action, func(t *testing.T) {
+				cfg := identityConfig()
+				models := []config.PayloadModelRule{{Name: "*"}}
+				wantType := "response.create"
+				switch action {
+				case "add":
+					cfg.Payload.Override = []config.PayloadRule{{Models: models, Params: map[string]any{"audit.-1": "once"}}}
+				case "override":
+					cfg.Payload.Override = []config.PayloadRule{{Models: models, Params: map[string]any{"type": "response.append"}}}
+					wantType = "response.append"
+				case "delete":
+					cfg.Payload.Filter = []config.PayloadFilterRule{{Models: models, Params: []string{"type"}}}
+					wantType = ""
+				}
+				a, req, opts := codexIdentityFixture(url)
+				before := helps.PayloadConfigEvaluationCount()
+				sendIdentityRequest(t, path, cfg, a, req, opts)
+				got := <-wire
+				if helps.PayloadConfigEvaluationCount()-before != 1 {
+					t.Fatal("payload rule did not execute exactly once")
+				}
+				if eventType := ojson.GetBytes(got.body, "type").String(); eventType != wantType {
+					t.Fatalf("upstream event type = %q, want %q", eventType, wantType)
+				}
+				if action == "add" && ojson.GetBytes(got.body, "audit").Raw != `["once"]` {
+					t.Fatal("payload addition did not reach the upstream")
 				}
 			})
 		}

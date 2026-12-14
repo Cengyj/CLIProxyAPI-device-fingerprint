@@ -87,13 +87,38 @@ type CodexFrameCheck struct {
 	thread       *CodexIdentitySnapshot
 }
 
+// CodexFullContext is only used at a discontinuity. Inspect the caller's
+// original input as well as the final payload: a filter cannot turn an
+// incremental operation into a request for a different account.
+func CodexFullContext(raw []byte) bool {
+	if !ojson.ValidBytes(raw) {
+		return false
+	}
+	root := ojson.GetBytesNoCopy(raw, "@this")
+	validation := CodexIdentitySnapshot{foldHistory: true}
+	if !root.IsObject() || validation.checkJSONKeys(root, nil, nil) != nil {
+		return false
+	}
+	h := CodexFrameCheck{newOwner: true}
+	seen := false
+	root.ForEach(func(key, value ojson.Result) bool {
+		name := codexHistoryField(key.String())
+		if name == "input" {
+			seen = value.Type == ojson.String && strings.TrimSpace(value.String()) != "" || value.IsArray() && value.Get("0").Exists()
+		}
+		h.observe(name, value)
+		return !h.Continuation
+	})
+	return seen && !h.Continuation
+}
+
 // CheckFrame reads the final history and turn fields during duplicate-key
 // validation. A transition out of device mode still cannot reuse its socket.
 func (s *CodexIdentitySnapshot) CheckFrame(raw []byte, newOwner bool) (CodexFrameCheck, error) {
 	history := CodexFrameCheck{newOwner: newOwner}
 	if s == nil {
 		if newOwner {
-			// Leaving a device socket only needs a continuity check. Inspect
+			// A non-projecting socket only needs a continuity check. Inspect
 			// every spelling accepted by history repair, without validating
 			// or projecting the next credential's identity fields.
 			ojson.GetBytesNoCopy(raw, "@this").ForEach(func(key, child ojson.Result) bool {
@@ -343,6 +368,26 @@ func (s *CodexIdentitySnapshot) checkContainer(value ojson.Result, final *CodexF
 	return failure
 }
 
+// CodexHistoryParent reads the decoded top-level key using the same rules
+// as WS tool repair. Two spellings cannot establish a unique predecessor.
+func CodexHistoryParent(raw []byte) (parent string, unique bool) {
+	seen := false
+	unique = true
+	ojson.GetBytesNoCopy(raw, "@this").ForEach(func(k, v ojson.Result) bool {
+		if codexHistoryField(k.String()) != "previous_response_id" {
+			return true
+		}
+		if seen {
+			unique = false
+			return false
+		}
+		seen = true
+		parent = strings.TrimSpace(v.String())
+		return true
+	})
+	return parent, unique
+}
+
 // WS history repair treats just these root fields as case-insensitive.
 func codexHistoryField(name string) string {
 	switch {
@@ -365,11 +410,73 @@ func (h *CodexFrameCheck) observe(name string, value ojson.Result) {
 		if !h.newOwner || h.Continuation || !value.IsArray() {
 			return
 		}
+		var calls map[string]string
+		pending := 0
 		value.ForEach(func(_, item ojson.Result) bool {
-			h.Continuation = item.Get("type").String() == "reasoning" && item.Get("encrypted_content").Exists()
+			kind := item.Get("type")
+			if !item.IsObject() || kind.Exists() && kind.Type != ojson.String {
+				h.Continuation = true
+				return false
+			}
+			switch kind.String() {
+			case "", "message":
+				role, content := item.Get("role"), item.Get("content")
+				h.Continuation = role.Type != ojson.String || strings.TrimSpace(role.String()) == "" || !codexHasMessageContent(content)
+			case "reasoning":
+				h.Continuation = item.Get("encrypted_content").Exists()
+			case "item_reference":
+				h.Continuation = true
+			case "function_call", "custom_tool_call", "computer_call":
+				call := item.Get("call_id")
+				id := strings.TrimSpace(call.String())
+				if _, duplicate := calls[id]; duplicate || call.Type != ojson.String || id == "" {
+					h.Continuation = true
+					return false
+				}
+				if calls == nil {
+					calls = make(map[string]string)
+				}
+				calls[id] = kind.String()
+				pending++
+			case "function_call_output", "custom_tool_call_output", "computer_call_output":
+				call := item.Get("call_id")
+				id := strings.TrimSpace(call.String())
+				h.Continuation = call.Type != ojson.String || calls[id]+"_output" != kind.String() || item.Get("output").Type == ojson.Null
+				if !h.Continuation {
+					calls[id] = ""
+					pending--
+				}
+			}
 			return !h.Continuation
 		})
+		h.Continuation = h.Continuation || pending != 0
 	}
+}
+
+// A blank text part is not a fresh message. Keep non-text content and
+// protocol extensions usable, including mixed text and image messages.
+func codexHasMessageContent(content ojson.Result) bool {
+	if content.Type == ojson.String {
+		return strings.TrimSpace(content.String()) != ""
+	}
+	if !content.IsArray() || !content.Get("0").IsObject() {
+		return false
+	}
+	found := false
+	content.ForEach(func(_, part ojson.Result) bool {
+		if !part.IsObject() {
+			return true
+		}
+		switch strings.TrimSpace(part.Get("type").String()) {
+		case "", "input_text", "output_text", "text":
+			text := part.Get("text")
+			found = text.Type == ojson.String && strings.TrimSpace(text.String()) != ""
+		default:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // A parent pointer or encrypted reasoning from the failed account cannot

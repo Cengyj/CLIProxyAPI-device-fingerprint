@@ -236,6 +236,7 @@ func (m *Manager) RegisterFileSnapshotIfAbsent(ctx context.Context, auth *Auth) 
 }
 
 func (m *Manager) registerLocked(ctx context.Context, auth *Auth, releaseMutation func()) (*Auth, error) {
+	auth.prepareCodexClaims()
 	now := time.Now()
 	if auth.Generation == 0 {
 		auth.Generation = 1
@@ -489,6 +490,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 		return nil, false, false, false, nil
 	}
 	NormalizeCredentialMetadata(auth.Metadata)
+	auth.prepareCodexClaims()
 	if errWeight := ValidateAuthWeight(auth); errWeight != nil {
 		return nil, false, false, false, fmt.Errorf("update auth: %w", errWeight)
 	}
@@ -524,6 +526,10 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 	if (mode == updateModeRefresh || mode == updateModePrepare) && base != nil && existing.RegistrationEpoch != base.RegistrationEpoch {
 		m.mu.Unlock()
 		return nil, false, true, false, fmt.Errorf("update auth %s: stale registration epoch %d != %d", auth.ID, base.RegistrationEpoch, existing.RegistrationEpoch)
+	}
+	if mode == updateModeRefresh && codexRefreshSuperseded(ctx, existing) {
+		m.mu.Unlock()
+		return nil, false, true, false, errVerifyCredentialSuperseded
 	}
 	baseSuperseded = base != nil && (existing.CredentialVersion != base.CredentialVersion || CredentialsChanged(base, existing))
 	// Do not let an in-flight refresh overwrite credentials committed after its snapshot.
@@ -915,6 +921,7 @@ func (m *Manager) updateInternalLockedWithOptions(ctx context.Context, base, aut
 	if existing.Generation >= auth.Generation {
 		auth.Generation = existing.Generation + 1
 	}
+	m.preserveCodexContinuity(existing, auth, mode)
 	auth.ClearFileSnapshot()
 	authClone := auth.Clone()
 	m.auths[auth.ID] = authClone
@@ -1252,6 +1259,11 @@ func (m *Manager) Load(ctx context.Context) error {
 	m.mu.RUnlock()
 	if errInvalidate := invalidateLocalAntigravityModelEnums(lockCtx, m.AntigravitySuppressionOwnerID(), reintroduced...); errInvalidate != nil {
 		return fmt.Errorf("load auths: invalidate model enums: %w", errInvalidate)
+	}
+	for _, a := range items {
+		if a != nil {
+			a.prepareCodexClaims()
+		}
 	}
 	m.mu.Lock()
 	now := time.Now()

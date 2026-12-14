@@ -22,7 +22,7 @@ import (
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
-func (e *CodexWebsocketsExecutor) prepareSessionInstructions(ctx context.Context, doc *ojson.Doc, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, sess *codexWebsocketSession, wsURL string, useSIWC bool) (helps.CodexInstructionTurn, error) {
+func (e *CodexWebsocketsExecutor) prepareSessionInstructions(ctx context.Context, doc *ojson.Doc, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, sess *codexWebsocketSession, wsURL string, useSIWC bool, scope helps.CodexSocketScope) (helps.CodexInstructionTurn, error) {
 	if sess == nil || opts.SourceFormat != sdktranslator.FormatOpenAIResponse {
 		return helps.PrepareCodexSessionInstructions(ctx, doc, req, opts, nil, nil, false)
 	}
@@ -32,7 +32,7 @@ func (e *CodexWebsocketsExecutor) prepareSessionInstructions(ctx context.Context
 	}
 	conn, _ := existingWebsocketSessionConn(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC)
 	sess.connMu.Lock()
-	if !sess.identity.SameSource(helps.CodexIdentity(ctx)) {
+	if !sess.identity.SameScope(scope) {
 		conn = nil
 	}
 	sess.connMu.Unlock()
@@ -110,7 +110,7 @@ func applyCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *
 	return headers
 }
 
-func (e *CodexWebsocketsExecutor) prepareHandshake(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, native bool, client http.Header, model string, body []byte) (context.Context, http.Header) {
+func (e *CodexWebsocketsExecutor) prepareHandshake(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, native bool, client http.Header, model string, body []byte, scope *helps.CodexSocketScope) http.Header {
 	headers, custom := buildCodexWebsocketHeaders(ctx, headers, auth, token, e.cfg, native, client)
 	applyCodexRoutingHint(ctx, headers, auth, model, body, client)
 	overrides := applyModelHeaderOverrides(headers, model)
@@ -119,7 +119,8 @@ func (e *CodexWebsocketsExecutor) prepareHandshake(ctx context.Context, headers 
 		// An explicit Header.Set uses canonical casing, unlike the built-in value.
 		delete(headers, "ChatGPT-Account-ID")
 	}
-	return identity.WithHandshakeOverrides(ctx, custom, overrides), headers
+	scope.HandshakeOverrides(custom, overrides)
+	return headers
 }
 
 func buildCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *cliproxyauth.Auth, token string, cfg *config.Config, nativeRequest bool, clientHeaders ...http.Header) (http.Header, http.Header) {
@@ -243,7 +244,7 @@ func buildCodexWebsocketHeaders(ctx context.Context, headers http.Header, auth *
 	req := (&http.Request{Header: headers}).WithContext(ctx)
 	identity.ApplyHeaders(headers, ginHeaders)
 	var custom http.Header
-	if identity.Projects() {
+	if identity.Projects() || cliproxyauth.CodexOrdinaryOAuth(auth, false) {
 		// Keep resolved overrides separate from generated cache aliases.
 		custom = make(http.Header)
 		req.Header = custom
@@ -274,8 +275,11 @@ func (sess *codexWebsocketSession) commitThread(ctx context.Context, conn *webso
 	}
 }
 
-func (e *CodexWebsocketsExecutor) checkIdentity(ctx context.Context, sess *codexWebsocketSession, headers http.Header, body []byte, auth *cliproxyauth.Auth, wsURL string, useSIWC bool) (helps.CodexThreadObservation, error) {
+func (e *CodexWebsocketsExecutor) checkIdentity(ctx context.Context, sess *codexWebsocketSession, headers http.Header, body []byte, auth *cliproxyauth.Auth, wsURL string, useSIWC bool, scope helps.CodexSocketScope, original []byte, lifecycle cliproxyexecutor.ExecutionLifecycle) (helps.CodexThreadObservation, error) {
 	var empty helps.CodexThreadObservation
+	if err := helps.CheckCodexRebuild(ctx, body); err != nil {
+		return empty, err
+	}
 	identity := helps.CodexIdentity(ctx)
 	if err := identity.CheckHeaders(headers); err != nil {
 		return empty, err
@@ -286,11 +290,12 @@ func (e *CodexWebsocketsExecutor) checkIdentity(ctx context.Context, sess *codex
 	sess.connMu.Lock()
 	bound, conn := sess.identity, sess.conn
 	previous := sess.wsURL != ""
+	reconnected := sess.reconnected
 	sess.connMu.Unlock()
-	if identity == nil && !bound.Enabled() {
+	if identity == nil && !bound.Enabled() && !scope.Bound() {
 		return empty, nil
 	}
-	checked, err := identity.CheckFrame(body, previous && !bound.SameSource(identity))
+	checked, err := identity.CheckFrame(body, previous && (!bound.SameScope(scope) || conn == nil))
 	if err != nil {
 		return empty, err
 	}
@@ -303,26 +308,38 @@ func (e *CodexWebsocketsExecutor) checkIdentity(ctx context.Context, sess *codex
 	}
 	// Required-socket callers already distinguish a lost write (409) from
 	// a clean disconnect (426) without dialing or sending a frame.
-	if !previous || conn == nil && cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
+	if !previous || conn == nil && bound.SameScope(scope) && cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
 		return checked.Observation(headers), nil
 	}
-	changed := !bound.Matches(identity, headers) || websocketSessionTargetChanged(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC)
+	changed := !bound.Matches(identity, scope, headers) || websocketSessionTargetChanged(sess, authID, wsURL, executionProxyURL(ctx, sess.effectiveConfig(authID, e.cfg), auth), useSIWC)
 	if !changed && conn != nil {
+		// Off delegates unknown references to the original upstream. After
+		// reconnecting, only replies on this connection can be continued.
+		if identity == nil && scope.Bound() && reconnected {
+			var unique bool
+			checked.Parent, unique = helps.CodexHistoryParent(body)
+			if !unique {
+				return empty, cliproxyauth.NewCodexUnknownParentError()
+			}
+		}
 		if parent := checked.Parent; parent != "" {
 			sess.activeMu.Lock()
 			_, terminal := sess.terminalResponseIDs[parent]
 			known := sess.responseStateConn == conn && (terminal || sess.activeResponseID == parent || sess.duplexWaitingParent == parent)
 			sess.activeMu.Unlock()
 			if !known {
-				return empty, &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true, NotSent: true}
+				return empty, cliproxyauth.NewCodexUnknownParentError()
 			}
 		}
 		return checked.Observation(headers), nil
 	}
 	if changed && conn != nil {
-		e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "identity_changed", nil)
+		if !scope.Bound() {
+			lifecycle = nil
+		}
+		e.invalidateUpstreamConnWithNotify(sess, conn, "identity_changed", nil, false, lifecycle)
 	}
-	if checked.Continuation || cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
+	if checked.Continuation || cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || !helps.CodexFullContext(body) || len(original) > 0 && !helps.CodexFullContext(original) {
 		return empty, &cliproxyexecutor.UpstreamWebsocketTurnError{FullContextRequired: true, NotSent: true}
 	}
 	return checked.Observation(headers), nil

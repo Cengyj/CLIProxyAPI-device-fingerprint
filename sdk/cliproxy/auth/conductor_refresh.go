@@ -1810,10 +1810,14 @@ func (m *Manager) refreshAfterUnauthorizedForRequest(ctx context.Context, auth *
 		return auth, false, errOwnership
 	}
 	failedToken := authAccessTokenForRequest(ctx, auth, clientHeaders...)
-	if failedToken != "" {
+	refresh := !alreadyTried && authHasRefreshCredential(auth) && !hasUnauthorizedAuthFailure(auth)
+	_, guarded := codexRefreshDispatch(ctx)
+	// Without a refresh the ordinary Responses result itself records the
+	// rejection under its mutation gate. Do not preempt its own callback.
+	if failedToken != "" && !guarded {
 		m.markRejectedAccessToken(auth.ID, failedToken)
 	}
-	if alreadyTried || !authHasRefreshCredential(auth) || hasUnauthorizedAuthFailure(auth) {
+	if !refresh {
 		return auth, false, nil
 	}
 	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
@@ -1898,13 +1902,19 @@ func isForceRefreshContext(ctx context.Context) bool {
 }
 
 func (m *Manager) markRejectedAccessToken(id, failedAccessToken string) {
+	m.rejectDispatchedAccessToken(nil, id, failedAccessToken)
+}
+
+func (m *Manager) rejectDispatchedAccessToken(ctx context.Context, id, failedAccessToken string) {
 	if m == nil || id == "" || failedAccessToken == "" {
 		return
 	}
+	owner, guarded := codexRefreshDispatch(ctx)
 	releaseMutation := m.lockAuthMutation(id)
 	defer releaseMutation()
 	m.mu.Lock()
-	if current := m.auths[id]; current != nil && recordRejectedTokenOnAuth(current, failedAccessToken) {
+	if current := m.auths[id]; current != nil && (!guarded || !owner.superseded(current)) && recordRejectedTokenOnAuth(current, failedAccessToken) {
+		current.codexRejectedSeq = owner.sequence
 		current.Generation++
 		current.UpdatedAt = time.Now()
 		m.auths[id] = current
@@ -2040,7 +2050,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		return nil, errors.New("auth id is empty")
 	}
 	if credentialVersion == 0 && failedAccessToken != "" {
-		m.markRejectedAccessToken(id, failedAccessToken)
+		m.rejectDispatchedAccessToken(ctx, id, failedAccessToken)
 	}
 
 	releaseRefresh, errLock := m.lockRefreshContext(ctx, id)
@@ -2051,6 +2061,10 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 
 	m.mu.RLock()
 	auth := m.auths[id].Clone()
+	if codexRefreshSuperseded(ctx, auth) {
+		m.mu.RUnlock()
+		return nil, errVerifyCredentialSuperseded
+	}
 	pendingJob := m.refreshJobs[id]
 	isJobPending := auth != nil && pendingJob != nil && auth.NextRefreshAfter.Equal(pendingJob.pendingUntil)
 	var exec ProviderExecutor
@@ -2141,6 +2155,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 			shouldUnschedule := false
 			m.mu.Lock()
 			if current := m.auths[id]; current != nil &&
+				!codexRefreshSuperseded(ctx, current) &&
 				current.RegistrationEpoch == auth.RegistrationEpoch &&
 				current.CredentialVersion == auth.CredentialVersion &&
 				authHasUnchangedRejectedRefreshToken(current) {
@@ -2177,6 +2192,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		shouldUnschedule := false
 		m.mu.Lock()
 		if current := m.auths[id]; current != nil &&
+			!codexRefreshSuperseded(ctx, current) &&
 			current.RegistrationEpoch == auth.RegistrationEpoch &&
 			current.CredentialVersion == auth.CredentialVersion &&
 			authHasUnchangedRejectedRefreshToken(current) {
@@ -2293,7 +2309,7 @@ func (m *Manager) refreshAuthForRequestAtVersion(ctx context.Context, id, failed
 		}
 		retryAfter := now.Add(backoff)
 		m.mu.Lock()
-		if current := m.auths[id]; current != nil {
+		if current := m.auths[id]; current != nil && !codexRefreshSuperseded(ctx, current) {
 			pendingJob := m.refreshJobs[id]
 			isJobPending := pendingJob != nil && current.NextRefreshAfter.Equal(pendingJob.pendingUntil)
 			if isJobPending || current.NextRefreshAfter.IsZero() || current.NextRefreshAfter.Before(retryAfter) {
@@ -2548,7 +2564,7 @@ func (m *Manager) recordRefreshFailure(ctx context.Context, id string, base *Aut
 	var schedulerSnapshot *Auth
 	m.mu.Lock()
 	if current := m.auths[id]; current != nil {
-		if current.RegistrationEpoch != base.RegistrationEpoch || current.CredentialVersion != base.CredentialVersion || secretGrantChanged(base, current) {
+		if codexRefreshSuperseded(ctx, current) || current.RegistrationEpoch != base.RegistrationEpoch || current.CredentialVersion != base.CredentialVersion || secretGrantChanged(base, current) {
 			m.mu.Unlock()
 			if credentialVersion != 0 {
 				return errVerifyCredentialSuperseded

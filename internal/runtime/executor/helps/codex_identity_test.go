@@ -15,6 +15,23 @@ func identityTestAuth() *coreauth.Auth {
 	return &coreauth.Auth{ID: "fixture", Provider: "codex", Metadata: map[string]any{"access_token": "synthetic", "account_id": "account-A", "chatgpt_user_id": "user-A"}}
 }
 
+// Fixed SHA-256 vectors over big-endian length-prefixed components.
+func TestCodexIdentityDigestBoundaries(t *testing.T) {
+	for n, want := range map[int]string{
+		0:    "e450deb7e3e07d34749f0301e32b072983ae1f0e2f1be86f47867e3dded92834",
+		247:  "4aa343c7b7d132f52c2579b3a3a77dd35afa9a5929de5ae471f9b2c1538b1d6d",
+		248:  "4ed9dd72239340706c026dfdd913c37283b4c325f5741f015f464ad969267d9e",
+		249:  "df09d053e8246f691fbb886892b5279ed9669b5f670cc8d7d271244a04773b42",
+		504:  "30dbce91102415a10d576d3a7d73e18f4597a9cd94f07852109fb817af56935c",
+		505:  "15b1aea22872d99297b9bbbeb23a13bf70d51f7e47f46823f651dfb028ec2eec",
+		8193: "570d6cab7dfac7a27894643328595c9dc4e55c32f6a01034ad15051dd0613b24",
+	} {
+		if codexIdentityHash("", "a\x00b", strings.Repeat("x", n), "tail") != want {
+			t.Errorf("digest changed for %d-byte component", n)
+		}
+	}
+}
+
 func TestCodexIdentityLargeFinalArrays(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Codex.IdentityConvergence.Mode = config.CodexConvergenceDevice
@@ -56,6 +73,39 @@ func TestCodexIdentityLargeFinalArrays(t *testing.T) {
 	}
 }
 
+func TestCodexOAuthExplicitContext(t *testing.T) {
+	for _, raw := range []string{
+		`{"input":"hello"}`,
+		`{"input":[{"role":"user","content":"hello"}]}`,
+		`{"input":[{"type":"message","role":"user","content":[{"type":"input_image","file_id":"image"}]}]}`,
+		`{"input":[{"type":"function_call","call_id":"a"},{"type":"function_call","call_id":"b"},{"type":"function_call_output","call_id":"b","output":"two"},{"type":"function_call_output","call_id":"a","output":"one"}]}`,
+	} {
+		if !CodexFullContext([]byte(raw)) {
+			t.Errorf("independent context rejected: %s", raw)
+		}
+	}
+	for _, raw := range []string{
+		`{}`, `{"input":""}`, `{"input":[]}`, `{"input":[null]}`, `{"input":[false]}`, `{"input":[{}]}`,
+		`{"input":[{"type":"message"}]}`, `{"input":[{"role":"user","content":null}]}`,
+		`{"input":[{"role":"user","content":[]}]}`, `{"input":[{"role":"user","content":"  "}]}`,
+		`{"input":[{"type":"function_call","call_id":"unpaired"}]}`,
+		`{"input":[{"type":"function_call","call_id":"a"},{"type":"function_call_output","call_id":"a"}]}`,
+		`{"input":[{"type":"function_call","call_id":"a"},{"type":"function_call_output","call_id":"a","output":"one"},{"type":"function_call_output","call_id":"a","output":"two"}]}`,
+		`{"input":"ok","Input":"other"}`, `{"input":"ok","previous_response_id":"old"}`,
+		`{"input":[{"type":"message","type":"item_reference","id":"old"}]}`,
+		`{"input":[{"type":"item_reference","id":"old"}]}`,
+		`{"input":[{"type":"reasoning","encrypted_content":"opaque"}]}`,
+		`{"input":[{"type":"function_call_output","call_id":"a","output":"old"}]}`,
+		`{"input":[{"type":"function_call","call_id":"a"},{"type":"custom_tool_call_output","call_id":"a","output":"old"}]}`,
+		`{"input":[{"type":"function_call","call_id":"a"},{"type":"function_call","call_id":"a"},{"type":"function_call_output","call_id":"a","output":"old"}]}`,
+		`{"input":[{"type":"function_call","call_id":1},{"type":"function_call_output","call_id":"1","output":"old"}]}`,
+	} {
+		if CodexFullContext([]byte(raw)) {
+			t.Errorf("ambiguous or incomplete context accepted: %s", raw)
+		}
+	}
+}
+
 func TestCodexIdentityLiveCredentialLookup(t *testing.T) {
 	for _, mode := range []config.CodexConvergenceMode{config.CodexConvergenceOff, config.CodexConvergenceDevice} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -92,6 +142,34 @@ func TestCodexIdentityLiveCredentialLookup(t *testing.T) {
 				t.Fatal("removed credential was not checked again")
 			}
 		})
+	}
+}
+
+func TestCodexIdentityValidationOnlySocket(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Codex.IdentityConvergence = config.CodexIdentityConvergenceConfig{Mode: "device", InstallationID: "pin"}
+	auth := &coreauth.Auth{Provider: "codex", Metadata: map[string]any{"access_token": "synthetic"}}
+	req := coreexecutor.Request{}
+	caller := "first"
+	opts := coreexecutor.Options{WebsocketCallerScope: &caller}
+	ctx, err := WithCodexIdentity(t.Context(), cfg, auth, false, &req, &opts, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := CodexIdentity(ctx)
+	scope := s.SocketScope(ctx, auth, false, req, opts)
+	if s == nil || s.Projects() || !scope.Bound() || !s.MatchesTurn(ctx, cfg, auth, req, opts, scope) {
+		t.Fatal("an anonymous SDK credential needs validation and socket ownership only")
+	}
+	m := coreauth.NewManager(nil, nil, nil)
+	m.SetConfig(cfg)
+	ctx = m.WithCodexWebsocketLookup(ctx, func(string) (*coreauth.Auth, bool) { return auth, true })
+	if err := s.CheckLive(ctx, cfg, auth, req, opts, scope); err != nil {
+		t.Fatal(err)
+	}
+	caller = "different"
+	if s.MatchesTurn(ctx, cfg, auth, req, opts, scope) || s.CheckLive(ctx, cfg, auth, req, opts, scope) == nil {
+		t.Fatal("validation-only socket accepted another caller")
 	}
 }
 
@@ -337,5 +415,51 @@ func TestCodexIdentityHistoryKeySpelling(t *testing.T) {
 				t.Errorf("%s: nested or final history validation", path)
 			}
 		}
+	}
+}
+
+func TestCodexIdentityHeaderBatch(t *testing.T) {
+	names := coreauth.CodexHandshakeHeaders()
+	for _, first := range []string{"  first  ", "", "  "} {
+		h := http.Header{"X-Extension": {"unchanged"}}
+		for _, name := range names {
+			h[strings.ToLower(name)] = []string{"last"}
+			h[name] = nil
+			h[strings.ToUpper(name)] = []string{first, "later"}
+		}
+		for range 16 {
+			var got [len(names)]string
+			readCodexHeaderValues(h, names[:], got[:])
+			for i, name := range names {
+				if got[i] != strings.TrimSpace(first) || got[i] != codexIdentityHeaderValue(h, name) {
+					t.Fatalf("%s: selected %q", name, got[i])
+				}
+			}
+		}
+	}
+}
+
+func TestCodexIdentitySocketInputFallback(t *testing.T) {
+	for _, tc := range []struct{ name, session, thread, turn, expectedSession, expectedThread string }{
+		{"direct", "s", "t", `{"thread_id":"other"}`, "s", "t"},
+		{"window", "s", "t", `{"session_id":"other","window_id":"w"}`, "s", "t"},
+		{"thread", "s", "", `{"thread_id":"t","window_id":"w"}`, "s", "t"},
+		{"session", "", "t", `{"session_id":"s","window_id":"w"}`, "s", "t"},
+		{"invalid", "", "", `{"session_id":"s","thread_id":"t",`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{"Session-Id": {tc.session}, "Thread-Id": {tc.thread}, "X-Codex-Turn-Metadata": {tc.turn}}
+			input := codexIdentityInputs(h)
+			if input.session != tc.expectedSession || input.thread != tc.expectedThread {
+				t.Fatal("incorrect fallback")
+			}
+			for _, device := range []bool{false, true} {
+				want := input.scope([32]byte{1}, "client", device)
+				caller := "client"
+				if got := codexSocketScope([32]byte{1}, coreexecutor.Options{Headers: h, WebsocketCallerScope: &caller}, device); got != want {
+					t.Fatal("socket and mapping used different ownership")
+				}
+			}
+		})
 	}
 }

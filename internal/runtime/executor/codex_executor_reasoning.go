@@ -85,7 +85,7 @@ func codexReasoningReplayScopeFromRequestDoc(ctx context.Context, from sdktransl
 	inputItems := doc.Get("input").Array()
 	return codexReasoningReplayScope{
 		modelName:          modelName,
-		sessionKey:         helps.CodexIdentity(ctx).HistoryKey(codexReasoningReplaySessionKeyDoc(ctx, from, req, opts, doc)),
+		sessionKey:         helps.CodexReplayHistoryKey(ctx, codexReasoningReplaySessionKeyDoc(ctx, from, req, opts, doc)),
 		requestFingerprint: codexReplayInputPrefixFingerprint(inputItems, len(inputItems)),
 	}
 }
@@ -763,12 +763,12 @@ func codexAlignReasoningReplayToolCallIDs(inputItems []ojson.Result, replayItems
 			continue
 		}
 
-		updated, err := ojson.SetBytes(replayItem, "call_id", outputCallID)
-		if err != nil {
+		doc := ojson.NewDoc(replayItem)
+		if err := doc.Set("call_id", outputCallID); err != nil {
 			aligned = append(aligned, replayItem)
 			continue
 		}
-		aligned = append(aligned, updated)
+		aligned = append(aligned, doc.Bytes())
 	}
 	return aligned
 }

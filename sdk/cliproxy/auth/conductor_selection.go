@@ -2941,14 +2941,18 @@ func (m *Manager) SelectHomeAuthWithCredentialPolicy(ctx context.Context, provid
 			return nil, errSelection
 		}
 		providerMatches := strings.TrimSpace(provider) == "" || strings.EqualFold(strings.TrimSpace(selection.Provider), strings.TrimSpace(provider))
-		policyMatches := credentialPolicyAllows(policy, selection.Auth)
+		// Refresh and configuration publication replace immutable snapshots.
+		selection.authMu.RLock()
+		grant := selection.Auth
+		selection.authMu.RUnlock()
+		policyMatches := credentialPolicyAllows(policy, grant)
 		if providerMatches && policyMatches {
 			return selection, nil
 		}
 
 		authID := ""
-		if selection.Auth != nil {
-			authID = strings.TrimSpace(selection.Auth.ID)
+		if grant != nil {
+			authID = strings.TrimSpace(grant.ID)
 		}
 		reason := "credential_policy_mismatch"
 		if !providerMatches {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -279,6 +280,26 @@ func applyAuthDisabledState(auth *coreauth.Auth, disabled bool) {
 	auth.Metadata["disabled"] = disabled
 }
 
+// Capture only the validation result while the decoder owns the original keys.
+// A map alone cannot distinguish two writes to the same decoded field.
+type v8AuthFileFields struct {
+	fields  map[string]json.RawMessage
+	modeErr error
+}
+
+func (p *v8AuthFileFields) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &p.fields); err != nil {
+		return err
+	}
+	for field := range p.fields {
+		if rootAuthFileField(field) == config.CodexConvergenceMetadataKey {
+			p.modeErr = validateCodexModeWrite(data, true)
+			break
+		}
+	}
+	return nil
+}
+
 // PatchAuthFileFields updates arbitrary metadata fields of an auth file.
 func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	if h.authManager == nil {
@@ -286,14 +307,22 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 		return
 	}
 
-	var req map[string]json.RawMessage
+	v8 := c.GetBool(ConfigV8ContextKey)
+	var patch v8AuthFileFields
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.UseNumber()
-	if err := decoder.Decode(&req); err != nil {
-		c.JSON(clienterror.HTTPStatusFromErrorOr(err, http.StatusBadRequest), gin.H{"error": "invalid request body"})
+	var errDecode error
+	if v8 {
+		errDecode = decoder.Decode(&patch)
+	} else {
+		errDecode = decoder.Decode(&patch.fields)
+	}
+	if errDecode != nil {
+		c.JSON(clienterror.HTTPStatusFromErrorOr(errDecode, http.StatusBadRequest), gin.H{"error": "invalid request body"})
 		return
 	}
 
+	req := patch.fields
 	nameRaw, ok := req["name"]
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
@@ -354,8 +383,13 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	}
 
 	_, editsMode := req[config.CodexConvergenceMetadataKey]
+	if v8 && editsMode && patch.modeErr == nil {
+		if _, errNext := decoder.Token(); errNext != io.EOF {
+			patch.modeErr = &authFileFieldPatchError{message: "expected a single credential patch"}
+		}
+	}
 	match := c.Request.Header.Values("If-Match")
-	guardMode := c.GetBool(ConfigV8ContextKey) && editsMode && len(match) > 0
+	guardMode := v8 && editsMode && len(match) > 0
 	updatedAuth, committed, errModify := h.authManager.Modify(ctx, targetAuth.ID, targetAuth.RegistrationEpoch, func(current *coreauth.Auth) error {
 		// Compare the downloaded file under the same per-credential gate as persistence.
 		if guardMode {
@@ -363,7 +397,17 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 				return errCheck
 			}
 		}
-		return applyAuthFileFieldsPatch(current, req, requestRetryPatch)
+		if patch.modeErr != nil && editableCodexGrant(current) {
+			return patch.modeErr
+		}
+		if errPatch := applyAuthFileFieldsPatch(current, req, requestRetryPatch); errPatch != nil {
+			return errPatch
+		}
+		// A metadata patch can also introduce an ordinary OAuth grant.
+		if patch.modeErr != nil && editableCodexGrant(current) {
+			return patch.modeErr
+		}
+		return nil
 	})
 	if errors.Is(errModify, errCodexCredentialChanged) {
 		c.JSON(http.StatusPreconditionFailed, gin.H{"error": "precondition_failed"})

@@ -801,7 +801,11 @@ func (m *Manager) retainHomeWebsocketSelection(ctx context.Context, opts cliprox
 		return false
 	}
 	_ = m.endMismatchedHomeSessionSelections(ctx, sessionID, credentialID, routeModel, false)
-	m.rememberHomeRuntimeAuth(sessionID, selectionAuth)
+	if authWebsocketsEnabled(selectionAuth) && CodexOrdinaryOAuth(selectionAuth, false) {
+		m.rememberHomeSelectionRuntimeAuth(sessionID, selection)
+	} else {
+		m.rememberHomeRuntimeAuth(sessionID, selectionAuth)
+	}
 	if !selection.Active() {
 		return false
 	}
@@ -923,6 +927,10 @@ func (m *Manager) rememberHomeSelectionRuntimeAuth(sessionID string, selection *
 	if m == nil || selection == nil {
 		return
 	}
+	// The retained selection may have crossed a config publication since
+	// the routing snapshot. Take the session copy under the publication lock.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	selectionAuth := selection.CloneAuth()
 	if selectionAuth == nil {
 		return
@@ -932,7 +940,6 @@ func (m *Manager) rememberHomeSelectionRuntimeAuth(sessionID string, selection *
 	if sessionID == "" || authID == "" {
 		return
 	}
-	m.mu.Lock()
 	if m.homeRuntimeAuths == nil {
 		m.homeRuntimeAuths = make(map[string]map[string]*Auth)
 	}
@@ -947,7 +954,30 @@ func (m *Manager) rememberHomeSelectionRuntimeAuth(sessionID string, selection *
 	}
 	m.homeRuntimeAuths[sessionID][authID] = selectionAuth
 	m.homeRuntimeAuthOwners[sessionID][authID] = selection
-	m.mu.Unlock()
+}
+
+func (m *Manager) renewHomeCodexContinuityLocked(interrupts func(*Auth) bool) {
+	// Home grants are scoped to the execution session, not the local
+	// registry. Renew the epoch for both the live writer and the next turn.
+	for sessionID, grants := range m.homeRuntimeAuths {
+		for id, a := range grants {
+			if !interrupts(a) {
+				continue
+			}
+			snapshot := a.Clone()
+			snapshot.codexContinuity++
+			grants[id] = snapshot
+			if selection := m.homeRuntimeAuthOwners[sessionID][id]; selection != nil {
+				selection.authMu.Lock()
+				if selection.Auth != nil {
+					nextAuth := selection.Auth.Clone()
+					nextAuth.codexContinuity = snapshot.codexContinuity
+					selection.Auth = nextAuth
+				}
+				selection.authMu.Unlock()
+			}
+		}
+	}
 }
 
 func (m *Manager) replaceHomeSelectionAuth(selection *HomeDispatchSelection, auth *Auth) {
@@ -955,6 +985,12 @@ func (m *Manager) replaceHomeSelectionAuth(selection *HomeDispatchSelection, aut
 		return
 	}
 	m.mu.Lock()
+	if strings.EqualFold(auth.Provider, "codex") {
+		if previous := selection.CloneAuth(); previous != nil {
+			auth = auth.Clone()
+			m.preserveCodexContinuity(previous, auth, updateModeRefresh)
+		}
+	}
 	selection.ReplaceAuth(auth)
 	updated := selection.CloneAuth()
 	if updated == nil {

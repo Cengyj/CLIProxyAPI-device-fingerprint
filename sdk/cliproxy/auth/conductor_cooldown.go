@@ -150,7 +150,7 @@ func (m *Manager) SetConfig(cfg *internalconfig.Config) {
 	}
 	m.configCooldownMu.Lock()
 	defer m.configCooldownMu.Unlock()
-	if m.setConfigSnapshotLocked(cfg) {
+	if cleared, _ := m.setConfigSnapshotLocked(cfg); cleared {
 		m.persistCooldownStatesLocked(context.Background())
 	}
 }
@@ -163,14 +163,18 @@ func (m *Manager) SetConfigSnapshot(cfg *internalconfig.Config) bool {
 	}
 	m.configCooldownMu.Lock()
 	defer m.configCooldownMu.Unlock()
-	return m.setConfigSnapshotLocked(cfg)
+	cleared, _ := m.setConfigSnapshotLocked(cfg)
+	return cleared
 }
 
-func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
+func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) (cleared, accepted bool) {
 	if cfg == nil {
 		cfg = &internalconfig.Config{}
 	} else {
 		cfg = cfg.CloneForRuntime()
+	}
+	if _, err := internalconfig.ParseCodexConvergenceMode(cfg.Codex.IdentityConvergence.Mode); err != nil {
+		return false, false
 	}
 	m.mu.RLock()
 	oldCooldownStore := m.cooldownStore
@@ -179,7 +183,7 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	if homeSessionAliasTTL(previousCfg) != homeSessionAliasTTL(cfg) {
 		m.homeSessionAliases.clear()
 	}
-	m.runtimeConfig.Store(cfg)
+	m.publishCodexConfig(previousCfg, cfg)
 	if skipAntigravityTOSRefreshEnabled(previousCfg) != skipAntigravityTOSRefreshEnabled(cfg) || antigravityRefreshSettings(previousCfg) != antigravityRefreshSettings(cfg) {
 		m.rescheduleAntigravityRefreshLoop()
 	}
@@ -195,7 +199,7 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 		m.clearHomeRuntimeAuths()
 	}
 	m.rebuildAPIKeyModelAliasFromRuntimeConfig()
-	return clearedCooldowns
+	return clearedCooldowns, true
 }
 
 // ApplyConfigWithCooldownStateStore serializes a config update with its cooldown
@@ -217,7 +221,9 @@ func (m *Manager) ApplyConfigWithCooldownStateStore(ctx context.Context, cfg *in
 	m.mu.RLock()
 	oldStore := m.cooldownStore
 	m.mu.RUnlock()
-	m.setConfigSnapshotLocked(cfg)
+	if _, accepted := m.setConfigSnapshotLocked(cfg); !accepted {
+		return false
+	}
 	if oldStore != nil && !m.persistCooldownStatesToLocked(ctx, oldStore) {
 		return false
 	}
@@ -2202,6 +2208,10 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 // markResult records an execution result, notifies hooks, and reports whether
 // this result marked the credential as InferenceVerified.
 func (m *Manager) markResult(ctx context.Context, result Result) bool {
+	return m.markDispatchedResult(ctx, result, nil)
+}
+
+func (m *Manager) markDispatchedResult(ctx context.Context, result Result, codexDispatch *Auth) bool {
 	if result.AuthID == "" {
 		return false
 	}
@@ -2240,9 +2250,14 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 	defer releaseMutation()
 	m.mu.Lock()
 	if auth, ok := m.auths[result.AuthID]; ok && auth != nil {
-		if isStaleExecutionResult(result, auth) {
+		// A failed refresh already marked its own token. Its 401 must
+		// still suspend the model on the same, unchanged grant.
+		ownRejection := rejectsToken && result.ExecutionSeq != 0 && auth.codexRejectedSeq == result.ExecutionSeq &&
+			result.AccessToken != "" && auth.RejectedAccessToken == result.AccessToken
+		superseded := codexResultSuperseded(codexDispatch, auth, ownRejection)
+		if superseded || isStaleExecutionResult(result, auth) {
 			staleEpoch := result.RegistrationEpoch > 0 && result.RegistrationEpoch < auth.RegistrationEpoch
-			if !staleEpoch && rejectsToken && result.AccessToken != "" {
+			if !superseded && !staleEpoch && rejectsToken && result.AccessToken != "" {
 				if recordRejectedTokenOnAuth(auth, result.AccessToken) {
 					auth.Generation++
 					auth.UpdatedAt = now
@@ -3140,7 +3155,11 @@ func (m *Manager) recordExecutionResult(ctx context.Context, result Result, auth
 		}
 	}
 	if !ephemeral {
-		m.MarkResult(ctx, result)
+		var dispatched *Auth
+		if !result.SkipQuotaObservation {
+			dispatched = codexResultDispatch(ctx, auth, result.Options)
+		}
+		m.markDispatchedResult(ctx, result, dispatched)
 		return
 	}
 	m.reportHomeResult(ctx, result, auth)
@@ -3176,6 +3195,10 @@ func (m *Manager) reportHomeResult(ctx context.Context, result Result, auth *Aut
 }
 
 func (m *Manager) recordAvailabilityNeutralResult(ctx context.Context, result Result) {
+	m.recordDispatchedNeutralResult(ctx, result, nil)
+}
+
+func (m *Manager) recordDispatchedNeutralResult(ctx context.Context, result Result, codexDispatch *Auth) {
 	if result.AuthID == "" {
 		return
 	}
@@ -3192,7 +3215,7 @@ func (m *Manager) recordAvailabilityNeutralResult(ctx context.Context, result Re
 	defer releaseMutation()
 	m.mu.Lock()
 	if auth, ok := m.auths[result.AuthID]; ok && auth != nil {
-		if isStaleExecutionResult(result, auth) {
+		if codexResultSuperseded(codexDispatch, auth, false) || isStaleExecutionResult(result, auth) {
 			m.mu.Unlock()
 			releaseMutation()
 			m.hook.OnResult(ctx, result)

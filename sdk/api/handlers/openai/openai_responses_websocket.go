@@ -21,6 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -501,8 +502,9 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 	}
 	authBody := payload
 	if requestModelName != "" && json.Valid(payload) && strings.TrimSpace(ojson.GetBytesNoCopy(payload, "model").String()) == "" {
-		if updated, errSet := ojson.SetBytes(bytes.Clone(payload), "model", requestModelName); errSet == nil {
-			authBody = updated
+		doc := ojson.NewDoc(payload)
+		if errSet := doc.Set("model", requestModelName); errSet == nil {
+			authBody = doc.Bytes()
 		}
 	}
 	req := sourceReq.Clone(sourceReq.Context())
@@ -646,6 +648,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	}
 	downstreamSessionKey := websocketDownstreamSessionKey(c.Request)
 	var codexHistory codexFallbackHistory
+	var requireCodexContext bool
 	defer codexHistory.close()
 	retainResponsesWebsocketToolCaches(downstreamSessionKey)
 	clientIP := websocketClientAddress(c)
@@ -1062,9 +1065,17 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		var requestJSON []byte
 		var updatedLastRequest []byte
 		var errMsg *interfaces.ErrorMessage
-		previousResponseID := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "previous_response_id").String())
+		var previousResponseID string
+		uniqueParent := true
+		if codexHistory.owner != "" && !nativeWebsocketPassthrough {
+			previousResponseID, uniqueParent = helps.CodexHistoryParent(payload)
+		} else {
+			previousResponseID = strings.TrimSpace(ojson.GetBytesNoCopy(payload, "previous_response_id").String())
+		}
 		isPrewarm := !useUpstreamWebsocketPassthrough && shouldHandleResponsesWebsocketPrewarmLocally(payload, false)
-		if pendingPrewarmID != "" && previousResponseID != "" {
+		if !uniqueParent || requireCodexContext && (ojson.GetBytesNoCopy(payload, "type").String() != wsRequestTypeCreate || !helps.CodexFullContext(payload)) {
+			errMsg = responsesWebsocketPreviousResponseNotFoundError()
+		} else if pendingPrewarmID != "" && previousResponseID != "" {
 			if previousResponseID != pendingPrewarmID {
 				errMsg = responsesWebsocketPreviousResponseNotFoundError()
 			} else {
@@ -1096,7 +1107,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			requestJSON, errMsg = normalizeResponsesWebsocketPassthroughRequest(payload, requestModelName)
 		} else if len(lastRequest) == 0 && previousResponseID != "" {
 			errMsg = responsesWebsocketPreviousResponseNotFoundError()
-		} else if previousResponseID != "" && (localCompactionBoundary || strings.HasPrefix(previousResponseID, "resp_ag_compact_")) && previousResponseID != strings.TrimSpace(lastResponseID) {
+		} else if previousResponseID != "" && (codexHistory.owner != "" || localCompactionBoundary || strings.HasPrefix(previousResponseID, "resp_ag_compact_")) && previousResponseID != strings.TrimSpace(lastResponseID) {
 			errMsg = responsesWebsocketPreviousResponseNotFoundError()
 		} else {
 			requestJSON, updatedLastRequest, errMsg = normalizeResponsesWebsocketRequestWithIncrementalState(
@@ -1143,8 +1154,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 
 		if isPrewarm {
-			if updated, errDelete := ojson.DeleteBytes(updatedLastRequest, "generate"); errDelete == nil {
-				updatedLastRequest = updated
+			updatedDoc := ojson.NewDoc(updatedLastRequest)
+			if errDelete := updatedDoc.Delete("generate"); errDelete == nil {
+				updatedLastRequest = updatedDoc.Bytes()
 			}
 			lastRequest = updatedLastRequest
 			lastResponseOutput = []byte("[]")
@@ -1220,6 +1232,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			cliCtx = cliproxyexecutor.WithDownstreamWebsocket(cliCtx)
 			cliCtx = codexHistory.context(cliCtx, payload, beforeToolRepair, requestJSON, toolCacheTurn, len(lastRequest) > 0 && pendingPrewarmID == "")
+			if requireCodexContext {
+				cliCtx = helps.WithCodexRebuild(cliCtx)
+			}
 			if !nativeWebsocketPassthrough && !ojson.GetBytesNoCopy(payload, "instructions").Exists() {
 				if inherited := ojson.GetBytesNoCopy(requestJSON, "instructions"); inherited.Exists() {
 					cliCtx = cliproxyexecutor.WithInheritedWebsocketInstructions(cliCtx, strings.Clone(inherited.Raw))
@@ -1227,10 +1242,10 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			cliCtx = cliproxyexecutor.WithLocalWebsocketTurnTracker(cliCtx)
 			cliCtx = cliproxyexecutor.WithWebsocketInputEpoch(cliCtx, &inputEpoch, msgEpoch)
+			// Pooled and fallback attempts can also wait across a credential update.
+			cliCtx = h.AuthManager.WithCodexWebsocketSession(cliCtx, passthroughSessionID)
 			if duplexInput != nil {
 				cliCtx = cliproxyexecutor.WithWebsocketInput(cliCtx, duplexInput)
-				// Check status and ownership on the same live credential snapshot.
-				cliCtx = h.AuthManager.WithCodexWebsocketLookup(cliCtx, sessionAuthByID)
 				boundPrincipal := usage.APIKeyFromContext(cliCtx)
 				cliCtx = cliproxyexecutor.WithWebsocketTurnAuthorizer(cliCtx, func(turnPayload []byte) ([]byte, error) {
 					principal, errAuth := h.authenticateResponsesWebsocketTurn(c, upgradeRequest, turnPayload, modelName, false)
@@ -1434,6 +1449,18 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 					wsTerminateErr = lossWriteErr
 					return
 				}
+				var turn *cliproxyexecutor.UpstreamWebsocketTurnError
+				if errors.As(forwardErrMsg.Error, &turn) && turn.FullContextRequired && turn.NotSent &&
+					codexHistory.owner != "" && !coreauth.IsCodexUnknownParentError(turn) {
+					codexHistory.close()
+					codexHistory = codexFallbackHistory{}
+					lastRequest, lastResponseOutput = nil, []byte("[]")
+					lastResponseID, pendingPrewarmID = "", ""
+					lastResponsePendingToolCallIDs = nil
+					observedCompaction.clear()
+					localCompactionBoundary = false
+					requireCodexContext = true
+				}
 				// Keep the credential: the next full create reconnects on it, never on another one.
 				if (attemptedUpstreamMode == responsesWebsocketUpstreamModeWS || upstreamMode == responsesWebsocketUpstreamModeWS) && lastAttemptedAuthID != "" {
 					upstreamMode = responsesWebsocketUpstreamModeWS
@@ -1489,6 +1516,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 
 		nextLastRequest = codexHistory.commit(toolCacheTurn, nextLastRequest)
+		requireCodexContext = false
 		pendingPrewarmID = ""
 		localTurnExecuted := cliproxyexecutor.LocalWebsocketTurnExecuted(cliCtx)
 		if localTurnExecuted {
@@ -1663,7 +1691,10 @@ func writeResponsesWebsocketPreviousResponseNotFound(writer *responsesWebsocketW
 		return errBuild
 	}
 	if eventID := ojson.GetBytesNoCopy(payload, "event_id").String(); eventID != "" {
-		errorPayload, _ = ojson.SetBytes(errorPayload, "error.event_id", eventID)
+		doc := ojson.NewDoc(errorPayload)
+		if errSet := doc.Set("error.event_id", eventID); errSet == nil {
+			errorPayload = doc.Bytes()
+		}
 	}
 	return writeResponsesWebsocketPayload(writer, wsTimelineLog, errorPayload, time.Now())
 }

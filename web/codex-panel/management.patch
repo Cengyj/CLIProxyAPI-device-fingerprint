@@ -1,20 +1,26 @@
 diff --git a/src/types/visualConfig.ts b/src/types/visualConfig.ts
-index 6b3c0ff..7595d7d 100644
+index 6b3c0ff..c4bf16b 100644
 --- a/src/types/visualConfig.ts
 +++ b/src/types/visualConfig.ts
-@@ -177,6 +177,7 @@ export type VisualConfigValues = {
+@@ -1,4 +1,5 @@
+ import type { ErrorRuleDraft } from '@/features/providers/errorRules';
++import type { IdentityMode } from '@/services/api/codexMode';
+
+ export type OAuthChannelRules = { channel: string; rules: ErrorRuleDraft[] };
+
+@@ -177,6 +178,7 @@ export type VisualConfigValues = {
    claudeModelLevelCooling: boolean;
    claudeDisableCloakMode: boolean;
    claudeCodeDisableCloakingModelList: boolean;
-+  codexDeviceIdentity: boolean;
++  codexDeviceIdentity: IdentityMode;
    codexDisableCloaking: boolean;
    codexModelLevelCooling: boolean;
    codexStreamBootstrapBuffering: boolean;
-@@ -297,6 +298,7 @@ export const DEFAULT_VISUAL_VALUES: VisualConfigValues = {
+@@ -297,6 +299,7 @@ export const DEFAULT_VISUAL_VALUES: VisualConfigValues = {
    claudeModelLevelCooling: false,
    claudeDisableCloakMode: false,
    claudeCodeDisableCloakingModelList: false,
-+  codexDeviceIdentity: false,
++  codexDeviceIdentity: 'off',
    codexDisableCloaking: false,
    codexModelLevelCooling: false,
    codexStreamBootstrapBuffering: false,
@@ -50,7 +56,7 @@ index c9c4ad9..d14a917 100644
      fieldId: 'codexDisableCloaking',
      sectionId: 'advanced',
 diff --git a/src/features/config/visualConfigAdditions.ts b/src/features/config/visualConfigAdditions.ts
-index 79682ee..8f1c0f4 100644
+index 79682ee..9a79a43 100644
 --- a/src/features/config/visualConfigAdditions.ts
 +++ b/src/features/config/visualConfigAdditions.ts
 @@ -7,6 +7,7 @@ import type {
@@ -86,34 +92,37 @@ index 79682ee..8f1c0f4 100644
        if (isScalar(scalar) && scalar.source) raw = scalar.source; // Show the literal, not the rounded JS number.
      }
 +    if (kind === 'mode') {
-+      values[key] = readMode(raw) === 'device';
++      values[key] = readMode(raw) === 'device' ? 'device' : 'off';
 +      continue;
 +    }
      Object.assign(values, {
        [key]:
          kind === 'boolean' ? readConfigBoolean(raw, DEFAULT_VISUAL_VALUES[key]) : String(raw ?? ''),
-@@ -251,7 +262,7 @@ export function writeVisualAdditions(
-   for (const { key, path, kind } of ADDITION_FIELDS) {
-     if (!dirty.has(key)) continue;
-     if (guardedScalar(key)) assertScalarEditSafe(doc, path);
--    const value = values[key];
-+    const value = kind === 'mode' ? (values[key] ? 'device' : 'off') : values[key];
-     if (typeof value === 'string' && !value.trim()) {
-       doc.deleteIn(path);
-       continue;
 diff --git a/src/features/config/components/sections/SectionOAuthBehavior.tsx b/src/features/config/components/sections/SectionOAuthBehavior.tsx
-index 2669bd3..7baf719 100644
+index 2669bd3..c5a57ad 100644
 --- a/src/features/config/components/sections/SectionOAuthBehavior.tsx
 +++ b/src/features/config/components/sections/SectionOAuthBehavior.tsx
-@@ -122,6 +122,14 @@ export function SectionOAuthBehavior({
+@@ -10,6 +10,7 @@ import {
+   BlockSetting,
+   FieldHint,
+   FieldStack,
++  SelectSetting,
+   SettingList,
+   TextSetting,
+   ToggleSetting,
+@@ -122,6 +123,18 @@ export function SectionOAuthBehavior({
          </SettingList>
 
          <SettingList title={t('config_management.visual.additions.codexTitle')}>
-+          <ToggleSetting
++          <SelectSetting
 +            fieldId="codexDeviceIdentity"
 +            label={t('codex_identity.title')}
 +            description={t('codex_identity.default_hint')}
-+            checked={values.codexDeviceIdentity}
++            value={values.codexDeviceIdentity}
++            options={[
++              { value: 'off', label: t('codex_identity.off') },
++              { value: 'device', label: t('codex_identity.device') },
++            ]}
 +            disabled={disabled}
 +            onChange={(codexDeviceIdentity) => onChange({ codexDeviceIdentity })}
 +          />
@@ -121,10 +130,10 @@ index 2669bd3..7baf719 100644
              fieldId="codexDisableCloaking"
              label={t('config_management.visual.additions.codexDisableCloaking.label')}
 diff --git a/tests/visualConfigV8.test.ts b/tests/visualConfigV8.test.ts
-index 7d4a55b..602c013 100644
+index 7d4a55b..3af1d89 100644
 --- a/tests/visualConfigV8.test.ts
 +++ b/tests/visualConfigV8.test.ts
-@@ -354,6 +354,22 @@ describe('v8 scalar read/write path parity', () => {
+@@ -354,6 +354,23 @@ describe('v8 scalar read/write path parity', () => {
      'codexLiveMediaRelayUDPPortMin',
      'codexLiveMediaRelayUDPPortMax',
    ]);
@@ -133,37 +142,52 @@ index 7d4a55b..602c013 100644
 +      'oauth: {providers: {codex: {identity-convergence: {installation-id: custom, future: 4}}}}\n';
 +    const read = (source: string) =>
 +      parseYaml(source).oauth.providers.codex['identity-convergence'];
++    expect(runVisualConfig(input).visualValues.codexDeviceIdentity).toBe('off');
 +    const unchanged = runVisualConfig(input, [{ debug: true }]).applyVisualChangesToYaml(input);
 +    expect(read(unchanged)).toEqual(read(input));
 +    const enabled = runVisualConfig(input, [
-+      { codexDeviceIdentity: true },
++      { codexDeviceIdentity: 'device' },
 +    ]).applyVisualChangesToYaml(input);
 +    expect(read(enabled)).toEqual({ ...read(input), mode: 'device' });
 +    const disabled = runVisualConfig(enabled, [
-+      { codexDeviceIdentity: false },
++      { codexDeviceIdentity: 'off' },
 +    ]).applyVisualChangesToYaml(enabled);
 +    expect(read(disabled)).toEqual({ ...read(input), mode: 'off' });
 +  });
    for (const entry of CONFIG_FIELD_SEARCH_INDEX) {
      const field = FIELD_VALUE_KEYS[entry.fieldId][0];
      if (field.includes('.') || !entry.yamlKeys) continue;
-@@ -380,7 +396,15 @@ describe('v8 scalar read/write path parity', () => {
-       if (field === 'tlsEnable') path.push('enable');
-       if (field === 'pluginsEnabled') path.push('enabled');
-       const expected =
--        field === 'apiKeysText' ? [value] : numericFields.has(field) ? Number(value) : value;
+@@ -363,17 +380,19 @@ describe('v8 scalar read/write path parity', () => {
+     test(`${field} reads and writes ${entry.yamlKeys.join('.')}`, () => {
+       const baseline = runVisualConfig(fixture).visualValues[key];
+       const value =
+-        typeof baseline === 'boolean'
+-          ? !baseline
+-          : numericFields.has(field)
+-            ? '1'
+-            : field === 'routingSessionAffinityRebindOn'
+-              ? 'quota'
+-              : field === 'routingStrategy'
+-                ? 'fill-first'
+-                : field === 'disableImageGeneration'
+-                  ? 'chat'
+-                  : 'fixture-updated';
 +        field === 'codexDeviceIdentity'
-+          ? value
-+            ? 'device'
-+            : 'off'
-+          : field === 'apiKeysText'
-+            ? [value]
++          ? 'device'
++          : typeof baseline === 'boolean'
++            ? !baseline
 +            : numericFields.has(field)
-+              ? Number(value)
-+              : value;
-       expect(
-         path.reduce<unknown>(
-           (node, key) => (node as Record<string, unknown>)[key],
++              ? '1'
++              : field === 'routingSessionAffinityRebindOn'
++                ? 'quota'
++                : field === 'routingStrategy'
++                  ? 'fill-first'
++                  : field === 'disableImageGeneration'
++                    ? 'chat'
++                    : 'fixture-updated';
+       const config = runVisualConfig(fixture, [{ [field]: value }]);
+       const output = config.applyVisualChangesToYaml(fixture);
+       const path = [...entry.yamlKeys!];
 diff --git a/src/services/api/authFiles.ts b/src/services/api/authFiles.ts
 index 93c46fb..635a421 100644
 --- a/src/services/api/authFiles.ts
@@ -215,10 +239,10 @@ index 93c46fb..635a421 100644
      const blob = await authFilesApi.download(name);
      return blob.text();
 diff --git a/src/features/authFiles/hooks/useAuthFilesPrefixProxyEditor.ts b/src/features/authFiles/hooks/useAuthFilesPrefixProxyEditor.ts
-index f96acf4..abb235b 100644
+index f96acf4..9f289e8 100644
 --- a/src/features/authFiles/hooks/useAuthFilesPrefixProxyEditor.ts
 +++ b/src/features/authFiles/hooks/useAuthFilesPrefixProxyEditor.ts
-@@ -7,9 +7,19 @@ import {
+@@ -7,9 +7,22 @@ import {
    type CredentialPolicyField,
    type CredentialPolicyValue,
  } from '@/features/authFiles/credentialPolicy';
@@ -229,17 +253,20 @@ index f96acf4..abb235b 100644
 +import {
 +  canEditMode,
 +  credentialModeTag,
++  credentialModeIssue,
++  createModeReader,
++  matchesCodexGrant,
 +  modeChannel,
-+  modeReadError,
 +  readGlobalMode,
 +  readMode,
 +  type CredentialChoice,
 +  type IdentityMode,
 +} from '@/services/api/codexMode';
++import type { LoadFilesOptions } from './useAuthFilesData';
  import { notifyAuthFilesChanged } from '@/features/authFiles/authFilesEvents';
  import type { AuthFileItem } from '@/types';
  import { useNotificationStore } from '@/stores';
-@@ -53,6 +63,7 @@ export type PrefixProxyEditorField =
+@@ -53,14 +66,24 @@ export type PrefixProxyEditorField =
    | 'websockets'
    | 'usingApi'
    | 'useSiwc'
@@ -247,21 +274,33 @@ index f96acf4..abb235b 100644
    | 'note'
    | 'excludedModelsText'
    | 'headersText';
-@@ -61,6 +72,13 @@ export type PrefixProxyEditorFieldValue = string | boolean | CredentialPolicyVal
 
+ export type PrefixProxyEditorFieldValue = string | boolean | CredentialPolicyValue;
+
++type ModeIssue = 'changed' | 'rejected' | 'unconfirmed' | 'read_failed' | 'inherit_changed';
++
  export type PrefixProxyEditorState = {
    policy?: CredentialPolicyDraft;
 +  identity?: {
 +    choice?: CredentialChoice;
 +    global?: IdentityMode;
 +    tag?: string;
-+    pending?: boolean;
-+    refresh: () => Promise<IdentityMode | undefined>;
++    issue?: ModeIssue;
++    refresh: (policy?: 'fresh') => Promise<IdentityMode | undefined>;
 +  };
    fileName: string;
    fileInfoText: string;
    loading: boolean;
-@@ -399,6 +417,15 @@ export const buildAuthFileFieldsPatch = (
+@@ -95,7 +118,7 @@ export type PrefixProxyEditorState = {
+
+ export type UseAuthFilesPrefixProxyEditorOptions = {
+   disableControls: boolean;
+-  loadFiles: () => Promise<void>;
++  loadFiles: (options?: LoadFilesOptions) => Promise<void>;
+   onFilesMutated?: (names: string[]) => void;
+ };
+
+@@ -399,10 +422,40 @@ export const buildAuthFileFieldsPatch = (
      }
    }
 
@@ -277,7 +316,32 @@ index f96acf4..abb235b 100644
    Object.assign(patch, buildCredentialPolicyPatch(original, editor.policy));
    return patch;
  };
-@@ -463,6 +490,9 @@ const buildPrefixProxyUpdatedText = (
+
++// Reuse the editor's normalization for mixed drafts. Ignore changes outside this write.
++export function matchesCodexEdit(
++  editor: PrefixProxyEditorState,
++  payload: AuthFileFieldsPatch,
++  saved: unknown
++) {
++  if (
++    !editor.json ||
++    !isRecordObject(saved) ||
++    !matchesCodexGrant(editor.json, saved) ||
++    readMode(saved.codex_convergence_mode) !== readMode(payload.codex_convergence_mode)
++  )
++    return false;
++  const fields = Object.keys(payload);
++  if (fields.length === 1) return true;
++  const pending = buildAuthFileFieldsPatch({ ...editor, json: saved }, (key) => key);
++  const normalize = (key: string) => key.replace('-', '_');
++  const changed = new Set(Object.keys(pending).map(normalize));
++  return fields.every((key) => !changed.has(normalize(key)));
++}
++
+ const buildPrefixProxyUpdatedText = (
+   editor: PrefixProxyEditorState | null,
+   resolveError: (key: AuthFileEditorErrorKey) => string
+@@ -463,6 +516,9 @@ const buildPrefixProxyUpdatedText = (
      next['excluded-models'] = patch['excluded-models'];
    }
 
@@ -287,7 +351,7 @@ index f96acf4..abb235b 100644
    applyCredentialPolicyPatch(next, patch);
    applyHeadersPatch(next, patch.headers);
 
-@@ -492,6 +522,23 @@ export function useAuthFilesPrefixProxyEditor(
+@@ -492,6 +548,23 @@ export function useAuthFilesPrefixProxyEditor(
 
    const [prefixProxyEditor, setPrefixProxyEditor] = useState<PrefixProxyEditorState | null>(null);
 
@@ -298,7 +362,7 @@ index f96acf4..abb235b 100644
 +      if (!document.hidden) void refreshMode();
 +    };
 +    const channel = modeChannel();
-+    if (channel) channel.onmessage = refresh;
++    if (channel) channel.onmessage = () => void refreshMode('fresh');
 +    window.addEventListener('focus', refresh);
 +    document.addEventListener('visibilitychange', refresh);
 +    return () => {
@@ -311,7 +375,7 @@ index f96acf4..abb235b 100644
    const hasBlockingValidationError = Boolean(
      (prefixProxyEditor?.headersTouched && prefixProxyEditor.headersError) ||
      prefixProxyEditor?.weightError ||
-@@ -564,7 +611,8 @@ export function useAuthFilesPrefixProxyEditor(
+@@ -564,7 +637,8 @@ export function useAuthFilesPrefixProxyEditor(
      });
 
      try {
@@ -321,23 +385,18 @@ index f96acf4..abb235b 100644
        if (!isCurrentEditor()) return;
        const trimmed = rawText.trim();
 
-@@ -598,6 +646,30 @@ export function useAuthFilesPrefixProxyEditor(
+@@ -598,6 +672,25 @@ export function useAuthFilesPrefixProxyEditor(
        const providerKey = normalizeProviderKey(
          String(json.type ?? json.provider ?? file.type ?? file.provider ?? '')
        );
-+      let readId = 0;
-+      const refresh = async () => {
++      const refresh = createModeReader(readGlobalMode, (global) => {
 +        if (!isCurrentEditor()) return;
-+        const id = ++readId;
-+        const global = await readGlobalMode().catch(() => undefined);
-+        if (!isCurrentEditor() || id !== readId) return;
 +        setPrefixProxyEditor((prev) =>
 +          prev?.identity?.refresh === refresh && prev.identity.global !== global
 +            ? { ...prev, identity: { ...prev.identity, global } }
 +            : prev
 +        );
-+        return global;
-+      };
++      });
 +      const identity =
 +        providerKey === 'codex' &&
 +        fileProviderKey === 'codex' &&
@@ -352,7 +411,7 @@ index f96acf4..abb235b 100644
        const prefix = typeof json.prefix === 'string' ? json.prefix : '';
        const proxyUrl = typeof json.proxy_url === 'string' ? json.proxy_url : '';
        const priority = parsePriorityValue(json.priority);
-@@ -628,6 +700,7 @@ export function useAuthFilesPrefixProxyEditor(
+@@ -628,6 +721,7 @@ export function useAuthFilesPrefixProxyEditor(
            invalidContentPreview: '',
            json,
            policy: readCredentialPolicy(json),
@@ -360,7 +419,7 @@ index f96acf4..abb235b 100644
            providerKey,
            prefix,
            proxyUrl,
-@@ -652,6 +725,7 @@ export function useAuthFilesPrefixProxyEditor(
+@@ -652,6 +746,7 @@ export function useAuthFilesPrefixProxyEditor(
            error: null,
          };
        });
@@ -368,16 +427,17 @@ index f96acf4..abb235b 100644
      } catch (err: unknown) {
        if (!isCurrentEditor()) return;
        const errorMessage = err instanceof Error ? err.message : t('notification.download_failed');
-@@ -669,6 +743,8 @@ export function useAuthFilesPrefixProxyEditor(
+@@ -669,6 +764,9 @@ export function useAuthFilesPrefixProxyEditor(
    ) => {
      setPrefixProxyEditor((prev) => {
        if (!prev) return prev;
-+      if (prev.identity?.pending)
-+        prev = { ...prev, identity: { ...prev.identity, pending: false } };
++      if (prev.identity?.issue === 'unconfirmed' || prev.identity?.issue === 'changed') return prev;
++      if (prev.identity?.issue)
++        prev = { ...prev, identity: { ...prev.identity, issue: undefined } };
        if (field === 'requestRetry' || field === 'modelAliases' || field === 'errorRules') {
          const policy = prev.policy ?? readCredentialPolicy(prev.json ?? {});
          return {
-@@ -702,6 +778,10 @@ export function useAuthFilesPrefixProxyEditor(
+@@ -702,6 +800,10 @@ export function useAuthFilesPrefixProxyEditor(
        if (field === 'websockets') {
          return { ...prev, websockets: Boolean(value), websocketsTouched: true };
        }
@@ -388,87 +448,90 @@ index f96acf4..abb235b 100644
        if (field === 'useSiwc') {
          return { ...prev, useSiwc: Boolean(value), useSiwcTouched: true };
        }
-@@ -755,9 +835,52 @@ export function useAuthFilesPrefixProxyEditor(
+@@ -755,18 +857,75 @@ export function useAuthFilesPrefixProxyEditor(
        return { ...prev, saving: true };
      });
 
 +    const mode = payload.codex_convergence_mode;
 +    const identity = prefixProxyEditor.identity;
-+    let pending = Boolean(identity?.pending && mode !== undefined);
++    const reportIssue = (issue: ModeIssue) => {
++      if (!isCurrentEditor()) return;
++      showNotification(t(`codex_identity.${issue}`), 'error');
++      setPrefixProxyEditor((prev) =>
++        prev?.identity && prev.identity.refresh === identity?.refresh
++          ? { ...prev, saving: false, identity: { ...prev.identity, issue } }
++          : prev
++      );
++    };
      try {
 -      await authFilesApi.patchFields(name, payload);
-+      const loadCredential = async () => {
-+        let failure = 'codex_identity.changed';
-+        try {
-+          const data: unknown = JSON.parse(await authFilesApi.downloadText(name));
-+          if (isRecordObject(data) && canEditMode(data)) return data;
-+        } catch (error) {
-+          // Never put token-file content or JSON parse errors into notifications.
-+          failure = modeReadError(error);
-+        }
-+        throw new Error(t(failure));
-+      };
-+      if (!pending) {
-+        if (mode === null && identity) {
-+          const latest = await identity.refresh();
-+          if (!isCurrentEditor()) return;
-+          if (!latest) throw new Error(t('codex_identity.read_failed'));
-+          if (latest !== identity.global) throw new Error(t('codex_identity.inherit_changed'));
-+        }
-+        if (mode !== undefined && !identity?.tag) {
-+          // Servers without a conditional credential write can still detect prior edits.
-+          const current = await loadCredential();
-+          if (!isCurrentEditor()) return;
-+          if (JSON.stringify(current) !== prefixProxyEditor.originalText)
-+            throw new Error(t('codex_identity.changed'));
-+        }
-+        await authFilesApi.patchFields(
-+          name,
-+          payload,
-+          mode !== undefined ? identity?.tag : undefined
-+        );
-+        if (!isCurrentEditor()) return;
-+        pending = mode !== undefined;
-+      }
 +      if (mode !== undefined) {
-+        const saved = await loadCredential();
-+        if (readMode(saved.codex_convergence_mode) !== readMode(mode)) {
-+          pending = false;
-+          throw new Error(t('codex_identity.changed'));
++        if (!identity?.tag || identity.issue === 'changed') return reportIssue('changed');
++        if (identity.issue !== 'unconfirmed') {
++          if (mode === null) {
++            const latest = await identity.refresh('fresh');
++            if (!isCurrentEditor()) return;
++            if (!latest) return reportIssue('read_failed');
++            if (latest !== identity.global) return reportIssue('inherit_changed');
++          }
++          try {
++            await authFilesApi.patchFields(name, payload, identity.tag);
++          } catch (err) {
++            return reportIssue(credentialModeIssue(err));
++          }
++          if (!isCurrentEditor()) return;
 +        }
++        // Verify the original grant and the requested value. A read retry never resends the patch.
++        try {
++          const saved = await authFilesApi.downloadSnapshot(name);
++          const data: unknown = JSON.parse(await saved.blob.text());
++          if (!isCurrentEditor()) return;
++          if (!credentialModeTag(saved.etag)) return reportIssue('unconfirmed');
++          if (!matchesCodexEdit(prefixProxyEditor, payload, data)) return reportIssue('changed');
++          if (saved.etag === identity.tag) return reportIssue('unconfirmed');
++        } catch (err) {
++          return reportIssue(credentialModeIssue(err, 'read'));
++        }
++      } else {
++        await authFilesApi.patchFields(name, payload);
 +      }
        if (!isCurrentEditor()) return;
-+      pending = false;
        onFilesMutated?.([name]);
-       notifyAuthFilesChanged();
-       showNotification(t('auth_files.prefix_proxy_saved_success', { name }), 'success');
-@@ -765,10 +888,22 @@ export function useAuthFilesPrefixProxyEditor(
+-      notifyAuthFilesChanged();
+-      showNotification(t('auth_files.prefix_proxy_saved_success', { name }), 'success');
+-      await loadFiles();
++      // Only the sidebar count subscribes to this event. A mode-only edit cannot change it.
++      if (mode === undefined || Object.keys(payload).length > 1) notifyAuthFilesChanged();
++      const success = t('auth_files.prefix_proxy_saved_success', { name });
++      if (mode === undefined) {
++        showNotification(success, 'success');
++        await loadFiles();
++      } else {
++        const refreshed = await loadFiles({ background: true, throwOnError: true }).then(
++          () => true,
++          () => false
++        );
++        if (!isCurrentEditor()) return;
++        if (refreshed) showNotification(success, 'success');
++        else showNotification(t('codex_identity.file_refresh_failed'), 'warning');
++      }
        if (isCurrentEditor()) closePrefixProxyEditor();
      } catch (err: unknown) {
        if (!isCurrentEditor()) return;
 -      const errorMessage = err instanceof Error ? err.message : '';
 -      showNotification(`${t('notification.update_failed')}: ${errorMessage}`, 'error');
-+      const conflict = mode !== undefined && modeReadError(err) === 'codex_identity.changed';
-+      const errorMessage = conflict
-+        ? t('codex_identity.changed')
-+        : err instanceof Error
-+          ? err.message
-+          : '';
-+      showNotification(
-+        pending
-+          ? t('codex_identity.unconfirmed')
-+          : `${t('notification.update_failed')}: ${errorMessage}`,
-+        'error'
-+      );
++      const message =
++        mode !== undefined
++          ? t('notification.refresh_failed')
++          : err instanceof Error
++            ? err.message
++            : '';
++      showNotification(`${t('notification.update_failed')}: ${message}`, 'error');
        setPrefixProxyEditor((prev) => {
          if (!prev || prev.fileName !== name) return prev;
-+        if (prev.identity && mode !== undefined)
-+          return { ...prev, saving: false, identity: { ...prev.identity, pending } };
          return { ...prev, saving: false };
-       });
-     }
 diff --git a/src/features/authFiles/components/AuthFileDetailsSheet.tsx b/src/features/authFiles/components/AuthFileDetailsSheet.tsx
-index f062863..fd5d5d7 100644
+index f062863..a5b53b7 100644
 --- a/src/features/authFiles/components/AuthFileDetailsSheet.tsx
 +++ b/src/features/authFiles/components/AuthFileDetailsSheet.tsx
 @@ -4,6 +4,7 @@ import { Trans, useTranslation } from 'react-i18next';
@@ -479,258 +542,328 @@ index f062863..fd5d5d7 100644
  import { Input } from '@/components/ui/Input';
  import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
  import { useNotificationStore } from '@/stores';
-@@ -163,7 +164,7 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
+@@ -57,10 +58,16 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
+   const { t } = useTranslation();
+   const navigate = useNavigate();
+   const hintIdBase = useId();
+-  const { disableControls, editor, updatedText, dirty, onClose, onCopyText, onSave, onChange } =
+-    props;
++  const { editor, updatedText, dirty, onClose, onCopyText, onSave, onChange } = props;
+   const showConfirmation = useNotificationStore((state) => state.showConfirmation);
+
++  const issue = editor?.identity?.issue;
++  const verifying = issue === 'unconfirmed';
++  const locked = verifying || issue === 'changed';
++  const disableControls = props.disableControls || locked;
++  const modeNotice = editor?.identity && !editor.identity.tag ? 'version_missing' : issue;
++  const modeId = `${hintIdBase}-identity`;
++
+   const confirmClose = useCallback((): boolean | Promise<boolean> => {
+     if (!dirty || editor?.saving === true) return true;
+     return new Promise<boolean>((resolve) => {
+@@ -85,13 +92,13 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
+   const handleSettingsLinkClick = useCallback(
+     (event: MouseEvent<HTMLAnchorElement>) => {
+       event.preventDefault();
+-      if (editor?.saving) return;
++      if (editor?.saving || locked) return;
+
+       void Promise.resolve(confirmClose()).then((ok) => {
+         if (ok) void navigate('/config?field=routingStrategy');
+       });
+     },
+-    [confirmClose, editor?.saving, navigate]
++    [confirmClose, editor?.saving, locked, navigate]
+   );
+
+   const formatJsonText = (text: string) => {
+@@ -154,8 +161,9 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
+             onClick={onSave}
+             loading={editor?.saving === true}
+             disabled={
+-              disableControls ||
++              props.disableControls ||
+               editor?.saving === true ||
++              issue === 'changed' ||
+               !dirty ||
+               !editor?.json ||
+               Boolean(editor?.headersTouched && editor.headersError) ||
+@@ -163,7 +171,7 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
                Boolean(credentialPolicyError(editor?.policy))
              }
            >
 -            {t('common.save')}
-+            {editor?.identity?.pending ? t('codex_identity.verify') : t('common.save')}
++            {verifying ? t('codex_identity.verify') : t('common.save')}
            </Button>
          </>
        }
-@@ -311,6 +312,41 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
+@@ -311,6 +319,44 @@ export function AuthFileDetailsSheet(props: AuthFileDetailsSheetProps) {
                        />
                      </div>
                    )}
-+                  {editor.providerKey === 'codex' && editor.identity && (
++                  {editor.identity && (
 +                    <div className="form-group">
 +                      <FieldLabel
-+                        as="label"
-+                        htmlFor={`${hintIdBase}-identity`}
 +                        label={t('codex_identity.title')}
++                        htmlFor={modeId}
++                        id={`${modeId}-label`}
 +                        hint={t('codex_identity.override_hint')}
-+                        hintId={`${hintIdBase}-identity-hint`}
++                        hintId={`${modeId}-hint`}
 +                      />
 +                      <Select
-+                        id={`${hintIdBase}-identity`}
-+                        fullWidth
++                        id={modeId}
++                        ariaLabelledBy={`${modeId}-label`}
++                        ariaDescribedBy={
++                          modeNotice ? `${modeId}-hint ${modeId}-message` : `${modeId}-hint`
++                        }
++                        ariaInvalid={!editor.identity.choice || undefined}
 +                        value={editor.identity.choice ?? ''}
 +                        placeholder={t('codex_identity.invalid')}
-+                        onOpen={editor.identity.refresh}
-+                        ariaInvalid={!editor.identity.choice}
-+                        ariaLabel={t('codex_identity.title')}
-+                        ariaDescribedBy={`${hintIdBase}-identity-hint`}
-+                        disabled={disableControls || editor.saving || !editor.json}
 +                        options={[
 +                          {
 +                            value: 'inherit',
-+                            label: editor.identity.global
-+                              ? t('codex_identity.inherit', {
-+                                  mode: t(`codex_identity.${editor.identity.global}`),
-+                                })
-+                              : t('codex_identity.inherit_unknown'),
++                            label: t('codex_identity.inherit', {
++                              mode: t(`codex_identity.${editor.identity.global ?? 'unknown'}`),
++                            }),
 +                          },
-+                          { value: 'device', label: t('codex_identity.enable_here') },
-+                          { value: 'off', label: t('codex_identity.disable_here') },
++                          { value: 'off', label: t('codex_identity.off') },
++                          { value: 'device', label: t('codex_identity.device') },
 +                        ]}
-+                        onChange={(value) => onChange('identityMode', value)}
++                        disabled={disableControls || editor.saving || !editor.identity.tag}
++                        onChange={(mode) => onChange('identityMode', mode)}
 +                      />
++                      {modeNotice && (
++                        <div id={`${modeId}-message`} className="error-box" role="status">
++                          {t(`codex_identity.${modeNotice}`)}
++                        </div>
++                      )}
 +                    </div>
 +                  )}
                    <AuthFileExcludedModelsField
                      fileName={editor.fileName}
                      value={editor.excludedModelsText}
 diff --git a/src/i18n/locales/zh-CN.json b/src/i18n/locales/zh-CN.json
-index 8cc94c4..94b079c 100644
+index 8cc94c4..3cd957e 100644
 --- a/src/i18n/locales/zh-CN.json
 +++ b/src/i18n/locales/zh-CN.json
-@@ -1,4 +1,23 @@
+@@ -1,4 +1,26 @@
  {
 +  "codex_identity": {
 +    "title": "指纹收敛模式",
-+    "default_hint": "开启后，普通 Codex OAuth 请求使用设备收敛模式。凭证单独设置的模式优先。",
-+    "override_hint": "只影响此凭证的普通 OAuth 请求。SIWC 和 API Key 不受影响。",
-+    "inherit": "跟随全局（当前{{mode}}）",
-+    "inherit_unknown": "跟随全局（状态未知）",
-+    "device": "开启",
-+    "off": "关闭",
++    "default_hint": "普通 Codex OAuth 请求的默认模式。单凭证设置优先。",
++    "override_hint": "仅适用于此凭证的普通 OAuth 请求。SIWC 和 API Key 不受影响。",
++    "inherit": "跟随全局 · {{mode}}",
++    "device": "设备模式 (device)",
++    "off": "关闭 (off)",
 +    "invalid": "当前值无效，请选择",
 +    "changed": "凭证已变化，请重新打开后再保存。",
-+    "enable_here": "单独开启",
-+    "disable_here": "单独关闭",
 +    "read_failed": "读取失败，尚未提交更改。请重试。",
 +    "inherit_changed": "全局模式已变化，请核对后再保存。",
 +    "global_changed": "全局模式与本次修改不一致，请重新确认。",
++    "global_failed": "未能确认全局模式，请刷新后核对。",
 +    "global_unverified": "无法核实配置版本，未提交修改。",
-+    "unconfirmed": "保存请求已成功，暂时无法核对结果。",
-+    "verify": "重新核对"
++    "saved_refresh_failed": "配置已保存，但面板未能刷新。请刷新页面，无需再次保存。",
++    "file_refresh_failed": "凭证已更新，但列表未能刷新。请刷新页面，无需再次保存。",
++    "unconfirmed": "保存结果尚未确认。请重新核对，核对时不会重复提交。",
++    "verify": "重新核对",
++    "unknown": "状态未知",
++    "version_missing": "无法核实凭证版本，模式暂不可编辑。请检查 ETag 后重新打开。",
++    "rejected": "服务器拒绝保存，请核对更改。"
 +  },
    "recovery": {
      "sign_in": "重新登录",
      "sign_in_required": "需要重新登录",
 diff --git a/src/i18n/locales/zh-TW.json b/src/i18n/locales/zh-TW.json
-index ed77c5d..b498409 100644
+index ed77c5d..6c49414 100644
 --- a/src/i18n/locales/zh-TW.json
 +++ b/src/i18n/locales/zh-TW.json
-@@ -1,4 +1,23 @@
+@@ -1,4 +1,26 @@
  {
 +  "codex_identity": {
 +    "title": "指紋收斂模式",
-+    "default_hint": "開啟後，一般 Codex OAuth 請求使用裝置收斂模式。個別憑證的設定優先。",
++    "default_hint": "一般 Codex OAuth 請求的預設模式。個別憑證設定優先。",
 +    "override_hint": "僅適用於此憑證的一般 OAuth 請求。SIWC 和 API Key 不受影響。",
-+    "inherit": "跟隨全域（目前{{mode}}）",
-+    "inherit_unknown": "跟隨全域（狀態未知）",
-+    "device": "開啟",
-+    "off": "關閉",
++    "inherit": "跟隨全域 · {{mode}}",
++    "device": "裝置模式 (device)",
++    "off": "關閉 (off)",
 +    "invalid": "目前值無效，請選擇",
 +    "changed": "憑證已變更，請重新開啟後再儲存。",
-+    "enable_here": "單獨開啟",
-+    "disable_here": "單獨關閉",
 +    "read_failed": "讀取失敗，尚未提交變更。請重試。",
 +    "inherit_changed": "全域模式已變更，請核對後再儲存。",
 +    "global_changed": "全域模式與本次修改不一致，請重新確認。",
++    "global_failed": "未能確認全域模式，請重新整理後核對。",
 +    "global_unverified": "無法核對設定版本，未提交變更。",
-+    "unconfirmed": "儲存請求成功，暫時無法核對結果。",
-+    "verify": "重新核對"
++    "saved_refresh_failed": "設定已儲存，但面板未能更新。請重新整理頁面，無須再次儲存。",
++    "file_refresh_failed": "憑證已更新，但清單未能重新整理。請重新整理頁面，無須再次儲存。",
++    "unconfirmed": "尚未確認儲存結果。重新核對時不會重複送出。",
++    "verify": "重新核對",
++    "unknown": "狀態未知",
++    "version_missing": "無法確認憑證版本，暫時無法編輯模式。請檢查 ETag 後重新開啟。",
++    "rejected": "伺服器拒絕儲存，請確認變更。"
 +  },
    "recovery": {
      "sign_in": "重新登入",
      "sign_in_required": "需要重新登入",
 diff --git a/src/i18n/locales/en.json b/src/i18n/locales/en.json
-index 99a98e5..7b0cf94 100644
+index 99a98e5..16af523 100644
 --- a/src/i18n/locales/en.json
 +++ b/src/i18n/locales/en.json
-@@ -1,4 +1,23 @@
+@@ -1,4 +1,26 @@
  {
 +  "codex_identity": {
 +    "title": "Fingerprint convergence",
-+    "default_hint": "Use device mode for ordinary Codex OAuth requests. Individual credential choices take priority.",
++    "default_hint": "Default for ordinary Codex OAuth requests. Credential overrides take priority.",
 +    "override_hint": "Applies only to ordinary OAuth requests from this credential. SIWC and API keys are unaffected.",
-+    "inherit": "Use global setting (currently {{mode}})",
-+    "inherit_unknown": "Use global setting (unknown)",
-+    "device": "On",
-+    "off": "Off",
++    "inherit": "Use global · {{mode}}",
++    "device": "device",
++    "off": "off",
 +    "invalid": "Invalid value, choose a mode",
 +    "changed": "The credential changed. Reopen it before saving.",
-+    "enable_here": "On for this credential",
-+    "disable_here": "Off for this credential",
 +    "read_failed": "Read failed. No changes sent. Try again.",
 +    "inherit_changed": "Global mode changed. Review it before saving.",
 +    "global_changed": "Global mode differs from your edit. Review your changes.",
++    "global_failed": "Could not confirm the global mode. Refresh to check it.",
 +    "global_unverified": "Could not verify the configuration version. No changes sent.",
-+    "unconfirmed": "Save accepted. The result could not be verified.",
-+    "verify": "Verify again"
++    "saved_refresh_failed": "Configuration saved. Refresh the page to update the panel. No need to save again.",
++    "file_refresh_failed": "Credential updated. Refresh the page to reload the list. No need to save again.",
++    "unconfirmed": "Save unconfirmed. Verify again to check without resubmitting.",
++    "verify": "Verify again",
++    "unknown": "Unknown",
++    "version_missing": "Credential version unavailable. Check the ETag and reopen to edit this mode.",
++    "rejected": "The server rejected this change. Review your edits."
 +  },
    "recovery": {
      "sign_in": "Sign in again",
      "sign_in_required": "Sign-in required",
 diff --git a/src/i18n/locales/ru.json b/src/i18n/locales/ru.json
-index 47e5ea8..4237fb5 100644
+index 47e5ea8..ceb03fd 100644
 --- a/src/i18n/locales/ru.json
 +++ b/src/i18n/locales/ru.json
-@@ -1,4 +1,23 @@
+@@ -1,4 +1,26 @@
  {
 +  "codex_identity": {
 +    "title": "Согласование отпечатка",
-+    "default_hint": "Режим устройства для обычных запросов Codex OAuth. Настройка учётных данных имеет приоритет.",
++    "default_hint": "Режим по умолчанию для обычных запросов Codex OAuth. Индивидуальные настройки имеют приоритет.",
 +    "override_hint": "Только для обычных запросов OAuth. Не влияет на SIWC и ключи API.",
-+    "inherit": "Общий режим (сейчас {{mode}})",
-+    "inherit_unknown": "По умолчанию (неизвестно)",
-+    "device": "Вкл.",
-+    "off": "Выкл.",
++    "inherit": "Общий · {{mode}}",
++    "device": "Устройство (device)",
++    "off": "Выкл. (off)",
 +    "invalid": "Выберите режим",
 +    "changed": "Данные изменились. Откройте их снова перед сохранением.",
-+    "enable_here": "Включить для этой записи",
-+    "disable_here": "Отключить для этой записи",
 +    "read_failed": "Ошибка чтения. Изменения не отправлены. Повторите попытку.",
 +    "inherit_changed": "Общий режим изменился. Проверьте перед сохранением.",
 +    "global_changed": "Общий режим отличается от выбранного. Проверьте изменения.",
++    "global_failed": "Не удалось подтвердить общий режим. Обновите данные и проверьте его.",
 +    "global_unverified": "Не удалось проверить версию настроек. Изменения не отправлены.",
-+    "unconfirmed": "Запрос принят. Не удалось проверить результат.",
-+    "verify": "Проверить"
++    "saved_refresh_failed": "Настройки сохранены. Обновите страницу, чтобы увидеть изменения. Повторно сохранять не нужно.",
++    "file_refresh_failed": "Данные обновлены. Обновите страницу, чтобы загрузить список. Повторно сохранять не нужно.",
++    "unconfirmed": "Сохранение не подтверждено. Повторная проверка не отправит изменения снова.",
++    "verify": "Проверить",
++    "unknown": "Неизвестно",
++    "version_missing": "Версия файла недоступна. Проверьте ETag и откройте файл заново.",
++    "rejected": "Сервер отклонил сохранение. Проверьте изменения."
 +  },
    "recovery": {
      "sign_in": "Войти повторно",
      "sign_in_required": "Требуется вход",
 diff --git a/src/i18n/locales/ko.json b/src/i18n/locales/ko.json
-index 8088543..74cc899 100644
+index 8088543..58048bd 100644
 --- a/src/i18n/locales/ko.json
 +++ b/src/i18n/locales/ko.json
-@@ -1,4 +1,23 @@
+@@ -1,4 +1,26 @@
  {
 +  "codex_identity": {
 +    "title": "지문 일관성",
-+    "default_hint": "일반 Codex OAuth 요청에 기기 모드를 사용합니다. 개별 설정이 우선합니다.",
++    "default_hint": "일반 Codex OAuth 요청의 기본 모드입니다. 개별 인증 정보 설정이 우선합니다.",
 +    "override_hint": "이 인증 정보의 일반 OAuth 요청에만 적용됩니다. SIWC 및 API 키에는 영향을 주지 않습니다.",
-+    "inherit": "전역 설정 사용 (현재 {{mode}})",
-+    "inherit_unknown": "전역 설정 사용 (알 수 없음)",
-+    "device": "켜기",
-+    "off": "끄기",
++    "inherit": "전역 설정 · {{mode}}",
++    "device": "기기 모드 (device)",
++    "off": "끄기 (off)",
 +    "invalid": "유효한 모드를 선택하세요",
 +    "changed": "인증 정보가 변경되었습니다. 다시 열어 주세요.",
-+    "enable_here": "이 인증 정보만 켜기",
-+    "disable_here": "이 인증 정보만 끄기",
 +    "read_failed": "읽기 실패로 변경 사항을 전송하지 않았습니다. 다시 시도하세요.",
 +    "inherit_changed": "전역 모드가 변경되었습니다. 저장 전에 확인하세요.",
 +    "global_changed": "전역 모드가 선택한 값과 다릅니다. 변경 사항을 확인하세요.",
++    "global_failed": "전역 모드를 확인할 수 없습니다. 새로 고친 후 확인하세요.",
 +    "global_unverified": "설정 버전을 확인할 수 없어 전송하지 않았습니다.",
-+    "unconfirmed": "저장 요청이 처리되었으나 결과를 확인할 수 없습니다.",
-+    "verify": "다시 확인"
++    "saved_refresh_failed": "설정이 저장되었습니다. 패널을 새로 고치세요. 다시 저장할 필요는 없습니다.",
++    "file_refresh_failed": "인증 정보가 업데이트되었습니다. 목록을 새로 고치세요. 다시 저장할 필요는 없습니다.",
++    "unconfirmed": "저장 결과를 확인할 수 없습니다. 다시 확인해도 재전송되지 않습니다.",
++    "verify": "다시 확인",
++    "unknown": "알 수 없음",
++    "version_missing": "인증 정보 버전을 확인할 수 없습니다. ETag를 확인한 후 다시 여세요.",
++    "rejected": "서버가 저장을 거부했습니다. 변경 사항을 확인하세요."
 +  },
    "recovery": {
      "sign_in": "다시 로그인",
      "sign_in_required": "로그인 필요",
 diff --git a/src/i18n/locales/tr.json b/src/i18n/locales/tr.json
-index 1d77e34..268c214 100644
+index 1d77e34..e5e30a5 100644
 --- a/src/i18n/locales/tr.json
 +++ b/src/i18n/locales/tr.json
-@@ -1,4 +1,23 @@
+@@ -1,4 +1,26 @@
  {
 +  "codex_identity": {
 +    "title": "Parmak izi tutarlılığı",
-+    "default_hint": "Standart Codex OAuth isteklerinde cihaz modunu kullanır. Kimlik bilgisi ayarı önceliklidir.",
++    "default_hint": "Standart Codex OAuth istekleri için varsayılan mod. Kimlik bilgisine özel ayarlar önceliklidir.",
 +    "override_hint": "Yalnızca standart OAuth istekleri için geçerli. SIWC ve API anahtarları etkilenmez.",
-+    "inherit": "Geneli kullan (şu an {{mode}})",
-+    "inherit_unknown": "Genel ayarı kullan (bilinmiyor)",
-+    "device": "Açık",
-+    "off": "Kapalı",
++    "inherit": "Genel · {{mode}}",
++    "device": "Cihaz (device)",
++    "off": "Kapalı (off)",
 +    "invalid": "Geçerli bir mod seçin",
 +    "changed": "Kimlik bilgisi değişti. Kaydetmeden önce yeniden açın.",
-+    "enable_here": "Bu kimlik için aç",
-+    "disable_here": "Bu kimlik için kapat",
 +    "read_failed": "Okuma başarısız. Değişiklik gönderilmedi. Tekrar deneyin.",
 +    "inherit_changed": "Genel mod değişti. Kaydetmeden önce kontrol edin.",
 +    "global_changed": "Genel mod seçiminizden farklı. Değişiklikleri kontrol edin.",
++    "global_failed": "Genel mod doğrulanamadı. Yenileyip kontrol edin.",
 +    "global_unverified": "Yapılandırma sürümü doğrulanamadı. Değişiklik gönderilmedi.",
-+    "unconfirmed": "Kayıt isteği kabul edildi. Sonuç doğrulanamadı.",
-+    "verify": "Doğrula"
++    "saved_refresh_failed": "Ayarlar kaydedildi. Paneli güncellemek için sayfayı yenileyin. Yeniden kaydetmeniz gerekmez.",
++    "file_refresh_failed": "Kimlik bilgisi güncellendi. Liste için sayfayı yenileyin. Yeniden kaydetmeniz gerekmez.",
++    "unconfirmed": "Kayıt doğrulanamadı. Yeniden doğrulama değişiklikleri tekrar göndermez.",
++    "verify": "Doğrula",
++    "unknown": "Bilinmiyor",
++    "version_missing": "Kimlik sürümü doğrulanamadı. ETag değerini kontrol edip yeniden açın.",
++    "rejected": "Sunucu değişikliği reddetti. Düzenlemelerinizi kontrol edin."
 +  },
    "recovery": {
      "sign_in": "Yeniden oturum aç",
      "sign_in_required": "Oturum açmak gerekiyor",
 diff --git a/src/i18n/locales/vi.json b/src/i18n/locales/vi.json
-index 8d540f4..ede5137 100644
+index 8d540f4..8bf1785 100644
 --- a/src/i18n/locales/vi.json
 +++ b/src/i18n/locales/vi.json
-@@ -1,4 +1,23 @@
+@@ -1,4 +1,26 @@
  {
 +  "codex_identity": {
 +    "title": "Đồng bộ dấu vân tay",
-+    "default_hint": "Dùng chế độ thiết bị cho yêu cầu Codex OAuth thông thường. Ưu tiên cài đặt riêng.",
++    "default_hint": "Chế độ mặc định cho yêu cầu Codex OAuth thông thường. Ưu tiên cài đặt riêng.",
 +    "override_hint": "Chỉ áp dụng cho yêu cầu OAuth thông thường. Không ảnh hưởng tới SIWC và khóa API.",
-+    "inherit": "Dùng cài đặt chung (hiện {{mode}})",
-+    "inherit_unknown": "Dùng cài đặt chung (chưa rõ)",
-+    "device": "Bật",
-+    "off": "Tắt",
++    "inherit": "Theo mặc định · {{mode}}",
++    "device": "Thiết bị (device)",
++    "off": "Tắt (off)",
 +    "invalid": "Chọn chế độ hợp lệ",
 +    "changed": "Thông tin xác thực đã thay đổi. Hãy mở lại trước khi lưu.",
-+    "enable_here": "Bật riêng",
-+    "disable_here": "Tắt riêng",
 +    "read_failed": "Không đọc được. Chưa gửi thay đổi. Hãy thử lại.",
 +    "inherit_changed": "Chế độ chung đã thay đổi. Kiểm tra trước khi lưu.",
 +    "global_changed": "Chế độ chung khác với lựa chọn của bạn. Hãy kiểm tra lại.",
++    "global_failed": "Không thể xác nhận chế độ chung. Hãy làm mới để kiểm tra.",
 +    "global_unverified": "Không xác minh được phiên bản cấu hình. Chưa gửi thay đổi.",
-+    "unconfirmed": "Yêu cầu lưu đã được chấp nhận. Chưa xác minh được kết quả.",
-+    "verify": "Kiểm tra lại"
++    "saved_refresh_failed": "Đã lưu cấu hình. Hãy tải lại trang để cập nhật giao diện. Không cần lưu lại.",
++    "file_refresh_failed": "Đã cập nhật thông tin xác thực. Hãy tải lại trang để cập nhật danh sách. Không cần lưu lại.",
++    "unconfirmed": "Chưa xác nhận kết quả lưu. Kiểm tra lại sẽ không gửi lại thay đổi.",
++    "verify": "Kiểm tra lại",
++    "unknown": "Chưa rõ",
++    "version_missing": "Không xác minh được phiên bản. Kiểm tra ETag và mở lại để chỉnh sửa.",
++    "rejected": "Máy chủ từ chối lưu. Vui lòng xem lại thay đổi."
 +  },
    "recovery": {
      "sign_in": "Đăng nhập lại",
      "sign_in_required": "Cần đăng nhập",
 diff --git a/tests/visualConfigAdditions.test.ts b/tests/visualConfigAdditions.test.ts
-index 0885548..8e23b8c 100644
+index 0885548..353e5af 100644
 --- a/tests/visualConfigAdditions.test.ts
 +++ b/tests/visualConfigAdditions.test.ts
-@@ -67,20 +67,32 @@ describe('visual config additions', () => {
+@@ -67,22 +67,38 @@ describe('visual config additions', () => {
        const doc = parseDocument(
          'api-keys: {codex: [{future: untouched}]}\n# retained\nfuture: true\n'
        );
@@ -746,33 +879,46 @@ index 0885548..8e23b8c 100644
        doc.setIn(path, originalValue);
        const yaml = doc.toString();
        const loaded = runVisualConfig(yaml);
--      expect(loaded.visualValues[key]).toBe(kind === 'boolean' ? true : String(originalValue));
-+      expect(loaded.visualValues[key]).toBe(
-+        kind === 'boolean' || kind === 'mode' ? true : String(originalValue)
-+      );
+       expect(loaded.visualValues[key]).toBe(kind === 'boolean' ? true : String(originalValue));
        expect(loaded.visualDirty).toBe(false);
 -      const value = kind === 'boolean' ? false : kind === 'integer' ? '-1' : 'changed';
 +      const value =
-+        kind === 'boolean' || kind === 'mode' ? false : kind === 'integer' ? '-1' : 'changed';
++        kind === 'mode'
++          ? 'off'
++          : kind === 'boolean'
++            ? false
++            : kind === 'integer'
++              ? '-1'
++              : 'changed';
        const config = runVisualConfig(yaml, [{ [key]: value }]);
        const output = config.applyVisualChangesToYaml(yaml);
--      expect(parseDocument(output).getIn(path)).toBe(kind === 'integer' ? -1 : value);
-+      expect(parseDocument(output).getIn(path)).toBe(
-+        kind === 'mode' ? 'off' : kind === 'integer' ? -1 : value
-+      );
+       expect(parseDocument(output).getIn(path)).toBe(kind === 'integer' ? -1 : value);
        expect(parseDocument(output).toJS()['api-keys']).toEqual(doc.toJS()['api-keys']);
        expect(output).toContain('# retained');
        expect([...config.visualDirtyFields]).toEqual([key]);
 -      if (kind === 'boolean') {
 +      if (kind === 'boolean' || kind === 'mode') {
          const falseDoc = parseDocument(output);
-         expect(runVisualConfig(falseDoc.toString()).visualValues[key]).toBe(false);
+-        expect(runVisualConfig(falseDoc.toString()).visualValues[key]).toBe(false);
++        expect(runVisualConfig(falseDoc.toString()).visualValues[key]).toBe(
++          kind === 'mode' ? 'off' : false
++        );
        }
+     });
+   }
 diff --git a/tests/authFileWeight.test.ts b/tests/authFileWeight.test.ts
-index 56f2c20..fe01f76 100644
+index 56f2c20..f98c1b9 100644
 --- a/tests/authFileWeight.test.ts
 +++ b/tests/authFileWeight.test.ts
-@@ -42,6 +42,81 @@ const makeEditor = (json: Record<string, unknown>, weight: string): PrefixProxyE
+@@ -1,6 +1,7 @@
+ import { describe, expect, test } from 'bun:test';
+ import {
+   buildAuthFileFieldsPatch,
++  matchesCodexEdit,
+   type PrefixProxyEditorState,
+ } from '../src/features/authFiles/hooks/useAuthFilesPrefixProxyEditor';
+ import {
+@@ -42,6 +43,176 @@ const makeEditor = (json: Record<string, unknown>, weight: string): PrefixProxyE
    headersError: null,
  });
 
@@ -780,10 +926,58 @@ index 56f2c20..fe01f76 100644
 +  codexModeInPatch,
 +  modeMatchesYaml,
 +  credentialModeTag,
-+  modeReadError,
++  createModeReader,
++  credentialModeIssue,
++  canEditMode,
++  matchesCodexGrant,
++  configModeTag,
 +} from '@/services/api/codexMode';
 +
 +describe('Codex mode confirmation', () => {
++  const grant = { type: 'codex', access_token: 'fixture', account_id: 'test' };
++  test('requires the file shape approved for ordinary OAuth editing', () => {
++    expect(canEditMode(grant)).toBe(true);
++    expect(canEditMode({ ...grant, siwc: { access_token: 'other' } })).toBe(true);
++    expect(canEditMode({ ...grant, type: ['codex'] })).toBe(false);
++    expect(canEditMode({ ...grant, auth_kind: ['oauth'] })).toBe(false);
++    expect(canEditMode({ ...grant, type: undefined, provider: 'codex' })).toBe(false);
++  });
++  test('a matching choice cannot confirm a replacement grant', () => {
++    expect(matchesCodexGrant(grant, { ...grant, note: 'new' })).toBe(true);
++    for (const changed of [
++      { access_token: 'alt' },
++      { id_token: 'changed' },
++      { account_id: 'other' },
++      { chatgpt_user_id: 'new' },
++      { api_key: 'fixture' },
++      { type: 'other' },
++    ])
++      expect(matchesCodexGrant(grant, { ...grant, ...changed })).toBe(false);
++  });
++  test('only confirms the submitted fields of a mixed mode draft', () => {
++    const editor = makeEditor(grant, '');
++    editor.identity = { choice: 'off', refresh: async () => 'device' };
++    editor.noteTouched = true;
++    editor.note = 'attached';
++    const patch = buildAuthFileFieldsPatch(editor, (key) => key);
++    const saved = { ...grant, codex_convergence_mode: 'off', note: 'attached' };
++    expect(matchesCodexEdit(editor, patch, { ...saved, priority: 42 })).toBe(true);
++    expect(matchesCodexEdit(editor, patch, { ...saved, note: 'replaced' })).toBe(false);
++    expect(matchesCodexEdit(editor, patch, { ...saved, account_id: 'changed' })).toBe(false);
++    expect(matchesCodexEdit(editor, patch, { ...saved, codex_convergence_mode: true })).toBe(false);
++  });
++  test('unacknowledged writes require a read-only check and safe messages', () => {
++    for (const issue of [new Error('offline'), { status: 500 }, { status: 504 }])
++      expect(credentialModeIssue(issue)).toBe('unconfirmed');
++    expect(credentialModeIssue({ status: 412 })).toBe('changed');
++    expect(credentialModeIssue({ status: 400 })).toBe('rejected');
++  });
++  test('config versions cannot be missing, weak or supplied by a proxy', () => {
++    const valid = '"' + 'b'.repeat(64) + '"';
++    expect(configModeTag(valid)).toBe(valid);
++    for (const tag of ['', '*', '"proxy"', 'W/' + valid, null])
++      expect(configModeTag(tag)).toBeUndefined();
++  });
 +  const patch = { oauth: { providers: { codex: { 'identity-convergence': { mode: 'off' } } } } };
 +  test('distinguishes a missing field from confirmed off', () => {
 +    expect(codexModeInPatch({})).toBeUndefined();
@@ -800,10 +994,57 @@ index 56f2c20..fe01f76 100644
 +    }
 +  });
 +  test('conflicts and read failures are distinct', () => {
-+    expect(modeReadError({ status: 412 })).toBe('codex_identity.changed');
-+    expect(modeReadError({ status: 404 })).toBe('codex_identity.changed');
-+    expect(modeReadError({ status: 503 })).toBe('codex_identity.read_failed');
-+    expect(modeReadError(new Error('offline'))).toBe('codex_identity.read_failed');
++    expect(credentialModeIssue({ status: 412 }, 'read')).toBe('changed');
++    expect(credentialModeIssue({ status: 404 }, 'read')).toBe('changed');
++    expect(credentialModeIssue({ status: 400 }, 'read')).toBe('unconfirmed');
++    expect(credentialModeIssue({ status: 503 }, 'read')).toBe('unconfirmed');
++    expect(credentialModeIssue(new Error('offline'), 'read')).toBe('unconfirmed');
++  });
++  test('a focus event shares the pending inheritance check, never superseding it', async () => {
++    const requests: Array<(mode: 'off' | 'device') => void> = [];
++    const seen: string[] = [];
++    const refresh = createModeReader(
++      () => new Promise((resolve) => requests.push(resolve)),
++      (mode) => seen.push(mode ?? 'unknown')
++    );
++    const opening = refresh();
++    const verifying = refresh('fresh');
++    const focus = refresh();
++    expect(requests).toHaveLength(2);
++    requests[1]('device');
++    expect(await verifying).toBe('device');
++    await focus;
++    requests[0]('off');
++    expect(await opening).toBeUndefined();
++    expect(seen).toEqual(['device']);
++    const next = refresh();
++    expect(requests).toHaveLength(3);
++    requests[2]('off');
++    await next;
++    expect(seen).toEqual(['device', 'off']);
++  });
++  test('an invalidation supersedes earlier reads and failed reads do not become off', async () => {
++    const pending: Array<(mode: 'off' | 'device') => void> = [];
++    const seen: string[] = [];
++    const refresh = createModeReader(
++      () => new Promise((resolve) => pending.push(resolve)),
++      (mode) => seen.push(mode ?? 'unknown')
++    );
++    const saving = refresh('fresh');
++    const changed = refresh('fresh');
++    pending[0]('off');
++    pending[1]('device');
++    expect(await saving).toBeUndefined();
++    expect(await changed).toBe('device');
++    expect(seen).toEqual(['device']);
++    const unavailable = createModeReader(
++      async () => {
++        throw new Error('offline');
++      },
++      (mode) => seen.push(mode ?? 'unknown')
++    );
++    expect(await unavailable()).toBeUndefined();
++    expect(seen).toEqual(['device', 'unknown']);
 +  });
 +});
 +
@@ -854,50 +1095,66 @@ index 56f2c20..fe01f76 100644
  const resolveError = (key: string) => key;
 
  describe('auth-file SIWC toggle', () => {
-diff --git a/src/components/ui/Select.tsx b/src/components/ui/Select.tsx
-index 3382970..26326b2 100644
---- a/src/components/ui/Select.tsx
-+++ b/src/components/ui/Select.tsx
-@@ -23,6 +23,7 @@ interface SelectProps {
-   value: string;
-   options: ReadonlyArray<SelectOption>;
-   onChange: (value: string) => void;
-+  onOpen?: () => void;
-   placeholder?: string;
-   className?: string;
-   /** 作用于挂到 body 的下拉层。 */
-@@ -42,6 +43,7 @@ export function Select({
-   value,
-   options,
-   onChange,
-+  onOpen,
-   placeholder,
-   className,
-   dropdownClassName,
-@@ -67,6 +69,10 @@ export function Select({
-   const [dropdownStyle, setDropdownStyle] = useState<CSSProperties | null>(null);
-   const isOpen = open && !disabled;
+@@ -65,10 +235,16 @@ describe('auth-file SIWC toggle', () => {
+   test('enables SIWC and ignores untouched, unchanged, or non-Codex state', () => {
+     const editor = { ...makeEditor({}, ''), useSiwc: true, useSiwcTouched: true };
+     expect(buildAuthFileFieldsPatch(editor, resolveError)).toEqual({ use_siwc: true });
+-    expect(buildAuthFileFieldsPatch({ ...editor, useSiwcTouched: false }, resolveError)).toEqual({});
++    expect(buildAuthFileFieldsPatch({ ...editor, useSiwcTouched: false }, resolveError)).toEqual(
++      {}
++    );
+     expect(buildAuthFileFieldsPatch({ ...editor, useSiwc: false }, resolveError)).toEqual({});
+-    expect(buildAuthFileFieldsPatch({ ...editor, providerKey: 'claude' }, resolveError)).toEqual({});
+-    expect(buildAuthFileFieldsPatch({ ...editor, json: { use_siwc: true } }, resolveError)).toEqual({});
++    expect(buildAuthFileFieldsPatch({ ...editor, providerKey: 'claude' }, resolveError)).toEqual(
++      {}
++    );
++    expect(buildAuthFileFieldsPatch({ ...editor, json: { use_siwc: true } }, resolveError)).toEqual(
++      {}
++    );
+   });
+ });
 
-+  useEffect(() => {
-+    if (isOpen) onOpen?.();
-+  }, [isOpen, onOpen]);
-+
-   useEffect(() => {
-     if (!open || disabled) return;
-     const handleClickOutside = (event: MouseEvent) => {
+@@ -130,9 +307,9 @@ describe('auth-file disable cooling patch', () => {
+   });
+
+   test('does not patch an untouched or unchanged override', () => {
+-    expect(buildAuthFileFieldsPatch(makeEditor({ disable_cooling: true }, ''), resolveError)).toEqual(
+-      {}
+-    );
++    expect(
++      buildAuthFileFieldsPatch(makeEditor({ disable_cooling: true }, ''), resolveError)
++    ).toEqual({});
+     expect(
+       buildAuthFileFieldsPatch(
+         {
 diff --git a/src/features/config/hooks/useConfigDocument.ts b/src/features/config/hooks/useConfigDocument.ts
-index 95b2614..2b10a62 100644
+index 95b2614..0ac94b4 100644
 --- a/src/features/config/hooks/useConfigDocument.ts
 +++ b/src/features/config/hooks/useConfigDocument.ts
-@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
+@@ -5,6 +5,12 @@ import { useTranslation } from 'react-i18next';
  import { parse as parseYaml } from 'yaml';
  import { useConfigStore, useNotificationStore } from '@/stores';
  import { configFileApi } from '@/services/api/configFile';
-+import { codexModeInPatch, modeChannel, modeMatchesYaml } from '@/services/api/codexMode';
++import {
++  codexModeInPatch,
++  configModeTag,
++  modeChannel,
++  modeMatchesYaml,
++} from '@/services/api/codexMode';
  import {
    parseConfigDocument,
    serializeConfigHead,
-@@ -233,6 +234,8 @@ export function useConfigDocument({
+@@ -24,6 +30,8 @@ import {
+ } from '@/services/api/configPatch';
+ import type { ConfigEditorMode } from '../constants';
+
++class CodexModeMismatch extends Error {}
++
+ export function readCommercialModeFromYaml(yamlContent: string): boolean {
+   try {
+     const parsed = parseYaml(splitConfigStream(yamlContent).first);
+@@ -233,6 +241,8 @@ export function useConfigDocument({
      const operation = beginOperation();
      if (previewRevision.current !== operation.revision) return;
      let visualWriteAttempted = false;
@@ -906,12 +1163,13 @@ index 95b2614..2b10a62 100644
      setSaving(true);
      try {
        const confirmed =
-@@ -282,13 +285,27 @@ export function useConfigDocument({
+@@ -282,13 +292,24 @@ export function useConfigDocument({
 
        if (previewMode === 'visual') {
          if (!previewPlan) return;
-+        if (modeEdit && (!confirmed.etag || !/^"[^"\s]*"$/.test(confirmed.etag))) {
-+          throw new Error(t('codex_identity.global_unverified'));
++        if (modeEdit && !configModeTag(confirmed.etag)) {
++          showNotification(t('codex_identity.global_unverified'), 'error');
++          return;
 +        }
          visualWriteAttempted = true;
 -        await applyConfigPatch(previewPlan, operation.revision);
@@ -925,28 +1183,95 @@ index 95b2614..2b10a62 100644
        useConfigStore.getState().clearCache();
        const latestContent = await configFileApi.fetchConfigYaml();
        if (!operation.isCurrent()) return;
-+      if (modeEdit) {
-+        if (!modeMatchesYaml(modeEdit, latestContent))
-+          throw new Error(t('codex_identity.global_changed'));
-+        const channel = modeChannel();
-+        channel?.postMessage(null);
-+        channel?.close();
++      if (modeEdit && !modeMatchesYaml(modeEdit, latestContent)) {
++        throw new CodexModeMismatch();
 +      }
        setSourceDirty(false);
        setRecoveryRequired(false);
        setDiffModalOpen(false);
-@@ -326,7 +343,10 @@ export function useConfigDocument({
+@@ -298,26 +319,32 @@ export function useConfigDocument({
+       setPreviewServerYaml(latestContent);
+       loadVisualValuesFromYaml(latestContent);
+
+-      // Keep the global config store in sync so sidebar / other pages reflect YAML changes immediately.
++      // The persisted YAML is verified. A failed cache refresh must not prompt another write.
++      let modeRefreshFailed = false;
+       try {
+         useConfigStore.getState().clearCache();
+         await useConfigStore.getState().fetchConfig(true);
+       } catch (refreshError: unknown) {
+         if (!operation.isCurrent()) return;
+-        const message =
+-          refreshError instanceof Error
+-            ? refreshError.message
+-            : typeof refreshError === 'string'
+-              ? refreshError
+-              : '';
+-        showNotification(
+-          `${t('notification.refresh_failed')}${message ? `: ${message}` : ''}`,
+-          'error'
+-        );
++        if (modeEdit) {
++          modeRefreshFailed = true;
++        } else {
++          const message =
++            refreshError instanceof Error
++              ? refreshError.message
++              : typeof refreshError === 'string'
++                ? refreshError
++                : '';
++          showNotification(
++            `${t('notification.refresh_failed')}${message ? `: ${message}` : ''}`,
++            'error'
++          );
++        }
+       }
+
+       if (!operation.isCurrent()) return;
+-      showNotification(t('config_management.save_success'), 'success');
++      if (modeRefreshFailed) showNotification(t('codex_identity.saved_refresh_failed'), 'warning');
++      else showNotification(t('config_management.save_success'), 'success');
+       if (commercialModeChanged) {
+         showNotification(t('notification.commercial_mode_restart_required'), 'warning');
+       }
+@@ -326,14 +353,22 @@ export function useConfigDocument({
        }
      } catch (err: unknown) {
        if (!operation.isCurrent()) return;
 -      const message = configDraftErrorMessage(t, err);
-+      const message =
-+        modeEdit && err && typeof err === 'object' && 'status' in err && err.status === 412
++      const message = modeEdit
++        ? err instanceof CodexModeMismatch ||
++          (err && typeof err === 'object' && 'status' in err && err.status === 412)
 +          ? t('codex_identity.global_changed')
-+          : configDraftErrorMessage(t, err);
++          : t('codex_identity.global_failed')
++        : configDraftErrorMessage(t, err);
        if (visualWriteAttempted) {
          // v8 field mutations are not a transaction. Never roll back with a full document.
          // Re-read immediately so changing an already-applied value back remains a dirty edit.
+         setDiffModalOpen(false);
+         setRecoveryRequired(true);
+         useConfigStore.getState().clearCache();
+-        showNotification(`${t('config_management.precise_save_incomplete')}: ${message}`, 'error');
++        showNotification(
++          modeEdit ? message : `${t('config_management.precise_save_incomplete')}: ${message}`,
++          'error'
++        );
+         try {
+           const latestYaml = await configFileApi.fetchConfigYaml();
+           if (!operation.isCurrent()) return;
+@@ -369,6 +404,12 @@ export function useConfigDocument({
+         showNotification(message, 'error');
+       }
+     } finally {
++      // An interrupted write can still commit. Other tabs always read their own server.
++      if ((modeEdit && visualWriteAttempted) || previewMode === 'source') {
++        const channel = modeChannel();
++        channel?.postMessage(null);
++        channel?.close();
++      }
+       if (operation.isCurrent()) setSaving(false);
+     }
+   }, [
 diff --git a/src/services/api/configPatch.ts b/src/services/api/configPatch.ts
 index 4ef8754..6fe4fb2 100644
 --- a/src/services/api/configPatch.ts
@@ -996,3 +1321,23 @@ index 152f9da..79eaca8 100644
    test('no-op performs no requests; deletion-only skips PATCH', async () => {
      const { calls } = setup();
      await applyConfigPatch(buildConfigPatch('{}', '{}'), 7);
+diff --git a/src/features/authFiles/hooks/useAuthFilesData.ts b/src/features/authFiles/hooks/useAuthFilesData.ts
+index 43cce5d..8462a21 100644
+--- a/src/features/authFiles/hooks/useAuthFilesData.ts
++++ b/src/features/authFiles/hooks/useAuthFilesData.ts
+@@ -33,6 +33,7 @@ import { isRuntimeOnlyAuthFile } from '@/features/authFiles/constants';
+ export type LoadFilesOptions = {
+   /** 后台刷新：不置 loading（网格保持内容），改用 refreshing 标志。 */
+   background?: boolean;
++  throwOnError?: boolean;
+ };
+
+ export type UseAuthFilesDataOptions = {
+@@ -231,6 +232,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
+         setError('');
+       } catch (err: unknown) {
+         if (!isCurrentRequest()) return;
++        if (options?.throwOnError) throw err;
+         const errorMessage = err instanceof Error ? err.message : t('notification.refresh_failed');
+         setError(errorMessage);
+       } finally {

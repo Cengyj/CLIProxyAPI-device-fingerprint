@@ -62,6 +62,13 @@ type Auth struct {
 	CredentialVersion uint64 `json:"credential_version,omitempty"`
 	// Generation tracks monotonic mutations to resolve scheduler/reconcile snapshot races.
 	Generation uint64 `json:"generation,omitempty"`
+	// Last generation that interrupted an ordinary Codex OAuth conversation.
+	// Runtime only. A normal token rotation leaves it unchanged.
+	codexContinuity uint64
+	// Only the attempt that rejected the current token may finish its own 401.
+	codexRejectedSeq uint64
+	// Immutable, shared by clones. No token or authorization decision is retained.
+	codexClaims *codexClaimSnapshot
 	// Index is a stable runtime identifier derived from auth metadata (not persisted).
 	Index string `json:"-"`
 	// Provider is the upstream provider key (e.g. "gemini", "claude").

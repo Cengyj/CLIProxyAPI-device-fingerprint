@@ -13,8 +13,8 @@ type CodexCache struct {
 	Expire time.Time
 }
 
-// codexCacheMap stores prompt cache IDs keyed by model+user_id.
-// Protected by codexCacheMu. Entries expire after 1 hour.
+// codexCacheMap stores local prompt cache IDs in several namespaces.
+// All access is protected by codexCacheMu.
 var (
 	codexCacheMap = make(map[string]CodexCache)
 	codexCacheMu  sync.RWMutex
@@ -27,28 +27,81 @@ const codexCacheCleanupInterval = 15 * time.Minute
 var codexCacheCleanupOnce sync.Once
 
 // startCodexCacheCleanup launches a background goroutine that periodically
-// removes expired entries from codexCacheMap to prevent memory leaks.
+// removes expired entries and reclaims excess map capacity.
 func startCodexCacheCleanup() {
 	go func() {
 		ticker := time.NewTicker(codexCacheCleanupInterval)
 		defer ticker.Stop()
+		var sweep codexCacheSweep
 		for range ticker.C {
-			purgeExpiredCodexCache()
+			sweep.purge(time.Now())
 			codexThreads.purge(time.Now())
 		}
 	}()
 }
 
-// purgeExpiredCodexCache removes entries that have expired.
-func purgeExpiredCodexCache() {
-	now := time.Now()
+// The cleanup loop owns this state. Sampling before the only deletions
+// tracks the map's peak without adding work to any request.
+type codexCacheSweep struct {
+	peak   int
+	sparse bool
+}
+
+func (s *codexCacheSweep) purge(now time.Time) {
 	codexCacheMu.Lock()
 	defer codexCacheMu.Unlock()
+	s.peak = max(s.peak, len(codexCacheMap))
+	// Delay a moderate contraction by one sweep. A large burst can
+	// expire all at once; avoid deleting keys from a map we discard.
+	if s.peak >= 1024 {
+		limit := s.peak / 16
+		if s.sparse {
+			limit = s.peak / 8
+		}
+		if live := codexCacheSurvivors(now, limit); live <= limit {
+			compact := make(map[string]CodexCache, live)
+			if live > 0 {
+				for key, cache := range codexCacheMap {
+					if !cache.Expire.Before(now) {
+						compact[key] = cache
+					}
+				}
+			}
+			codexCacheMap = compact
+			*s = codexCacheSweep{peak: live}
+			return
+		}
+	}
 	for key, cache := range codexCacheMap {
 		if cache.Expire.Before(now) {
 			delete(codexCacheMap, key)
 		}
 	}
+
+	live := len(codexCacheMap)
+	if live == 0 {
+		if s.peak > 0 {
+			codexCacheMap = make(map[string]CodexCache)
+		}
+		*s = codexCacheSweep{}
+		return
+	}
+
+	s.sparse = s.peak >= 1024 && live <= s.peak/8
+}
+
+// Called under codexCacheMu. Stop once a rebuild is impossible.
+func codexCacheSurvivors(now time.Time, limit int) int {
+	live := 0
+	for _, cache := range codexCacheMap {
+		if !cache.Expire.Before(now) {
+			live++
+			if live > limit {
+				break
+			}
+		}
+	}
+	return live
 }
 
 // GetCodexCache retrieves a cached entry, returning ok=false if not found or expired.

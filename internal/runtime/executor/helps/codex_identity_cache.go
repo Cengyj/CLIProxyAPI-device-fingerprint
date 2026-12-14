@@ -225,7 +225,8 @@ func codexReferenceCacheGetOrCreate(key string, now func() time.Time, mint func(
 	if err != nil {
 		return "", err
 	}
-	codexCacheMap[key] = CodexCache{ID: id, Expire: at.Add(time.Hour)}
+	// The first successful insert starts the TTL, including after a slow mint.
+	codexCacheMap[key] = CodexCache{ID: id, Expire: now().Add(time.Hour)}
 	return id, nil
 }
 

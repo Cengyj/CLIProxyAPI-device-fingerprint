@@ -168,10 +168,10 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
-	originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
+	preserveInclude := shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers)
+	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, preserveInclude, originalPayload, from)
 	doc := ojson.NewDoc(body)
-	if shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers) {
-		originalTranslated = helps.PreserveCodexOpenAIResponsesInclude(originalTranslated, originalPayload, from)
+	if preserveInclude {
 		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
 	}
 	normalizeCodexOutputBudgetDoc(doc)
@@ -513,7 +513,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if err != nil {
 		return resp, err
 	}
-	originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
+	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, false, nil, from)
 
 	doc := ojson.NewDoc(body)
 	if err = helps.ApplyRequestThinkingDoc(doc, req, opts, from.String(), to.String(), e.Identifier(), updatesChanged); err != nil {

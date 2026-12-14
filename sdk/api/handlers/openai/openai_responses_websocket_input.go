@@ -248,13 +248,14 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocketInterrupt(ctx conte
 	if !ok || sender == nil {
 		return fmt.Errorf("upstream executor does not support response.interrupt")
 	}
-	ctx = cliproxyexecutor.WithWebsocketAuthCheck(ctx, func(authID string) bool {
-		// Home runtime credentials live on the execution session, not in the global map.
-		auth, found := h.AuthManager.GetByID(authID)
-		if !found || auth == nil {
-			auth, found = h.AuthManager.GetExecutionSessionAuthByID(sessionID, authID)
+	lookupCtx := h.AuthManager.WithCodexWebsocketSession(ctx, sessionID)
+	ctx = cliproxyexecutor.WithWebsocketAuthCheck(lookupCtx, func(authID string) bool {
+		if !cliproxyexecutor.WebsocketAuthEnabled(lookupCtx, authID) {
+			return false
 		}
-		return found && auth != nil && !auth.Disabled && auth.Status != coreauth.StatusDisabled
+		var scratch coreauth.Auth
+		auth, _, _ := coreauth.LookupCodexWebsocketForWrite(lookupCtx, authID, &scratch)
+		return auth != nil && !auth.Disabled && auth.Status != coreauth.StatusDisabled
 	})
 	return sender.InterruptExecutionSession(ctx, sessionID, payload)
 }

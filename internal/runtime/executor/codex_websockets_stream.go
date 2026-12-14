@@ -44,7 +44,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		if executionSessionID != "" {
 			sess = e.getOrCreateSession(executionSessionID)
 			if sess != nil {
-				sess.reqMu.Lock()
+				if errQueue := sess.reqMu.Acquire(ctx); errQueue != nil {
+					return nil, errQueue
+				}
 				defer sess.reqMu.Unlock()
 			}
 		}
@@ -69,7 +71,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if executionSessionID != "" {
 		sess = e.getOrCreateSession(executionSessionID)
 		if sess != nil {
-			sess.reqMu.Lock()
+			if errQueue := sess.reqMu.Acquire(ctx); errQueue != nil {
+				return nil, errQueue
+			}
 		}
 	} else {
 		isEphemeralSession = true
@@ -95,6 +99,16 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, codexWebsocketTurnEventID(err, req.Payload)
 	}
 	ctx = prepared.identity.Context(ctx)
+	checkLive := func() error {
+		if !prepared.scope.Bound() {
+			return nil
+		}
+		return prepared.identity.CheckLive(ctx, e.cfg, auth, req, opts, prepared.scope)
+	}
+	if errLive := checkLive(); errLive != nil {
+		unlockStreamSession()
+		return nil, codexWebsocketTurnEventID(errLive, req.Payload)
+	}
 	if prepared.upstreamModel != "" && prepared.upstreamModel != baseModel {
 		reporter.SetUpstreamModel(prepared.upstreamModel)
 	}
@@ -118,7 +132,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		authType, authValue = auth.AccountInfo()
 	}
 
-	wsReqBody := frameCodexWebsocketRequestBody(clientBody)
+	wsReqBody := clientBody
 	wsReqLog := helps.UpstreamRequestLog{
 		URL:       wsURL,
 		Method:    "WEBSOCKET",
@@ -157,7 +171,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		}
 	} else {
 		dialCtx = cliproxyexecutor.WithUpstreamAttemptTracker(ctx)
-		conn, closer, respHS, errDial = e.ensureUpstreamConnWithSIWC(dialCtx, auth, sess, authID, wsURL, wsHeaders, useSIWC)
+		conn, closer, respHS, errDial = e.ensureUpstreamConnWithSIWC(dialCtx, auth, sess, authID, wsURL, wsHeaders, useSIWC, prepared.scope)
 	}
 	var upstreamHeaders http.Header
 	if respHS != nil {
@@ -172,6 +186,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		if respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired {
 			unlockStreamSession()
 			if opts.ExecutionLifecycle == nil && !cliproxyexecutor.DownstreamWebsocket(ctx) {
+				if errLive := checkLive(); errLive != nil {
+					return nil, errLive
+				}
 				return e.CodexExecutor.ExecuteStream(ctx, auth, req, opts)
 			}
 			if cliproxyexecutor.UpstreamAttempted(dialCtx) {
@@ -218,10 +235,24 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			return nil, codexWebsocketTurnEventID(errLoss, originalPayload)
 		}
 	}
+	refuseWrite := func(errLive error) error {
+		sess.clearActive(conn, readCh)
+		e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "credential_changed", nil)
+		unlockStreamSession()
+		return codexWebsocketTurnEventID(errLive, originalPayload)
+	}
+	commit := func() error {
+		if errLive := checkLive(); errLive != nil {
+			return errLive
+		}
+		prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
+		cliproxyexecutor.MarkUpstreamAttempt(ctx)
+		return nil
+	}
 	effortUpdate := sess.inheritEffort(reporter, clientBody)
-	prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
-	cliproxyexecutor.MarkUpstreamAttempt(ctx)
-	if errSend := writeCodexWebsocketMessage(sess, conn, wsReqBody); errSend != nil {
+	if refused, errSend := writeCodexTurn(ctx, sess, conn, wsReqBody, commit); refused != nil {
+		return nil, refuseWrite(refused)
+	} else if errSend != nil {
 		errSend = mapCodexWebsocketWriteError(sess, conn, errSend)
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
 		if sess != nil && !isEphemeralSession && cliproxyexecutor.DownstreamWebsocket(ctx) {
@@ -261,7 +292,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 
 			// Retry once with a new websocket connection for the same execution session.
-			connRetry, closerRetry, respHSRetry, errDialRetry := e.ensureUpstreamConnWithSIWC(ctx, auth, sess, authID, wsURL, wsHeaders, useSIWC)
+			if errLive := checkLive(); errLive != nil {
+				return nil, refuseWrite(errLive)
+			}
+			connRetry, closerRetry, respHSRetry, errDialRetry := e.ensureUpstreamConnWithSIWC(ctx, auth, sess, authID, wsURL, wsHeaders, useSIWC, prepared.scope)
 			if errDialRetry != nil || connRetry == nil {
 				_ = recordWebsocketDialRetryFailure(ctx, e.cfg, wsReqLog, respHSRetry, errDialRetry)
 				sess.clearActive(conn, readCh)
@@ -281,7 +315,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 			readCh = sess.activate(conn)
 			restoreMultiAgentV2 = !multiAgentV2Conflict && (optimizeMultiAgentV2 || sess.isMultiAgentV2Optimized(conn))
-			wsReqBodyRetry := frameCodexWebsocketRequestBody(clientBody)
+			wsReqBodyRetry := clientBody
 			helps.RecordAPIWebsocketRequest(ctx, e.cfg, helps.UpstreamRequestLog{
 				URL:       wsURL,
 				Method:    "WEBSOCKET",
@@ -295,9 +329,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			})
 			recordAPIWebsocketHandshake(ctx, e.cfg, respHSRetry)
 			reporter.StartResponseTTFT()
-			prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
-			cliproxyexecutor.MarkUpstreamAttempt(ctx)
-			if errSendRetry := writeCodexWebsocketMessage(sess, conn, wsReqBodyRetry); errSendRetry != nil {
+			if refused, errSendRetry := writeCodexTurn(ctx, sess, conn, wsReqBodyRetry, commit); refused != nil {
+				return nil, refuseWrite(refused)
+			} else if errSendRetry != nil {
 				errSendRetry = mapCodexWebsocketWriteError(sess, conn, errSendRetry)
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "send_retry", errSendRetry)
 				e.invalidateUpstreamConn(sess, conn, "send_error", errSendRetry)
@@ -934,6 +968,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 type codexWebsocketPrepared struct {
 	observation          helps.CodexThreadObservation
 	identity             *helps.CodexIdentitySnapshot
+	scope                helps.CodexSocketScope
 	from                 sdktranslator.Format
 	responseFormat       sdktranslator.Format
 	to                   sdktranslator.Format
@@ -1001,10 +1036,10 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
+	preserveInclude := shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers)
+	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, preserveInclude, originalPayload, from)
 	doc := ojson.NewDoc(body)
-	if shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers) {
-		originalTranslated = helps.PreserveCodexOpenAIResponsesInclude(originalTranslated, originalPayload, from)
+	if preserveInclude {
 		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
 	}
 	normalizeCodexOutputBudgetDoc(doc)
@@ -1064,10 +1099,12 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	if useSIWC {
 		applyCodexSIWCWebsocketBodyRulesDoc(doc, hasExplicitInstructions, cliproxyexecutor.Options{KeepTopLevelEffort: thinking.HasThinkingSuffix(req.Model)})
 	}
-	sessionInstructions, errSession := e.prepareSessionInstructions(ctx, doc, auth, req, opts, sess, wsURL, useSIWC)
+	scope := helps.CodexIdentity(ctx).SocketScope(ctx, auth, useSIWC, req, opts)
+	sessionInstructions, errSession := e.prepareSessionInstructions(ctx, doc, auth, req, opts, sess, wsURL, useSIWC, scope)
 	if errSession != nil {
 		return nil, errSession
 	}
+	_ = doc.Set("type", "response.create")
 	helps.FinalizePayloadDoc(ctx, doc)
 	body = doc.Bytes()
 	if errMarker := helps.ValidateCodexSessionInstructionMarker(body, from); errMarker != nil {
@@ -1077,8 +1114,8 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 		return nil, errFinal
 	}
 	upstreamModel := strings.TrimSpace(doc.Get("model").String())
-	ctx, wsHeaders = e.prepareHandshake(ctx, wsHeaders, auth, apiKey, preserveNativeOutput, opts.Headers, upstreamModel, body)
-	observation, errIdentity := e.checkIdentity(ctx, sess, wsHeaders, body, auth, wsURL, useSIWC)
+	wsHeaders = e.prepareHandshake(ctx, wsHeaders, auth, apiKey, preserveNativeOutput, opts.Headers, upstreamModel, body, &scope)
+	observation, errIdentity := e.checkIdentity(ctx, sess, wsHeaders, body, auth, wsURL, useSIWC, scope, originalPayload, opts.ExecutionLifecycle)
 	if errIdentity != nil {
 		return nil, errIdentity
 	}
@@ -1087,6 +1124,7 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	}
 
 	return &codexWebsocketPrepared{
+		scope:                scope,
 		observation:          observation,
 		identity:             helps.CodexIdentity(ctx),
 		from:                 from,

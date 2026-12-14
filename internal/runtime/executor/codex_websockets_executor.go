@@ -219,6 +219,7 @@ func (e *CodexWebsocketsExecutor) InterruptExecutionSession(ctx context.Context,
 	sess.connMu.Lock()
 	conn := sess.conn
 	authID := sess.authID
+	identity := sess.identity
 	sess.connMu.Unlock()
 	if conn == nil {
 		return cliproxyexecutor.ErrNoActiveUpstreamWebsocket
@@ -280,7 +281,15 @@ func (e *CodexWebsocketsExecutor) InterruptExecutionSession(ctx context.Context,
 			return errMarker
 		}
 	}
-	if errWrite := writeCodexWebsocketMessage(sess, conn, payload); errWrite != nil {
+	commit := func() error {
+		if ctx != nil && identity.Enabled() {
+			return identity.CheckInterrupt(ctx, authID)
+		}
+		return nil
+	}
+	if refused, errWrite := writeCodexTurn(ctx, sess, conn, payload, commit); refused != nil {
+		return refused
+	} else if errWrite != nil {
 		return errWrite
 	}
 	log.WithField("outcome", "forwarded").Debug("codex websockets: response.interrupt handled")

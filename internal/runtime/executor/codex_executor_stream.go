@@ -74,10 +74,10 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	if err != nil {
 		return nil, err
 	}
-	originalTranslated = helps.SetStringIfDifferent(originalTranslated, "model", baseModel)
+	preserveInclude := shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers)
+	originalTranslated = prepareCodexOriginalTranslated(originalTranslated, baseModel, preserveInclude, originalPayload, from)
 	doc := ojson.NewDoc(body)
-	if shouldPreserveFullCodexOpenAIInclude(ctx, auth, baseURL, opts.Headers) {
-		originalTranslated = helps.PreserveCodexOpenAIResponsesInclude(originalTranslated, originalPayload, from)
+	if preserveInclude {
 		helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, req.Payload, from)
 	}
 	normalizeCodexOutputBudgetDoc(doc)

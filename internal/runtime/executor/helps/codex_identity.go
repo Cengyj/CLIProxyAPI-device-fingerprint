@@ -16,30 +16,70 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
 // CodexIdentitySnapshot belongs to one selected Responses attempt. No mapped
 // identifier is used to select a credential, a caller or a history entry.
 type CodexIdentitySnapshot struct {
-	referenceScope                        string
-	values                                codexIdentityValues
-	websocket                             bool
-	foldHistory                           bool
-	failover                              bool
-	successor                             bool
-	owner                                 string
-	historyOwner                          string
-	hasCaller                             bool
-	thread                                *codexThreadProjection
-	threadHeaders                         [32]byte
-	checkedArray                          *codexCheckedArray
-	source                                string
-	cacheID                               string
-	cacheSession, cacheConversation       string
-	explicitSession, explicitConversation bool
+	referenceScope                  string
+	values                          codexIdentityValues
+	websocket                       bool
+	foldHistory                     bool
+	failover                        bool
+	owner                           string
+	historyOwner                    string
+	hasCaller                       bool
+	thread                          *codexThreadProjection
+	threadHeaders                   [32]byte
+	checkedArray                    *codexCheckedArray
+	scope                           CodexSocketScope
+	cacheID                         string
+	cacheSession, cacheConversation string
 }
 
 type codexIdentityKey struct{}
+type codexUnmappedHistoryKey struct{}
+type codexRebuildKey struct{}
+
+// Only a Responses attempt that crosses a grant boundary needs this check.
+// Remember the requirement, never the original request, for final validation.
+func requireCodexRebuild(ctx context.Context, req *coreexecutor.Request, opts *coreexecutor.Options, history coreauth.CodexWebsocketHistory, websocket bool) (context.Context, error) {
+	if !websocket && history.Prepare == nil && opts.SourceFormat != sdktranslator.FormatOpenAIResponse {
+		return ctx, nil
+	}
+	for _, input := range [][]byte{req.Payload, opts.OriginalRequest, history.Original} {
+		if len(input) != 0 && !CodexFullContext(input) {
+			return ctx, codexRebuildError()
+		}
+	}
+	if len(req.Payload) == 0 {
+		return ctx, codexRebuildError()
+	}
+	return WithCodexRebuild(ctx), nil
+}
+
+// WithCodexRebuild carries the fallback handler's pending recovery across
+// translation and payload rules. The handler has checked the original frame.
+func WithCodexRebuild(ctx context.Context) context.Context {
+	return context.WithValue(ctx, codexRebuildKey{}, true)
+}
+
+// CheckCodexRebuild is read-only. A payload rule can remove input or set
+// a previous_response_id after the original caller input was inspected.
+func CheckCodexRebuild(ctx context.Context, body []byte) error {
+	if required, _ := ctx.Value(codexRebuildKey{}).(bool); required && !CodexFullContext(body) {
+		return codexRebuildError()
+	}
+	return nil
+}
+
+func codexRebuildError() error {
+	return &coreexecutor.UpstreamWebsocketTurnError{
+		FullContextRequired: true, NotSent: true,
+		Cause: &codexIdentityError{"credential changed, full input required"},
+	}
+}
 
 type codexIdentityValues struct {
 	installation, session, thread, window, request string
@@ -90,10 +130,45 @@ func codexIdentityOptions(ctx context.Context, req coreexecutor.Request, opts co
 // subject still requires validation of both the original and final payloads.
 func WithCodexIdentity(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, useSIWC bool, req *coreexecutor.Request, opts *coreexecutor.Options, websocket bool, socket ...func() CodexHandshake) (context.Context, error) {
 	history := coreauth.CodexHistoryFromContext(ctx)
-	if !coreauth.CodexConvergenceEnabled(cfg, auth, useSIWC) {
+	ordinary, device := coreauth.CodexResponsesIdentity(cfg, auth, useSIWC)
+	if websocket && ordinary && (auth.Disabled || auth.Status == coreauth.StatusDisabled || coreauth.CodexOAuthRevoked(auth)) {
+		return ctx, errCodexWebsocketDisabled
+	}
+	if !device {
+		if !ordinary && history.Prepare == nil {
+			return (*CodexIdentitySnapshot)(nil).Context(ctx), nil
+		}
+		var owner string
+		previous := coreauth.CodexRefreshSource(ctx)
+		replay := strings.EqualFold(opts.SourceFormat.String(), sdktranslator.FormatClaude.String())
+		failover, _ := opts.Metadata[coreexecutor.CrossAccountFailoverMetadataKey].(bool)
+		other, _ := req.Metadata[coreexecutor.CrossAccountFailoverMetadataKey].(bool)
+		if ordinary && (history.Prepare != nil || previous != nil || replay || failover || other) {
+			input := codexIdentityOptions(ctx, *req, *opts)
+			id := codexIdentityOwner(auth, input)
+			if previous != nil {
+				wasSIWC := coreauth.IsCodexUseSIWCForRequest(ctx, previous, opts.Headers)
+				failover = failover || !coreauth.CodexOrdinaryOAuth(previous, wasSIWC) || coreauth.CodexConvergenceEnabled(cfg, previous, wasSIWC) || id != codexIdentityOwner(previous, input)
+			}
+			if (failover || other) && !replay {
+				var err error
+				ctx, err = requireCodexRebuild(ctx, req, opts, history, websocket)
+				if err != nil {
+					return ctx, err
+				}
+			}
+			owner = codexHistoryOwner("off:"+id, input)
+			if replay {
+				ctx = context.WithValue(ctx, codexUnmappedHistoryKey{}, owner)
+			}
+		}
 		if history.Prepare != nil {
-			if _, ok := history.Prepare("", false, req.Payload); !ok {
-				return ctx, coreexecutor.NewUpstreamWebsocketReplayRequiredError()
+			current, ok := history.Prepare(owner, ordinary, req.Payload)
+			if !ok {
+				return ctx, codexContextRequired()
+			}
+			if ordinary && !bytes.Equal(current, req.Payload) {
+				req.Payload, opts.OriginalRequest = current, current
 			}
 		}
 		return (*CodexIdentitySnapshot)(nil).Context(ctx), nil
@@ -108,10 +183,14 @@ func WithCodexIdentity(ctx context.Context, cfg *config.Config, auth *coreauth.A
 			!s.Projects() || s.owner != codexIdentityOwner(previous, input)
 	}
 	s.failover = failover || other
-	if previous := CodexIdentity(ctx); previous != nil && previous.successor && s.Projects() && previous.owner == s.owner {
-		s.failover = false
-	}
 	s.foldHistory = websocket || history.Prepare != nil || s.failover
+	if s.failover && opts.SourceFormat != sdktranslator.FormatClaude {
+		var err error
+		ctx, err = requireCodexRebuild(ctx, req, opts, history, websocket)
+		if err != nil {
+			return ctx, err
+		}
+	}
 	var fields codexInputFields
 	if err := s.checkOriginal(req.Payload, &fields); err != nil {
 		return ctx, err
@@ -129,7 +208,7 @@ func WithCodexIdentity(ctx context.Context, cfg *config.Config, auth *coreauth.A
 		}
 		current, ok := history.Prepare(s.historyOwner, true, req.Payload)
 		if !ok {
-			return ctx, coreexecutor.NewUpstreamWebsocketReplayRequiredError()
+			return ctx, codexContextRequired()
 		}
 		if !bytes.Equal(current, req.Payload) {
 			req.Payload, opts.OriginalRequest = current, current
@@ -157,26 +236,36 @@ func WithCodexIdentity(ctx context.Context, cfg *config.Config, auth *coreauth.A
 	return s.Context(ctx), nil
 }
 
+// A self-reported session is never sufficient to share a transcript.
+func codexHistoryOwner(owner string, opts coreexecutor.Options) string {
+	if strings.TrimSpace(codexIdentityCaller(opts)) != "" {
+		return owner
+	}
+	if execution := metadataString(opts.Metadata, coreexecutor.ExecutionSessionMetadataKey); execution != "" {
+		return codexIdentityHash("execution", owner, execution)
+	}
+	return ""
+}
+
 func newCodexIdentity(cfg *config.Config, auth *coreauth.Auth, opts coreexecutor.Options, websocket bool) *CodexIdentitySnapshot {
 	subject := codexReferenceDeviceSubject(auth)
 	snapshot := &CodexIdentitySnapshot{websocket: websocket}
 	if len(subject) == 0 {
+		// A validation-only SDK request still belongs to its caller.
+		if websocket && auth != nil {
+			snapshot.scope = codexSocketScope(codexGrant(auth), opts, true)
+		}
 		return snapshot
 	}
-	snapshot.owner = codexIdentityOwner(auth, opts)
+	grant := codexGrant(auth)
+	snapshot.owner = codexCallerOwner(grant, opts)
 	snapshot.hasCaller = strings.TrimSpace(codexIdentityCaller(opts)) != ""
-	// An anonymous client cannot claim a shared transcript via a header or
-	// body ID. The server's private execution session can still continue.
-	if snapshot.hasCaller {
-		snapshot.historyOwner = snapshot.owner
-	} else if execution := metadataString(opts.Metadata, coreexecutor.ExecutionSessionMetadataKey); execution != "" {
-		snapshot.historyOwner = codexIdentityHash("execution", snapshot.owner, execution)
-	}
+	snapshot.historyOwner = codexHistoryOwner(snapshot.owner, opts)
 	account := codexReferenceSubjectID(subject)
 	snapshot.referenceScope = "account:" + account + ":" + account
 	input := codexIdentityInputs(opts.Headers)
 	if websocket {
-		snapshot.source = input.source(snapshot.owner)
+		snapshot.scope = input.scope(grant, codexIdentityCaller(opts), true)
 	}
 	session := codexReferenceScopedID(snapshot.referenceScope, input.session)
 	snapshot.values = codexIdentityValues{
@@ -201,31 +290,75 @@ func codexInstallationID(cfg *config.Config, account string) string {
 // The original header and the turn fallback have different continuity semantics.
 type codexIdentityInput struct{ originalSession, session, thread, window string }
 
-func (in codexIdentityInput) source(owner string) string {
-	return codexIdentityHash(owner, in.originalSession, in.session, in.thread)
+func (in codexIdentityInput) scope(grant [32]byte, caller string, device bool) CodexSocketScope {
+	mode := "off"
+	if device {
+		mode = "device"
+	}
+	return CodexSocketScope{grant: grant, source: codexIdentityDigest(mode, caller, in.originalSession, in.session, in.thread)}
 }
 
 func codexIdentityInputs(headers http.Header) codexIdentityInput {
-	original := codexIdentityHeaderValue(headers, "Session-Id")
-	if original == "" {
-		original = codexIdentityHeaderValue(headers, "Session_id")
-	}
-	turn := codexIdentityHeaderValue(headers, "X-Codex-Turn-Metadata")
-	if !ojson.Valid(turn) {
-		turn = ""
-	}
-	input := func(value, metadataKey string) string {
-		if value == "" && turn != "" {
-			return strings.TrimSpace(ojson.Get(turn, metadataKey).String())
+	return readCodexIdentityInputs(headers, true)
+}
+
+// Window changes do not identify a connection. Inspect the turn fallback
+// only for missing inputs at the current checkpoint.
+func readCodexIdentityInputs(headers http.Header, windowNeeded bool) codexIdentityInput {
+	// Scan the map once per checkpoint. SDK callers may supply several
+	// spellings of a header, including a deliberately empty first value.
+	var session, alias, thread, window, metadata string
+	for name, values := range headers {
+		if len(values) == 0 {
+			continue
 		}
-		return value
+		var key *string
+		switch {
+		case strings.EqualFold(name, "Session-Id"):
+			key = &session
+		case strings.EqualFold(name, "Session_id"):
+			key = &alias
+		case strings.EqualFold(name, "Thread-Id"):
+			key = &thread
+		case windowNeeded && strings.EqualFold(name, "X-Codex-Window-Id"):
+			key = &window
+		case strings.EqualFold(name, "X-Codex-Turn-Metadata"):
+			key = &metadata
+		default:
+			continue
+		}
+		if *key == "" || name < *key {
+			*key = name
+		}
 	}
-	return codexIdentityInput{
-		originalSession: original,
-		session:         input(original, "session_id"),
-		thread:          input(codexIdentityHeaderValue(headers, "Thread-Id"), "thread_id"),
-		window:          input(codexIdentityHeaderValue(headers, "X-Codex-Window-Id"), "window_id"),
+	first := func(name string) string {
+		if name == "" {
+			return ""
+		}
+		return strings.TrimSpace(headers[name][0])
 	}
+	original := first(session)
+	if original == "" {
+		original = first(alias)
+	}
+	result := codexIdentityInput{originalSession: original, session: original, thread: first(thread), window: first(window)}
+	if metadata == "" || result.session != "" && result.thread != "" && (!windowNeeded || result.window != "") {
+		return result
+	}
+	turn := first(metadata)
+	if !ojson.Valid(turn) {
+		return result
+	}
+	if result.session == "" {
+		result.session = strings.TrimSpace(ojson.Get(turn, "session_id").String())
+	}
+	if result.thread == "" {
+		result.thread = strings.TrimSpace(ojson.Get(turn, "thread_id").String())
+	}
+	if windowNeeded && result.window == "" {
+		result.window = strings.TrimSpace(ojson.Get(turn, "window_id").String())
+	}
+	return result
 }
 
 // HistoryKey adds a trusted owner to the application's original session key.
@@ -233,10 +366,24 @@ func (s *CodexIdentitySnapshot) HistoryKey(original string) string {
 	if s == nil || original == "" {
 		return original
 	}
-	if s.historyOwner == "" {
+	return codexScopedHistory(s.historyOwner, original)
+}
+
+func CodexReplayHistoryKey(ctx context.Context, original string) string {
+	if s := CodexIdentity(ctx); s != nil {
+		return s.HistoryKey(original)
+	}
+	if owner, ok := ctx.Value(codexUnmappedHistoryKey{}).(string); ok {
+		return codexScopedHistory(owner, original)
+	}
+	return original
+}
+
+func codexScopedHistory(owner, original string) string {
+	if owner == "" || original == "" {
 		return ""
 	}
-	return "codex-owner:" + s.historyOwner + ":" + original
+	return "codex-owner:" + owner + ":" + original
 }
 
 func codexIdentityHash(parts ...string) string {
@@ -246,11 +393,18 @@ func codexIdentityHash(parts ...string) string {
 
 func codexIdentityDigest(parts ...string) [32]byte {
 	h := sha256.New()
+	// Keep the length prefix and typical IDs in one stack buffer. Long
+	// components stream through it without a request-sized byte copy.
+	var buf [256]byte
 	for _, part := range parts {
-		var size [8]byte
-		binary.BigEndian.PutUint64(size[:], uint64(len(part)))
-		_, _ = h.Write(size[:])
-		_, _ = h.Write([]byte(part))
+		chunk := binary.BigEndian.AppendUint64(buf[:0], uint64(len(part)))
+		for len(part) > cap(chunk)-len(chunk) {
+			n := cap(chunk) - len(chunk)
+			_, _ = h.Write(append(chunk, part[:n]...))
+			part = part[n:]
+			chunk = buf[:0]
+		}
+		_, _ = h.Write(append(chunk, part...))
 	}
 	var digest [32]byte
 	h.Sum(digest[:0])
@@ -357,7 +511,7 @@ var codexIdentityTurnFields = []struct{ key, kind string }{
 	{"installation_id", "installation"}, {"session_id", "session"},
 	{"thread_id", "thread"}, {"window_id", "window"},
 }
-var codexIdentityHeaderFields = []struct{ key, kind string }{
+var codexIdentityHeaderFields = [...]struct{ key, kind string }{
 	{"X-Codex-Installation-Id", "installation"}, {"Session-Id", "session"},
 	{"Session_id", "session"}, {"Conversation_id", "conversation"},
 	{"Thread-Id", "thread"}, {"X-Codex-Window-Id", "window"},
@@ -377,13 +531,27 @@ func codexIdentityHeaderValue(headers http.Header, name string) string {
 	return strings.TrimSpace(value)
 }
 
-func codexIdentitySetHeader(headers http.Header, name, value string) {
-	for key := range headers {
-		if strings.EqualFold(key, name) {
-			delete(headers, key)
+// Select all requested names during one map walk. As in
+// codexIdentityHeaderValue, a blank first value wins and nil slices do not.
+func readCodexHeaderValues(headers http.Header, names, values []string) {
+	for key, vv := range headers {
+		if len(vv) == 0 {
+			continue
+		}
+		for i, name := range names {
+			if strings.EqualFold(key, name) {
+				if values[i] == "" || key < values[i] {
+					values[i] = key
+				}
+				break
+			}
 		}
 	}
-	headers.Set(name, value)
+	for i, key := range values {
+		if key != "" {
+			values[i] = strings.TrimSpace(headers[key][0])
+		}
+	}
 }
 
 // clientValue never promotes a body-only identifier into the header snapshot.
@@ -519,31 +687,50 @@ func (s *CodexIdentitySnapshot) ApplyHeaders(headers, original http.Header) {
 	if !s.Projects() {
 		return
 	}
-	for _, field := range codexIdentityHeaderFields {
-		old := codexIdentityHeaderValue(headers, field.key)
+	var names, values, fallback [len(codexIdentityHeaderFields)]string
+	for i, field := range codexIdentityHeaderFields {
+		names[i] = field.key
+	}
+	readCodexHeaderValues(headers, names[:], values[:])
+	readCodexHeaderValues(original, names[:], fallback[:])
+	var mapped [len(codexIdentityHeaderFields)]string
+	for i, field := range codexIdentityHeaderFields {
+		old := values[i]
 		if old == "" {
 			if s.websocket && field.kind == "turn" {
 				continue
 			}
-			old = codexIdentityHeaderValue(original, field.key)
+			old = fallback[i]
 			if old == "" {
 				continue
 			}
 		}
-		mapped := s.values.get(field.kind)
-		if field.kind == "turn" {
-			var err error
-			mapped, err = s.projectTurn(old)
-			if err != nil {
-				continue
+		switch field.kind {
+		case "turn":
+			value, err := s.projectTurn(old)
+			if err == nil {
+				mapped[i] = value
 			}
-		} else if mapped == "" && field.key == "Session_id" {
-			// WS uses a lowercase cache alias. Canonicalize it before Header.Set
-			// applies explicit overrides to avoid emitting both spellings.
-			mapped = old
+		default:
+			mapped[i] = s.values.get(field.kind)
+			if mapped[i] == "" && field.key == "Session_id" {
+				// Canonicalize the WS cache alias before explicit Header.Set overrides.
+				mapped[i] = old
+			}
 		}
-		if mapped != "" {
-			codexIdentitySetHeader(headers, field.key, mapped)
+	}
+	// Drop every alternate spelling only for fields actually replaced.
+	for key := range headers {
+		for i, name := range names {
+			if mapped[i] != "" && strings.EqualFold(key, name) {
+				delete(headers, key)
+				break
+			}
+		}
+	}
+	for i, value := range mapped {
+		if value != "" {
+			headers.Set(names[i], value)
 		}
 	}
 }

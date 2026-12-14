@@ -407,7 +407,8 @@ func TestCodexIdentityReferenceCacheSharedReadLifecycle(t *testing.T) {
 	codexCacheMu.Lock()
 	codexCacheMap[key] = CodexCache{ID: "expired", Expire: time.Unix(1, 0)}
 	codexCacheMu.Unlock()
-	purgeExpiredCodexCache()
+	var sweep codexCacheSweep
+	sweep.purge(time.Unix(2, 0))
 	codexCacheMu.RLock()
 	_, remains := codexCacheMap[key]
 	codexCacheMu.RUnlock()

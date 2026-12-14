@@ -3,6 +3,7 @@ package executor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,11 @@ import (
 // runCodexDuplexPayloadTurns captures final WS and local-summary HTTP bodies in
 // turn order, resolves synthetic parents, and verifies one rule evaluation per send.
 func runCodexDuplexPayloadTurns(t *testing.T, rules config.PayloadConfig, turns []string, compat, useSIWC bool, clientHeaders ...http.Header) [][]byte {
+	t.Helper()
+	return runCodexDuplexTurnsWithGrant(t, rules, turns, compat, useSIWC, "", clientHeaders...)
+}
+
+func runCodexDuplexTurnsWithGrant(t *testing.T, rules config.PayloadConfig, turns []string, compat, useSIWC bool, mode string, clientHeaders ...http.Header) [][]byte {
 	t.Helper()
 	captured := make(chan []byte, len(turns))
 	serverDone := make(chan struct{})
@@ -60,6 +66,13 @@ func runCodexDuplexPayloadTurns(t *testing.T, rules config.PayloadConfig, turns 
 				continue
 			}
 			if ojson.GetBytes(body, "type").String() == "response.steer" {
+				if ojson.GetBytes(body, "event_id").String() == "decline" {
+					if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.steer.failed","steer":{"id":"s1","previous_response_id":"r0"}}`)); errWrite != nil {
+						t.Error(errWrite)
+						return
+					}
+					continue
+				}
 				if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.steer.accepted","steer":{"id":"s1","previous_response_id":"r0"}}`)); errWrite != nil {
 					t.Error(errWrite)
 					return
@@ -85,6 +98,11 @@ func runCodexDuplexPayloadTurns(t *testing.T, rules config.PayloadConfig, turns 
 	exec.store = &codexWebsocketSessionStore{sessions: make(map[string]*codexWebsocketSession)}
 	defer exec.CloseExecutionSession(t.Name())
 	auth := &cliproxyauth.Auth{ID: t.Name(), Provider: "codex", Attributes: map[string]string{"api_key": "test", "base_url": server.URL, "websockets": "true"}}
+	if mode != "" {
+		auth, _, _ = codexIdentityFixture(server.URL)
+		auth.Metadata["codex_convergence_mode"] = mode
+		auth.Attributes["websockets"] = "true"
+	}
 	if useSIWC {
 		auth.Metadata = map[string]any{"use_siwc": true, "siwc": map[string]any{"access_token": "siwc-test"}}
 	}
@@ -127,6 +145,11 @@ func runCodexDuplexPayloadTurns(t *testing.T, rules config.PayloadConfig, turns 
 				case "response.completed":
 					previousID = ojson.GetBytes(payload, "response.id").String()
 					terminal = true
+				case "response.steer.failed":
+					if ojson.Get(turn, "event_id").String() != "decline" || ojson.GetBytes(payload, "steer.previous_response_id").String() != previousID {
+						t.Fatalf("turn %d: unexpected steer failure", i)
+					}
+					terminal = true
 				case "error":
 					if ojson.Get(turn, "event_id").String() != "reject" {
 						t.Fatalf("turn %d: unexpected error: %s", i, payload)
@@ -136,6 +159,17 @@ func runCodexDuplexPayloadTurns(t *testing.T, rules config.PayloadConfig, turns 
 			}
 		}
 		bodies = append(bodies, <-captured)
+		// The reader updates the session before delivering the terminal event.
+		// This fixture submits one frame at a time and consumes each outcome.
+		if mode != "" {
+			sess := exec.getOrCreateSession(t.Name())
+			sess.activeMu.Lock()
+			outstanding := sess.duplexUnackSteers + sess.duplexPendingCreates + len(sess.duplexAcceptedSteers)
+			sess.activeMu.Unlock()
+			if outstanding != 0 {
+				t.Fatalf("turn %d completed with %d outstanding submissions", i, outstanding)
+			}
+		}
 		if finalized.Load() != int32(i+1) || helps.PayloadConfigEvaluationCount()-before != int64(i+1) {
 			t.Fatalf("turn %d: payload evaluated more than once: callbacks=%d evaluations=%d", i, finalized.Load(), helps.PayloadConfigEvaluationCount()-before)
 		}
@@ -169,6 +203,120 @@ func TestCodexDuplexPayloadInstructionsDoNotAccumulate(t *testing.T) {
 		if got := ojson.GetBytes(bodies[i], "instructions").Raw; got != want {
 			t.Errorf("turn %d instructions=%s, want %s; body=%s", i, got, want, bodies[i])
 		}
+	}
+}
+
+func TestCodexDuplexPayloadConvertedSteerContinuation(t *testing.T) {
+	for _, mode := range []string{"off", "device"} {
+		for _, action := range []string{"preserve", "override", "filter", "decline"} {
+			t.Run(mode+"/"+action, func(t *testing.T) {
+				models := []config.PayloadModelRule{{Name: "*", Match: []map[string]any{{"event_id": action}}}}
+				params := map[string]any{"audit.-1": "once", "input": "configured"}
+				filter := []string{"private_field"}
+				sentType, wantType := "response.steer", "response.steer"
+				parents := []string{"r0", "r1", "r2"}
+				switch action {
+				case "override":
+					params["type"] = "response.create"
+					wantType = "response.create"
+				case "filter":
+					filter = append(filter, "type")
+					wantType = ""
+				case "decline":
+					sentType = "response.create"
+					params["type"] = "response.steer"
+					// A declined steer produces no successor and leaves r0 usable.
+					parents[1] = "r0"
+				}
+				rules := config.PayloadConfig{
+					Override: []config.PayloadRule{{Models: models, Params: params}},
+					Filter:   []config.PayloadFilterRule{{Models: models, Params: filter}},
+				}
+				bodies := runCodexDuplexTurnsWithGrant(t, rules, []string{
+					`{"input":[]}`,
+					fmt.Sprintf(`{"type":%q,"previous_response_id":"$previous","input":"original","event_id":%q,"private_field":true}`, sentType, action),
+					`{"type":"response.append","input":[]}`,
+					`{"type":"response.append","input":[]}`,
+				}, false, false, mode)
+				wire := ojson.ParseBytes(bodies[1])
+				if wire.Get("type").String() != wantType || wire.Get("type").Exists() != (wantType != "") ||
+					wire.Get("event_id").String() != action || wire.Get("input").String() != "configured" ||
+					wire.Get("private_field").Exists() || wire.Get("audit").Raw != `["once"]` {
+					t.Fatal("final steering rule did not reach the wire exactly once")
+				}
+				for i, parent := range parents {
+					if ojson.GetBytes(bodies[i+1], "previous_response_id").String() != parent {
+						t.Fatalf("turn %d did not continue the last confirmed reply", i+1)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCodexDuplexSteerPayloadRulesControlFinalEventType(t *testing.T) {
+	for _, action := range []string{"add", "override", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			rules := config.PayloadConfig{}
+			wantType := "response.steer"
+			switch action {
+			case "add":
+				rules.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"audit.-1": "once"}}}
+			case "override":
+				rules.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"type": "response.create"}}}
+				wantType = "response.create"
+			case "delete":
+				rules.Filter = []config.PayloadFilterRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: []string{"type"}}}
+				wantType = ""
+			}
+			bodies := runCodexDuplexPayloadTurns(t, rules, []string{
+				`{"input":[]}`,
+				`{"type":"response.steer","previous_response_id":"r0","input":"continue"}`,
+			}, false, false)
+			if got := ojson.GetBytes(bodies[1], "type").String(); got != wantType {
+				t.Fatalf("upstream steer event type = %q, want %q", got, wantType)
+			}
+			if action == "add" && ojson.GetBytes(bodies[1], "audit").Raw != `["once"]` {
+				t.Fatal("payload addition did not reach the upstream")
+			}
+		})
+	}
+}
+
+func TestCodexDuplexCreatePayloadRulesControlFinalEventType(t *testing.T) {
+	for _, action := range []string{"add", "override", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			rules := config.PayloadConfig{}
+			wantType := "response.create"
+			switch action {
+			case "add":
+				rules.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"audit.-1": "once"}}}
+			case "override":
+				rules.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"type": "response.append"}}}
+				wantType = "response.append"
+			case "delete":
+				rules.Filter = []config.PayloadFilterRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: []string{"type"}}}
+				wantType = ""
+			}
+			bodies := runCodexDuplexPayloadTurns(t, rules, []string{`{"input":[]}`}, false, false)
+			if got := ojson.GetBytes(bodies[0], "type").String(); got != wantType {
+				t.Fatalf("upstream create event type = %q, want %q", got, wantType)
+			}
+			if action == "add" && ojson.GetBytes(bodies[0], "audit").Raw != `["once"]` {
+				t.Fatal("payload addition did not reach the upstream")
+			}
+		})
+	}
+}
+
+func TestCodexDuplexSteerPayloadRuleMayRemoveEventType(t *testing.T) {
+	rules := config.PayloadConfig{Filter: []config.PayloadFilterRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: []string{"type"}}}}
+	bodies := runCodexDuplexPayloadTurns(t, rules, []string{
+		`{"input":[]}`,
+		`{"type":"response.steer","previous_response_id":"r0","input":"continue"}`,
+	}, false, false)
+	if eventType := ojson.GetBytes(bodies[1], "type").String(); eventType != "" {
+		t.Fatalf("filtered steer event type was restored as %q", eventType)
 	}
 }
 
@@ -483,5 +631,226 @@ func TestCodexWebsocketUnconfiguredInstructionsSnapshot(t *testing.T) {
 				t.Fatalf("snapshot=%s want=%s", prepared.unconfiguredInstructions, tc.want)
 			}
 		})
+	}
+}
+
+func TestCodexDuplexFinalParent(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, final string
+		rewriteID         bool
+	}{
+		{"response.create", "response.create", "response.create", false},
+		{"response.steer", "response.steer", "response.create", false},
+		{"native-steer", "response.steer", "response.steer", false},
+		{"converted-create", "response.create", "response.steer", false},
+		{"filtered-steer", "response.steer", "", true},
+		{"filtered-create", "response.create", "", true},
+		{"rewritten-event", "response.steer", "response.create", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := identityConfig()
+			cfg.Codex.ResponseSteering = true
+			models := []config.PayloadModelRule{{Name: "*", Match: []map[string]any{{"event_id": "stale"}}}}
+			params := map[string]any{"previous_response_id": "unavailable"}
+			if tc.final != "" {
+				params["type"] = tc.final
+				if tc.rewriteID {
+					params["event_id"] = "configured"
+				}
+			} else {
+				cfg.Payload.Filter = []config.PayloadFilterRule{{Models: models, Params: []string{"type", "event_id"}}}
+			}
+			cfg.Payload.Override = []config.PayloadRule{{Models: models, Params: params}}
+			var arrived atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer func() { _ = c.Close() }()
+				for {
+					_, _, errRead := c.ReadMessage()
+					if errRead != nil {
+						return
+					}
+					n := arrived.Add(1)
+					for _, event := range []string{"response.created", "response.completed"} {
+						if c.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`{"type":%q,"response":{"id":"turn%d","status":"completed","output":[]}}`, event, n))) != nil {
+							return
+						}
+					}
+				}
+			}))
+			defer server.Close()
+			client := NewCodexWebsocketsExecutor(cfg)
+			client.store = &codexWebsocketSessionStore{sessions: map[string]*codexWebsocketSession{}}
+			defer client.CloseExecutionSession(t.Name())
+			auth, req, opts := codexIdentityFixture(server.URL)
+			opts.Metadata = map[string]any{core.ExecutionSessionMetadataKey: t.Name()}
+			input := make(chan core.WebsocketInput, 1)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result, err := client.ExecuteStream(core.WithWebsocketInput(core.WithDownstreamWebsocket(ctx), input), auth, req, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := func() ojson.Result {
+				t.Helper()
+				for chunk := range result.Chunks {
+					if chunk.Err != nil {
+						t.Fatal(chunk.Err)
+					}
+					frame := ojson.ParseBytes(chunk.Payload)
+					switch frame.Get("type").String() {
+					case "response.completed", "error":
+						return frame
+					}
+				}
+				t.Fatal("unexpected stream closure")
+				return ojson.Result{}
+			}
+			parent := next().Get("response.id").String()
+			if parent != "turn1" {
+				t.Fatal("initial id")
+			}
+			input <- core.WebsocketInput{Payload: []byte(fmt.Sprintf(`{"type":%q,"event_id":"stale","previous_response_id":%q,"input":"again"}`, tc.kind, parent))}
+			rejection := next()
+			if rejection.Get("status").Int() != 409 || rejection.Get("error.code").String() != "previous_response_not_found" || rejection.Get("error.event_id").String() != "stale" || arrived.Load() != 1 {
+				t.Fatalf("unexpected final parent outcome, status=%d event=%q arrivals=%d", rejection.Get("status").Int(), rejection.Get("error.event_id").String(), arrived.Load())
+			}
+			input <- core.WebsocketInput{Payload: []byte(fmt.Sprintf(`{"type":"response.create","event_id":"valid","previous_response_id":%q,"input":[]}`, parent))}
+			if next().Get("response.id").String() != "turn2" || arrived.Load() != 2 {
+				t.Fatal("valid parent did not survive rejection")
+			}
+			input <- core.WebsocketInput{Payload: []byte(`{"type":"response.append","input":[]}`)}
+			if next().Get("response.id").String() != "turn3" || arrived.Load() != 3 {
+				t.Fatal("append failed after a valid continuation")
+			}
+			cancel()
+			for range result.Chunks {
+			}
+		})
+	}
+}
+
+// A transport loss is generated locally, even when the submitted event was
+// rewritten. The upstream saw the operation, so its outcome is unknown.
+func TestCodexDuplexConvertedSteerLoss(t *testing.T) {
+	for _, kind := range []string{"response.create", "response.append"} {
+		for _, action := range []string{"preserve", "override", "filter"} {
+			for _, ack := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/ack-%t", kind, action, ack), func(t *testing.T) {
+					cfg := &config.Config{Codex: config.CodexConfig{ResponseSteering: true}}
+					cfg.Codex.IdentityConvergence.Mode = "device"
+					models := []config.PayloadModelRule{{Name: "*", Match: []map[string]any{{"event_id": "client"}}}}
+					params := map[string]any{"type": "response.steer"}
+					want := "client"
+					switch action {
+					case "override":
+						params["event_id"] = "wire"
+						want = "wire"
+					case "filter":
+						cfg.Payload.Filter = []config.PayloadFilterRule{{Models: models, Params: []string{"event_id"}}}
+						want = ""
+					}
+					cfg.Payload.Override = []config.PayloadRule{{Models: models, Params: params}}
+					wire := make(chan []byte, 1)
+					var connections atomic.Int32
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if connections.Add(1) != 1 {
+							t.Error("unexpected redial")
+							w.WriteHeader(400)
+							return
+						}
+						c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						defer func() {
+							if errClose := c.Close(); errClose != nil {
+								t.Logf("closing fixture: %v", errClose)
+							}
+						}()
+						if _, _, errRead := c.ReadMessage(); errRead != nil {
+							t.Error(errRead)
+							return
+						}
+						for _, event := range []string{"response.created", "response.completed"} {
+							if errWrite := c.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf(`{"type":%q,"response":{"id":"r0","status":"completed","output":[]}}`, event))); errWrite != nil {
+								t.Error(errWrite)
+								return
+							}
+						}
+						_, body, errRead := c.ReadMessage()
+						if errRead != nil {
+							t.Error(errRead)
+							return
+						}
+						wire <- body
+						if ack && ojson.GetBytes(body, "type").String() == "response.steer" {
+							if errWrite := c.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.steer.accepted","steer":{"id":"s1","previous_response_id":"r0"}}`)); errWrite != nil {
+								t.Error(errWrite)
+							}
+						}
+					}))
+					defer server.Close()
+					client := NewCodexWebsocketsExecutor(cfg)
+					client.store = &codexWebsocketSessionStore{sessions: map[string]*codexWebsocketSession{}}
+					defer client.CloseExecutionSession(t.Name())
+					auth := codexOAuthTestAuth(server.URL)
+					auth.ID = t.Name()
+					auth.Attributes["websockets"] = "true"
+					opts := core.Options{SourceFormat: sdktranslator.FormatCodex, Metadata: map[string]any{core.ExecutionSessionMetadataKey: t.Name()}}
+					input := make(chan core.WebsocketInput, 1)
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					before := helps.PayloadConfigEvaluationCount()
+					stream, err := client.ExecuteStream(core.WithWebsocketInput(core.WithDownstreamWebsocket(ctx), input), auth, core.Request{Model: "gpt-5.5", Payload: []byte(`{"input":[]}`)}, opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var terminal error
+					accepted := false
+					for chunk := range stream.Chunks {
+						if chunk.Err != nil {
+							terminal = chunk.Err
+							continue
+						}
+						switch ojson.GetBytes(chunk.Payload, "type").String() {
+						case "response.completed":
+							parent := ojson.GetBytes(chunk.Payload, "response.id").String()
+							if parent != "r0" {
+								t.Fatal("wrong initial reply")
+							}
+							input <- core.WebsocketInput{Payload: []byte(fmt.Sprintf(`{"type":%q,"event_id":"client","previous_response_id":%q,"input":"next"}`, kind, parent))}
+						case "response.steer.accepted":
+							accepted = true
+						case "error":
+							t.Fatal("unexpected rejection")
+						}
+					}
+					if len(wire) != 1 || connections.Load() != 1 || helps.PayloadConfigEvaluationCount()-before != 2 {
+						t.Fatal("unexpected submission count")
+					}
+					doc := ojson.ParseBytes(<-wire)
+					var loss *core.UpstreamWebsocketTurnError
+					if !errors.As(terminal, &loss) {
+						t.Fatalf("unexpected loss: %v", terminal)
+					}
+					lost := ""
+					if len(loss.Abandoned) == 1 {
+						lost = loss.Abandoned[0].EventID
+					}
+					if doc.Get("previous_response_id").String() != "r0" || doc.Get("type").String() != "response.steer" || doc.Get("event_id").String() != want || doc.Get("event_id").Exists() != (want != "") || accepted != ack {
+						t.Fatal("unexpected submitted event")
+					}
+					if !loss.Idle || loss.NotSent || len(loss.Abandoned) != 1 || lost != "client" || loss.Abandoned[0].NotSent || loss.Abandoned[0].FullContextRequired {
+						t.Fatalf("sent operation must retain its original event ID, got %q (%d lost)", lost, len(loss.Abandoned))
+					}
+				})
+			}
+		}
 	}
 }

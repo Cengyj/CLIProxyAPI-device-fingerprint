@@ -43,6 +43,10 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 	initialReporter *helps.UsageReporter, effortUpdate string, headers http.Header, unlock func(),
 ) *cliproxyexecutor.StreamResult {
 	ctx = initial.identity.DuplexContext(ctx)
+	if initial.scope.Bound() {
+		req.Metadata = helps.CodexDuplexMetadata(req.Metadata)
+		opts.Metadata = helps.CodexDuplexMetadata(opts.Metadata)
+	}
 	identity := helps.CodexIdentity(ctx)
 	streamCtx, cancel := context.WithCancel(ctx)
 	// Duplex successors bypass dispatch, including automatic steering responses.
@@ -174,8 +178,11 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			cancel()
 		}
 		fail := func(err error) { failWithClassification(err, false) }
+		checkLive := func() error {
+			return identity.CheckLive(streamCtx, e.cfg, auth, req, opts, initial.scope)
+		}
 		checkCredential := func() bool {
-			if err := identity.CheckLive(streamCtx, e.cfg, auth, req, opts); err != nil {
+			if err := checkLive(); err != nil {
 				fail(err)
 				return false
 			}
@@ -235,8 +242,9 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			authPayload := payload
 			explicitModel := strings.TrimSpace(ojson.GetBytesNoCopy(authPayload, "model").String())
 			if boundModel != "" && json.Valid(authPayload) && (forceBoundModel || explicitModel == "" || explicitModel == req.Model) {
-				if withModel, errSet := ojson.SetBytes(bytes.Clone(authPayload), "model", boundModel); errSet == nil {
-					authPayload = withModel
+				authDoc := ojson.NewDoc(authPayload)
+				if errSet := authDoc.Set("model", boundModel); errSet == nil {
+					authPayload = authDoc.Bytes()
 				}
 			}
 			errPayload, errAuth := cliproxyexecutor.AuthorizeWebsocketTurn(streamCtx, authPayload)
@@ -372,18 +380,127 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			return payload, curHeaders, true, true
 		}
+		// The configured wire type determines which acknowledgement releases this
+		// submission. Keep the incoming frame's authorization and translation path.
+		submitFollowup := func(payload []byte, prepared *codexWebsocketPrepared, turnReq *cliproxyexecutor.Request, turnOpts *cliproxyexecutor.Options, clientEventID string) bool {
+			kind := ojson.GetBytesNoCopy(payload, "type").String()
+			steer := kind == "response.steer"
+			var target codexSteerSubmission
+			var settings *codexWebsocketPrepared
+			if prepared == nil || steer {
+				parent := strings.Clone(ojson.GetBytesNoCopy(payload, "previous_response_id").String())
+				var observation helps.CodexThreadObservation
+				if prepared == nil {
+					// Both control and converted frames must prove their final
+					// parent on this socket. Only business frames commit a thread.
+					var errIdentity error
+					observation, errIdentity = e.checkIdentity(streamCtx, sess, initial.wsHeaders, payload, auth, initial.wsURL, initial.useSIWC, initial.scope, turnReq.Payload, turnOpts.ExecutionLifecycle)
+					if cliproxyexecutor.IsUpstreamWebsocketTurnError(errIdentity) {
+						return rejectPreviousResponseNotFound(clientEventID)
+					}
+					if errIdentity != nil {
+						return reject(errIdentity.Error())
+					}
+					if errMarker := helps.ValidateCodexSessionInstructionMarker(payload, opts.SourceFormat); errMarker != nil {
+						return reject(errMarker.Error())
+					}
+				}
+				metadataMu.Lock()
+				settings = responseSettings[parent]
+				metadataMu.Unlock()
+				if settings == nil {
+					if !waitFor(func() bool { return len(pending) == 0 }) {
+						return false
+					}
+					metadataMu.Lock()
+					settings = responseSettings[parent]
+					metadataMu.Unlock()
+				}
+				if sess.sessionInstructions.Armed() && (settings == nil || !settings.sessionInstructions.AllowsControl(payload, *turnReq, *turnOpts)) {
+					return rejectPreviousResponseNotFound(clientEventID)
+				}
+				if steer {
+					// The upstream acknowledges by parent. A converted create or
+					// append still owns the client's event ID on transport loss.
+					if prepared == nil {
+						clientEventID = strings.Clone(ojson.GetBytesNoCopy(payload, "event_id").String())
+					}
+					target = codexSteerSubmission{parent: parent, eventID: clientEventID}
+				} else {
+					// A converted control has no create defaults. Track the actual
+					// business body without sending it through preparation again.
+					prepared = &codexWebsocketPrepared{
+						originalPayload:          turnReq.Payload,
+						clientBody:               payload,
+						observation:              observation,
+						preserveNativeOutput:     initial.preserveNativeOutput,
+						unconfiguredInstructions: strings.Clone(ojson.GetBytesNoCopy(turnReq.Payload, "instructions").Raw),
+					}
+					if settings != nil {
+						prepared.replayScope = settings.replayScope
+					}
+				}
+			}
+			commit := func() error {
+				if errLive := checkLive(); errLive != nil {
+					return errLive
+				}
+				metadataMu.Lock()
+				if steer {
+					unacknowledgedSteers = append(unacknowledgedSteers, target)
+					if settings != nil {
+						steeringSettings[target.parent] = settings
+					}
+				} else {
+					if len(pending) >= 16 {
+						metadataMu.Unlock()
+						return fmt.Errorf("too many outstanding response.create requests")
+					}
+					prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
+					pending = append(pending, prepared)
+				}
+				consumedPayload = nil // The submission now owns even a partial write.
+				metadataMu.Unlock()
+				logBody := payload
+				if prepared != nil {
+					logBody = prepared.sessionInstructions.LogBody(payload)
+					if prepared.optimizeMultiAgentV2 || prepared.multiAgentV2Conflict {
+						sess.setMultiAgentV2Optimized(conn, prepared.optimizeMultiAgentV2 && !prepared.multiAgentV2Conflict)
+					}
+				}
+				helps.RecordAPIWebsocketRequest(streamCtx, e.cfg, helps.UpstreamRequestLog{
+					URL: initial.wsURL, Method: "WEBSOCKET", Body: logBody, Provider: e.Identifier(), AuthID: auth.ID,
+				})
+				if !sess.beginDuplexTurn(conn, steer) {
+					extendCodexWebsocketReadDeadline(conn)
+				}
+				return nil
+			}
+			if refused, errWrite := writeCodexTurn(streamCtx, sess, conn, payload, commit); refused != nil {
+				fail(refused)
+				return false
+			} else if errWrite != nil {
+				fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
+				return false
+			}
+			if prepared != nil {
+				sess.commitThread(streamCtx, conn, prepared.observation)
+			}
+			log.Infof("codex websockets: request forwarded session=%s auth=%s url=%s event=%s", sess.sessionID, auth.ID, initial.wsURL, kind)
+			return true
+		}
 		processCreatePayload := func(payload []byte) bool {
 			consumedPayload = payload
 			if allowed, keepOpen := authorizePayload(payload, false); !allowed {
 				return keepOpen
 			}
 			eventID := strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(payload, "event_id").String()))
-			metadataMu.Lock()
 			isAppend := ojson.GetBytesNoCopy(payload, "type").String() == "response.append"
 			prevID := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "previous_response_id").String())
-			if isAppend && prevID == "" && latestTurnResponseID != "" {
+			metadataMu.Lock()
+			fillParent := isAppend && prevID == "" && latestTurnResponseID != ""
+			if fillParent {
 				prevID = latestTurnResponseID
-				payload, _ = ojson.SetBytes(payload, "previous_response_id", prevID)
 			}
 			localCompactionItem, hasLocalCompactionParent := localCompactionItems[prevID]
 			wrongParent := false
@@ -407,6 +524,16 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
 				return false
 			}
+			var createDoc *ojson.Doc
+			if fillParent {
+				createDoc = ojson.NewDoc(payload)
+				_ = createDoc.Set("previous_response_id", prevID)
+				if opts.RequestBeforeAuthInterceptor != nil || opts.RequestAfterAuthInterceptor != nil {
+					// Interceptors see the resolved parent and can replace the entire frame.
+					payload = createDoc.Bytes()
+					createDoc = nil
+				}
+			}
 			var turnHeaders http.Header
 			var allowed, keepOpen bool
 			turnCtx := streamCtx
@@ -418,14 +545,16 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			turnOpts := opts
 			turnOpts.Headers = turnHeaders
-			if !identity.MatchesTurn(streamCtx, e.cfg, auth, req, turnOpts) {
+			if !identity.MatchesTurn(streamCtx, e.cfg, auth, req, turnOpts, initial.scope) {
 				return rejectPreviousResponseNotFound(eventID)
 			}
 			model = req.Model
 			if model == "" {
 				model = boundModel
 			}
-			createDoc := ojson.NewDoc(payload)
+			if createDoc == nil {
+				createDoc = ojson.NewDoc(payload)
+			}
 			_ = createDoc.Set("model", model)
 			metadataMu.Lock()
 			parentSettings := responseSettings[prevID]
@@ -608,11 +737,11 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			prepared, errPrepare := e.prepareCodexWebsocketStream(turnCtx, auth, nextReq, nextOpts, sess)
 			if errPrepare != nil {
-				if helps.IsCodexIdentityError(errPrepare) {
-					return emitDuplexError(http.StatusBadRequest, "invalid_request_error", "", "", errPrepare.Error(), eventID)
-				}
 				if cliproxyexecutor.IsUpstreamWebsocketTurnError(errPrepare) {
 					return rejectPreviousResponseNotFound(eventID)
+				}
+				if helps.IsCodexIdentityError(errPrepare) {
+					return emitDuplexError(http.StatusBadRequest, "invalid_request_error", "", "", errPrepare.Error(), eventID)
 				}
 				var compactionErr *helps.CompactionHookError
 				if errors.As(errPrepare, &compactionErr) {
@@ -640,36 +769,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				fail(cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError())
 				return false
 			}
-			if !checkCredential() {
-				return false
-			}
-			payload = frameCodexWebsocketRequestBody(prepared.clientBody)
-			metadataMu.Lock()
-			if len(pending) >= 16 {
-				metadataMu.Unlock()
-				fail(fmt.Errorf("too many outstanding response.create requests"))
-				return false
-			}
-			prepared.sessionReceipt = sess.sessionInstructions.Sent(conn, prepared.sessionInstructions)
-			pending = append(pending, prepared)
-			consumedPayload = nil // pending owns it now, including a possibly partial write
-			metadataMu.Unlock()
-			if prepared.optimizeMultiAgentV2 || prepared.multiAgentV2Conflict {
-				sess.setMultiAgentV2Optimized(conn, prepared.optimizeMultiAgentV2 && !prepared.multiAgentV2Conflict)
-			}
-			helps.RecordAPIWebsocketRequest(streamCtx, e.cfg, helps.UpstreamRequestLog{
-				URL: initial.wsURL, Method: "WEBSOCKET", Body: prepared.sessionInstructions.LogBody(payload), Provider: e.Identifier(), AuthID: auth.ID,
-			})
-			if !sess.beginDuplexCreate(conn) {
-				extendCodexWebsocketReadDeadline(conn)
-			}
-			if errWrite := writeCodexWebsocketMessage(sess, conn, payload); errWrite != nil {
-				fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
-				return false
-			}
-			sess.commitThread(streamCtx, conn, prepared.observation)
-			log.Infof("codex websockets: request forwarded session=%s auth=%s url=%s event=%s", sess.sessionID, auth.ID, initial.wsURL, ojson.GetBytesNoCopy(payload, "type").String())
-			return true
+			return submitFollowup(prepared.clientBody, prepared, &nextReq, &nextOpts, eventID)
 		}
 		flushPendingCreates := func() bool {
 			for len(pendingCreates) > 0 && readyForCreate() {
@@ -709,11 +809,11 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					fail(message.Err)
 					return
 				}
+				payload := message.Payload
+				consumedPayload = payload
 				if !checkCredential() {
 					return
 				}
-				payload := message.Payload
-				consumedPayload = payload
 				if !json.Valid(payload) {
 					if !reject("invalid websocket request JSON") {
 						return
@@ -728,6 +828,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				}
 				switch ojson.GetBytesNoCopy(payload, "type").String() {
 				case "response.steer":
+					eventID := strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(payload, "event_id").String()))
 					if allowed, keepOpen := authorizePayload(payload, true); !allowed {
 						if !keepOpen {
 							return
@@ -749,7 +850,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 					steerOpts := opts
 					steerOpts.OriginalRequest = payload
 					steerOpts.Headers = steerHeaders
-					if !identity.MatchesTurn(streamCtx, e.cfg, auth, steerReq, steerOpts) {
+					if !identity.MatchesTurn(streamCtx, e.cfg, auth, steerReq, steerOpts, initial.scope) {
 						if !reject("websocket identity changed; resend full input") {
 							return
 						}
@@ -799,64 +900,12 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						}
 						continue
 					}
-					helps.FinalizePayloadDoc(steerCtx, steerDoc)
 					_ = steerDoc.Set("type", "response.steer")
-					parent := strings.Clone(steerDoc.Get("previous_response_id").String())
-					steerEventID := strings.Clone(steerDoc.Get("event_id").String())
+					helps.FinalizePayloadDoc(steerCtx, steerDoc)
 					payload = steerDoc.Bytes()
-					if errIdentity := identity.CheckBody(payload); errIdentity != nil {
-						if !reject(errIdentity.Error()) {
-							return
-						}
-						continue
-					}
-					if errMarker := helps.ValidateCodexSessionInstructionMarker(payload, opts.SourceFormat); errMarker != nil {
-						if !reject(errMarker.Error()) {
-							return
-						}
-						continue
-					}
-					metadataMu.Lock()
-					settings := responseSettings[parent]
-					metadataMu.Unlock()
-					if settings == nil {
-						if !waitFor(func() bool { return len(pending) == 0 }) {
-							return
-						}
-						metadataMu.Lock()
-						settings = responseSettings[parent]
-						metadataMu.Unlock()
-					}
-					if sess.sessionInstructions.Armed() && (settings == nil || !settings.sessionInstructions.AllowsControl(payload, steerReq, steerOpts)) {
-						if !rejectPreviousResponseNotFound(steerEventID) {
-							return
-						}
-						continue
-					}
-					if !checkCredential() {
+					if !submitFollowup(payload, nil, &steerReq, &steerOpts, eventID) {
 						return
 					}
-					metadataMu.Lock()
-					unacknowledgedSteers = append(unacknowledgedSteers, codexSteerSubmission{parent: parent, eventID: steerEventID})
-					consumedPayload = nil
-					if settings != nil {
-						steeringSettings[parent] = settings
-					}
-					metadataMu.Unlock()
-					// Control frames bypass response.create translations and built-in defaults.
-					// Except for SIWC configuration_update stripping, unknown fields and unsupported
-					// input are left to upstream validation.
-					helps.RecordAPIWebsocketRequest(streamCtx, e.cfg, helps.UpstreamRequestLog{
-						URL: initial.wsURL, Method: "WEBSOCKET", Body: payload, Provider: e.Identifier(), AuthID: auth.ID,
-					})
-					if !sess.beginDuplexSteer(conn) {
-						extendCodexWebsocketReadDeadline(conn)
-					}
-					if errWrite := writeCodexWebsocketMessage(sess, conn, payload); errWrite != nil {
-						fail(mapCodexWebsocketWriteError(sess, conn, errWrite))
-						return
-					}
-					log.Infof("codex websockets: request forwarded session=%s auth=%s url=%s event=response.steer", sess.sessionID, auth.ID, initial.wsURL)
 					continue
 
 				case "response.create", "response.append":
@@ -930,13 +979,15 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						<-writerDone
 						metadataMu.Lock()
 						idle := !firstResponse && !responseActive && len(pending) == 0 && len(unacknowledgedSteers) == 0 && len(acceptedSteers) == 0 && len(pendingCreates) == 0 && len(consumedPayload) == 0
+						var reset *cliproxyexecutor.UpstreamWebsocketTurnError
+						full := errors.As(errRead, &reset) && reset.FullContextRequired
 						turnErr := &cliproxyexecutor.UpstreamWebsocketTurnError{Cause: errRead, Idle: idle}
 						if firstResponse || responseActive {
 							turnErr.EventID = strings.Clone(ojson.GetBytesNoCopy(current.originalPayload, "event_id").String())
 						}
 						abandon := func(payload []byte, notSent bool) {
 							if eventID := strings.Clone(ojson.GetBytesNoCopy(payload, "event_id").String()); eventID != "" {
-								turnErr.Abandoned = append(turnErr.Abandoned, &cliproxyexecutor.UpstreamWebsocketTurnError{EventID: eventID, NotSent: notSent})
+								turnErr.Abandoned = append(turnErr.Abandoned, &cliproxyexecutor.UpstreamWebsocketTurnError{EventID: eventID, NotSent: notSent, FullContextRequired: full && notSent})
 							}
 						}
 						for _, prepared := range pending {
@@ -965,6 +1016,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 						abandon(consumedPayload, !localCompactionDeliveredAny)
 						if !firstResponse && !responseActive && len(consumedPayload) > 0 && len(turnErr.Abandoned) == 0 && !localCompactionDeliveredAny {
 							turnErr.NotSent = true
+							turnErr.FullContextRequired = full
 						}
 						if !firstResponse && !responseActive && len(turnErr.Abandoned) > 0 {
 							// No running turn owns the loss: the correlated errors report it.

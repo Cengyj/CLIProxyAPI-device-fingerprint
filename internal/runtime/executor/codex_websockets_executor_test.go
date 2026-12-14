@@ -33,8 +33,12 @@ var benchmarkBuildCodexWebsocketRequestBodyOutput []byte
 
 func TestBuildCodexWebsocketRequestBodyPreservesPreviousResponseID(t *testing.T) {
 	body := []byte(`{"model":"gpt-5-codex","previous_response_id":"resp-1","input":[{"type":"message","id":"msg-1"}]}`)
+	original := bytes.Clone(body)
 
 	wsReqBody := buildCodexWebsocketRequestBody(body)
+	if !bytes.Equal(body, original) {
+		t.Fatal("websocket request construction mutated the caller payload")
+	}
 
 	if got := ojson.GetBytes(wsReqBody, "type").String(); got != "response.create" {
 		t.Fatalf("type = %s, want response.create", got)
@@ -47,6 +51,28 @@ func TestBuildCodexWebsocketRequestBodyPreservesPreviousResponseID(t *testing.T)
 	}
 	if got := ojson.GetBytes(wsReqBody, "type").String(); got == "response.append" {
 		t.Fatalf("unexpected websocket request type: %s", got)
+	}
+}
+
+func TestNormalizeCodexWebsocketCompletionPreservesPayload(t *testing.T) {
+	payload := []byte(`{"type":"response.done","response":{"id":"resp-1","output":[],"usage":{"input_tokens":9007199254740993}},"extension":{"enabled":true}}`)
+	original := bytes.Clone(payload)
+
+	got := normalizeCodexWebsocketCompletion(payload)
+	if !bytes.Equal(payload, original) {
+		t.Fatal("completion normalization mutated the caller payload")
+	}
+	if eventType := ojson.GetBytes(got, "type").String(); eventType != "response.completed" {
+		t.Fatalf("event type = %q, want response.completed", eventType)
+	}
+	if gotID := ojson.GetBytes(got, "response.id").String(); gotID != "resp-1" {
+		t.Fatalf("response ID = %q, want resp-1", gotID)
+	}
+	if tokens := ojson.GetBytes(got, "response.usage.input_tokens").Raw; tokens != "9007199254740993" {
+		t.Fatalf("large integer changed to %s", tokens)
+	}
+	if !ojson.GetBytes(got, "extension.enabled").Bool() {
+		t.Fatal("unknown response extension was lost")
 	}
 }
 

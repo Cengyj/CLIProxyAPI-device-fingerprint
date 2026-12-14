@@ -75,7 +75,7 @@ func TestCodexIdentityWSPreparedBeforeReplacement(t *testing.T) {
 	}
 	exec.CloseExecutionSession(session)
 	for _, replacement := range []*codexWebsocketSession{newEphemeralCodexWebsocketSession(), root()} {
-		_, err = exec.checkIdentity(p.identity.Context(t.Context()), replacement, p.wsHeaders, p.clientBody, a, p.wsURL, false)
+		_, err = exec.checkIdentity(p.identity.Context(t.Context()), replacement, p.wsHeaders, p.clientBody, a, p.wsURL, false, p.scope, p.originalPayload, nil)
 		if !coreexecutor.IsUpstreamWebsocketTurnError(err) {
 			t.Errorf("prepared child accepted on a different socket: %v", err)
 		}
@@ -84,9 +84,10 @@ func TestCodexIdentityWSPreparedBeforeReplacement(t *testing.T) {
 
 func TestCodexIdentityWSRootChain(t *testing.T) {
 	for _, path := range []string{"ws", "ws-stream", "duplex"} {
-		for _, kind := range []string{"thread", "turn", "full", "foreign", "conflict", "anonymous", "multi", "intercept", "removed", "rewrite", "unrelated", "override"} {
+		for _, kind := range []string{"thread", "turn", "full", "foreign", "conflict", "anonymous", "multi", "intercept", "removed", "rewrite", "unrelated", "override", "append", "append-intercept"} {
 			intercept := kind == "intercept" || kind == "removed" || kind == "rewrite" || kind == "unrelated"
-			if intercept && path != "duplex" {
+			appendTurn := kind == "append" || kind == "append-intercept"
+			if (intercept || appendTurn) && path != "duplex" {
 				continue
 			}
 			t.Run(path+"/"+kind, func(t *testing.T) {
@@ -139,6 +140,28 @@ func TestCodexIdentityWSRootChain(t *testing.T) {
 				defer exec.CloseExecutionSession(session)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+				if appendTurn {
+					ctx = coreexecutor.WithWebsocketTurnAuthorizer(ctx, func(payload []byte) ([]byte, error) {
+						if ojson.GetBytes(payload, "model").String() != req.Model || ojson.GetBytes(payload, "previous_response_id").Exists() {
+							t.Error("authorization must see the bound model before append resolution")
+						}
+						// The authorization buffer must not alias the submitted append.
+						clear(payload)
+						return nil, nil
+					})
+				}
+				if kind == "append-intercept" {
+					opts.RequestAfterAuthInterceptor = func(_ context.Context, r coreexecutor.RequestAfterAuthInterceptRequest) coreexecutor.RequestAfterAuthInterceptResponse {
+						doc := ojson.NewDoc(bytes.Clone(r.Body))
+						if doc.Get("type").String() != "response.append" || doc.Get("previous_response_id").String() == "" || doc.Get("model").Exists() {
+							t.Error("interceptor did not receive the resolved append")
+						}
+						if err := doc.Set("from_interceptor", true); err != nil {
+							t.Error(err)
+						}
+						return coreexecutor.RequestAfterAuthInterceptResponse{Body: doc.Bytes()}
+					}
+				}
 				input := make(chan coreexecutor.WebsocketInput, 1)
 				var result *coreexecutor.StreamResult
 				sentCount := 0
@@ -156,11 +179,15 @@ func TestCodexIdentityWSRootChain(t *testing.T) {
 					}
 					if path == "duplex" {
 						_ = doc.Set("type", "response.create")
-						if parent != "" {
+						if parent != "" && appendTurn {
+							_ = doc.Set("type", "response.append")
+							_ = doc.Delete("model")
+						} else if parent != "" {
 							_ = doc.Set("previous_response_id", fmt.Sprintf("resp_%d", sentCount))
 						}
 					}
 					req.Payload = doc.Bytes()
+					original := bytes.Clone(req.Payload)
 					if path != "duplex" {
 						sendIdentityRequest(t, path, cfg, a, req, opts)
 					} else {
@@ -193,7 +220,14 @@ func TestCodexIdentityWSRootChain(t *testing.T) {
 					}
 					got := <-wire
 					sentCount++
-					if ojson.GetBytes(got.body, "previous_response_id").String() != doc.Get("previous_response_id").String() {
+					wantParent := doc.Get("previous_response_id").String()
+					if appendTurn && parent != "" {
+						wantParent = fmt.Sprintf("resp_%d", sentCount-1)
+						if !bytes.Equal(req.Payload, original) || ojson.GetBytes(got.body, "from_interceptor").Bool() != (kind == "append-intercept") {
+							t.Fatal("append mutated the input or lost the intercepted payload")
+						}
+					}
+					if ojson.GetBytes(got.body, "previous_response_id").String() != wantParent {
 						t.Fatal("previous response changed")
 					}
 					if ojson.GetBytes(got.body, "audit").Raw != `["once"]` || ojson.GetBytes(got.body, "metadata.parentThreadId").String() != doc.Get("metadata.parentThreadId").String() {
@@ -210,7 +244,7 @@ func TestCodexIdentityWSRootChain(t *testing.T) {
 				for _, pair := range [][2]string{{"C", "R"}, {"D", "C"}, {"E", "D"}, {"S", "R"}, {"F", "C"}} {
 					thread, parent := pair[0], pair[1]
 					got := send(thread, parent)
-					want := kind == "thread" || kind == "turn" || kind == "full" || kind == "conflict" && thread == "S" || kind == "unrelated" || intercept && thread != "D" && thread != "E"
+					want := appendTurn || kind == "thread" || kind == "turn" || kind == "full" || kind == "conflict" && thread == "S" || kind == "unrelated" || intercept && thread != "D" && thread != "E"
 					if got.conn != root.conn || codexIdentityLinked(got, sent[parent]) != want {
 						t.Errorf("edge %s to %s, want link %t on original socket", parent, thread, want)
 					}

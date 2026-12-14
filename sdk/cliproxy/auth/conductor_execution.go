@@ -2034,7 +2034,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			}
 			action, okAction := matchRequestScopedErrorAction(auth, errPrepare, m.requestScopedErrorConfig(execCtx))
 			applyRequestScopedActionToResult(errPrepare, action, okAction, &result)
-			m.MarkResult(execCtx, result)
+			m.markDispatchedResult(execCtx, result, codexResultDispatch(execCtx, auth, result.Options))
 			errPrepare = annotateTrustedRetryAfterByHint(errPrepare)
 			syncPreferredUpstreamError(&upstreamErr, errPrepare)
 			if isRequestStopError(errPrepare) {
@@ -2137,7 +2137,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					return cliproxyexecutor.Response{}, errCtx
 				}
 				refreshCtx := newUpstreamAttemptContext(execCtx)
-				if refreshed, okRefresh, errRefresh := m.refreshAfterUnauthorizedForRequest(refreshCtx, auth, errExec, didRefreshOnUnauthorized || errIntercept != nil, execOpts.Headers); errRefresh != nil {
+				if refreshed, okRefresh, errRefresh := m.refreshAfterExecutionUnauthorized(refreshCtx, auth, errExec, didRefreshOnUnauthorized || errIntercept != nil, execOpts, executionSeq); errRefresh != nil {
 					return cliproxyexecutor.Response{}, errRefresh
 				} else if okRefresh {
 					preRefreshExecErr = errExec
@@ -2198,9 +2198,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 					errExec = wrapRequestScopedContinueError(errExec)
 				}
 				if isResponsesCompactAvailabilityNeutralError(execOpts, errExec, result.Error) {
-					m.recordAvailabilityNeutralResult(execCtx, result)
+					m.recordDispatchedNeutralResult(execCtx, result, codexResultDispatch(execCtx, auth, result.Options))
 				} else {
-					m.MarkResult(execCtx, result)
+					m.markDispatchedResult(execCtx, result, codexResultDispatch(execCtx, auth, result.Options))
 					errExec = annotateTrustedRetryAfterByHint(errExec)
 				}
 				if hasUpstreamExecutionAttempt(errExec) {
@@ -2233,7 +2233,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				}
 				continue
 			}
-			m.MarkResult(execCtx, result)
+			m.markDispatchedResult(execCtx, result, codexResultDispatch(execCtx, auth, result.Options))
 			attemptAliasResult := resolveAttemptAliasResult(routing, auth, routeModel, upstreamModel, aliasResult)
 			rewriteForceMappedResponse(&resp, attemptAliasResult)
 			return resp, nil
@@ -2981,7 +2981,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 				m.reportHomeResult(execCtx, result, auth)
 				releaseAttempt()
 			} else {
-				m.MarkResult(execCtx, result)
+				m.markDispatchedResult(execCtx, result, codexResultDispatch(execCtx, auth, result.Options))
 			}
 			errPrepare = annotateTrustedRetryAfterByHint(errPrepare)
 			if okAction && !isRequestStopError(errPrepare) && !isAntigravityTerminalPolicyStopError(provider, errPrepare) && !isRequestScopedStop(action, okAction) {
@@ -3128,7 +3128,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 				// response even when Home cannot acknowledge the released admission.
 				if selection != nil {
 					releaseAttempt()
-					selection.End("request_stopped")
+					selection.endAfterRequestError("request_stopped", errStream)
 				}
 				if isAntigravityTerminalPolicyStopError(provider, errStream) && !isRequestStopError(errStream) {
 					return nil, wrapRequestStopError(errStream)

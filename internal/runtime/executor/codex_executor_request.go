@@ -83,6 +83,24 @@ func shouldPreserveFullCodexOpenAIInclude(ctx context.Context, auth *cliproxyaut
 	return !helps.IsChatGPTCodexBackendBaseURL(baseURL)
 }
 
+// prepareCodexOriginalTranslated keeps the payload-rule reference aligned with
+// the outgoing model while retaining one document for any required rewrites.
+func prepareCodexOriginalTranslated(payload []byte, model string, preserveInclude bool, source []byte, from sdktranslator.Format) []byte {
+	current := ojson.GetBytesNoCopy(payload, "model")
+	if !preserveInclude && current.Type == ojson.String && current.String() == model {
+		return payload
+	}
+	doc := ojson.NewDoc(payload)
+	changed := helps.SetStringIfDifferentDoc(doc, "model", model)
+	if preserveInclude {
+		changed = helps.PreserveCodexOpenAIResponsesIncludeDoc(doc, source, from) || changed
+	}
+	if changed {
+		return doc.Bytes()
+	}
+	return payload
+}
+
 // normalizeCodexOutputBudgetDoc raises small positive integer output budgets to the
 // Codex minimum. It judges the translated payload (max_output_tokens) rather than the
 // client payload so every source format and budget field (max_tokens,

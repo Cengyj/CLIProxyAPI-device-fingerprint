@@ -148,27 +148,35 @@ func (ids codexThreadIDs) accepts(headers http.Header, autoSession string) bool 
 		return true
 	}
 	for name, values := range headers {
-		key := strings.ToLower(name)
+		index := codexThreadHeaderIndex(name)
+		if index < 0 {
+			continue
+		}
+		key := codexThreadHeaders[index]
 		for _, raw := range values {
 			value := strings.TrimSpace(raw)
 			switch key {
-			case "session-id", "session_id":
-				if value != ids.session && !(key == "session_id" && autoSession != "" && value == autoSession) {
+			case "Session-Id", "Session_id":
+				if value != ids.session && !(key == "Session_id" && autoSession != "" && value == autoSession) {
 					return false
 				}
-			case "thread-id", "thread_id":
+			case "Thread-Id", "Thread_id":
 				if !consistent(value) {
 					return false
 				}
-			case "x-codex-parent-thread-id":
+			case "X-Codex-Parent-Thread-Id":
 				if value == "" || value != ids.parent {
 					return false
 				}
-			case "x-codex-turn-metadata":
-				if !ojson.Valid(value) || codexIdentityCheckTurnJSONKeys(value) != nil {
+			case "X-Codex-Turn-Metadata":
+				if !ojson.Valid(value) {
 					return false
 				}
-				h := codexTurnThread(ojson.Parse(value))
+				turn := ojson.Parse(value)
+				if duplicateCodexTurnKey(turn) {
+					return false
+				}
+				h := codexTurnThread(turn)
 				if !consistent(h.thread) || h.session != ids.session || h.parent != "" && h.parent != ids.parent {
 					return false
 				}
@@ -262,7 +270,7 @@ func (s *CodexIdentitySnapshot) prepareThread(opts coreexecutor.Options, fields 
 	var socket string
 	if s.websocket {
 		// The handshake describes a root, never a later frame's direct parent.
-		root := codexIdentityInputs(opts.Headers).thread
+		root := readCodexIdentityInputs(opts.Headers, false).thread
 		if root == "" {
 			root = codexIdentityHeaderValue(opts.Headers, "Thread_id")
 		}
@@ -334,6 +342,9 @@ type codexCheckedThreadKey struct{}
 // CheckHTTPBody keeps the observation local to this immutable request body.
 // Its headers are resolved later, including credential and model overrides.
 func (s *CodexIdentitySnapshot) CheckHTTPBody(ctx context.Context, raw []byte) (context.Context, error) {
+	if err := CheckCodexRebuild(ctx, raw); err != nil {
+		return ctx, err
+	}
 	if s == nil {
 		return ctx, nil
 	}

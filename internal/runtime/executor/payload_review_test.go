@@ -106,8 +106,8 @@ func TestAIStudioCountPayloadAfterCleanup(t *testing.T) {
 }
 
 func TestCodexDuplexSteerPayloadBarrier(t *testing.T) {
-	for _, filter := range []bool{false, true} {
-		t.Run(map[bool]string{false: "override", true: "filter"}[filter], func(t *testing.T) {
+	for _, mode := range []string{"preserve", "override", "filter"} {
+		t.Run(mode, func(t *testing.T) {
 			captured := make(chan []byte, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, errUpgrade := (&websocket.Upgrader{}).Upgrade(w, r, nil)
@@ -134,9 +134,15 @@ func TestCodexDuplexSteerPayloadBarrier(t *testing.T) {
 			}))
 			defer server.Close()
 			models := []config.PayloadModelRule{{Name: "*", Match: []map[string]any{{"type": "response.steer"}}}}
-			cfg := &config.Config{Codex: config.CodexConfig{ResponseSteering: true}, Payload: config.PayloadConfig{Override: []config.PayloadRule{{Models: models, Params: map[string]any{"input": "configured", "type": "response.create"}}}}}
-			if filter {
+			cfg := &config.Config{Codex: config.CodexConfig{ResponseSteering: true}}
+			wantType, wantInput := "response.steer", "original"
+			switch mode {
+			case "override":
+				cfg.Payload = config.PayloadConfig{Override: []config.PayloadRule{{Models: models, Params: map[string]any{"input": "configured", "type": "response.create"}}}}
+				wantType, wantInput = "response.create", "configured"
+			case "filter":
 				cfg.Payload = config.PayloadConfig{Filter: []config.PayloadFilterRule{{Models: models, Params: []string{"input", "type"}}}}
+				wantType, wantInput = "", ""
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -153,11 +159,13 @@ func TestCodexDuplexSteerPayloadBarrier(t *testing.T) {
 			for {
 				select {
 				case body := <-captured:
-					if ojson.GetBytes(body, "type").String() != "response.steer" || ojson.GetBytes(body, "previous_response_id").String() != "parent" {
-						t.Fatalf("steer framing changed: %s", body)
+					frame := ojson.ParseBytes(body)
+					if frame.Get("type").String() != wantType || frame.Get("type").Exists() != (mode != "filter") ||
+						frame.Get("previous_response_id").String() != "parent" {
+						t.Fatal("unexpected final frame type or parent")
 					}
-					if filter && ojson.GetBytes(body, "input").Exists() || !filter && ojson.GetBytes(body, "input").String() != "configured" {
-						t.Fatalf("steer payload bypassed config: %s", body)
+					if frame.Get("input").String() != wantInput || frame.Get("input").Exists() != (mode != "filter") {
+						t.Fatal("unexpected final steering input")
 					}
 					cancel()
 					for range result.Chunks {

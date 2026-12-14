@@ -859,6 +859,11 @@ func (h *Handler) buildAuthsFromFileDataV8(path string, data []byte) ([]*coreaut
 	}
 
 	provider, _ := metadata["type"].(string)
+	if _, ok := metadata[config.CodexConvergenceMetadataKey]; ok && hasCodexModeGrant(provider, metadata) {
+		if errMode := validateCodexModeWrite(data, false); errMode != nil {
+			return nil, nil, fmt.Errorf("%w: %w", errInvalidAuthFile, errMode)
+		}
+	}
 	if strings.TrimSpace(provider) == "" {
 		provider = "unknown"
 	}

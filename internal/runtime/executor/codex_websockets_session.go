@@ -54,7 +54,7 @@ type codexWebsocketSession struct {
 	sessionInstructions helps.CodexInstructionChain
 	sessionID           string
 
-	reqMu sync.Mutex
+	reqMu helps.WebsocketSlot
 
 	connMu sync.Mutex
 	// recoverTransport (under connMu): the current turn belongs to a downstream websocket,
@@ -68,6 +68,7 @@ type codexWebsocketSession struct {
 	proxyURL                  string
 	useSIWC                   bool
 	identity                  helps.CodexHandshake
+	reconnected               bool
 	connCfg                   *config.Config
 	hasConnCfg                bool
 	multiAgentV2OptimizedConn *websocket.Conn
@@ -75,7 +76,7 @@ type codexWebsocketSession struct {
 	lifecycle                 cliproxyexecutor.ExecutionLifecycle
 	lifecycleModel            string
 
-	writeMu sync.Mutex
+	writeMu helps.WebsocketSlot
 
 	activeMu     sync.Mutex
 	activeConn   *websocket.Conn
@@ -204,27 +205,18 @@ func (s *codexWebsocketSession) hasActiveTurn(conn *websocket.Conn) bool {
 	return s.hasActiveTurnLocked(conn)
 }
 
-func (s *codexWebsocketSession) beginDuplexCreate(conn *websocket.Conn) bool {
+func (s *codexWebsocketSession) beginDuplexTurn(conn *websocket.Conn, steer bool) bool {
 	if s == nil || conn == nil {
 		return true
 	}
 	s.activeMu.Lock()
 	wasActive := s.hasActiveTurnLocked(conn)
 	if s.activeConn == conn && s.activeCh != nil {
-		s.duplexPendingCreates++
-	}
-	s.activeMu.Unlock()
-	return wasActive
-}
-
-func (s *codexWebsocketSession) beginDuplexSteer(conn *websocket.Conn) bool {
-	if s == nil || conn == nil {
-		return true
-	}
-	s.activeMu.Lock()
-	wasActive := s.hasActiveTurnLocked(conn)
-	if s.activeConn == conn && s.activeCh != nil {
-		s.duplexUnackSteers++
+		if steer {
+			s.duplexUnackSteers++
+		} else {
+			s.duplexPendingCreates++
+		}
 	}
 	s.activeMu.Unlock()
 	return wasActive
@@ -329,11 +321,6 @@ func (s *codexWebsocketSession) writeMessage(conn *websocket.Conn, msgType int, 
 	}
 	if conn == nil {
 		return fmt.Errorf("codex websockets executor: websocket conn is nil")
-	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if testWebsocketWritePayloadHook != nil {
-		testWebsocketWritePayloadHook(conn)
 	}
 	if len(payload) <= codexWebsocketWriteChunkSize {
 		return conn.WriteMessage(msgType, payload)
@@ -492,15 +479,32 @@ func (s *codexWebsocketSession) bindExecutionLifecycle(opts cliproxyexecutor.Opt
 	if s.conn == conn && s.connCloser == nil {
 		s.connCloser = closer
 	}
+	ordinary := s.identity.Enabled()
 	alreadyBound := s.conn == conn && s.connCloser == closer && s.lifecycle == lifecycle
 	s.connMu.Unlock()
 	if alreadyBound {
 		return nil
 	}
 
-	if errBind := lifecycle.Bind(func() error {
-		return s.closeBoundConnection(conn, closer, lifecycle)
-	}); errBind != nil {
+	var drained bool // protected by connMu
+	closeBound := func() error { return s.closeBoundConnection(conn, closer, lifecycle) }
+	if home, ok := lifecycle.(*cliproxyauth.HomeDispatchSelection); ok && ordinary {
+		// Home owns the session across intentional redials. One binding
+		// always releases its current transport, never a replaced socket.
+		closeBound = func() error {
+			s.connMu.Lock()
+			drained = true
+			if s.lifecycle != home {
+				s.connMu.Unlock()
+				return nil
+			}
+			active := s.detachConnectionLocked(s.conn, home)
+			s.connMu.Unlock()
+			go home.End("connection_closed")
+			return active.Close()
+		}
+	}
+	if errBind := lifecycle.Bind(closeBound); errBind != nil {
 		return errBind
 	}
 	if retained, ok := lifecycle.(interface{ Retain() }); ok {
@@ -508,7 +512,7 @@ func (s *codexWebsocketSession) bindExecutionLifecycle(opts cliproxyexecutor.Opt
 	}
 
 	s.connMu.Lock()
-	if s.conn != conn || s.connCloser != closer {
+	if drained || s.conn != conn || s.connCloser != closer {
 		s.connMu.Unlock()
 		return fmt.Errorf("codex websockets executor: websocket connection closed during lifecycle bind")
 	}
@@ -537,6 +541,11 @@ func (s *codexWebsocketSession) detachConnection(conn *websocket.Conn, lifecycle
 		return nil
 	}
 	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	return s.detachConnectionLocked(conn, lifecycle)
+}
+
+func (s *codexWebsocketSession) detachConnectionLocked(conn *websocket.Conn, lifecycle cliproxyexecutor.ExecutionLifecycle) *websocketConnectionCloser {
 	var closer *websocketConnectionCloser
 	matched := s.conn == conn
 	if matched {
@@ -554,7 +563,6 @@ func (s *codexWebsocketSession) detachConnection(conn *websocket.Conn, lifecycle
 		s.lifecycle = nil
 		s.lifecycleModel = ""
 	}
-	s.connMu.Unlock()
 	return closer
 }
 
@@ -838,7 +846,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	return e.ensureUpstreamConnWithSIWC(ctx, auth, sess, authID, wsURL, headers, codexWebsocketRequestUsesSIWC(ctx, auth, headers))
 }
 
-func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context, auth *cliproxyauth.Auth, sess *codexWebsocketSession, authID string, wsURL string, headers http.Header, useSIWC bool) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
+func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context, auth *cliproxyauth.Auth, sess *codexWebsocketSession, authID string, wsURL string, headers http.Header, useSIWC bool, scopes ...helps.CodexSocketScope) (*websocket.Conn, *websocketConnectionCloser, *http.Response, error) {
 	if sess == nil {
 		conn, closer, resp, err := e.dialCodexWebsocket(ctx, auth, wsURL, headers)
 		if conn != nil {
@@ -886,6 +894,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 		return nil, closer, resp, errDial
 	}
 
+	handshake := helps.CodexIdentity(ctx).Handshake(headers, scopes...)
 	sess.connMu.Lock()
 	if sess.conn != nil && websocketSessionTargetMatches(sess, authID, wsURL, dialProxyURL, useSIWC) {
 		previous := sess.conn
@@ -902,11 +911,12 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConnWithSIWC(ctx context.Context
 	sess.connCfg = e.cfg
 	sess.hasConnCfg = true
 	sess.multiAgentV2OptimizedConn = nil
+	sess.reconnected = sess.wsURL != ""
 	sess.wsURL = wsURL
 	sess.authID = authID
 	sess.proxyURL = dialProxyURL
 	sess.useSIWC = useSIWC
-	sess.identity = helps.CodexIdentity(ctx).Handshake(headers)
+	sess.identity = handshake
 	sess.readerConn = conn
 	sess.connMu.Unlock()
 
@@ -1105,14 +1115,14 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 }
 
 func (e *CodexWebsocketsExecutor) invalidateUpstreamConn(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error) {
-	e.invalidateUpstreamConnWithNotify(sess, conn, reason, err, true)
+	e.invalidateUpstreamConnWithNotify(sess, conn, reason, err, true, nil)
 }
 
 func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithoutDisconnectNotify(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error) {
-	e.invalidateUpstreamConnWithNotify(sess, conn, reason, err, false)
+	e.invalidateUpstreamConnWithNotify(sess, conn, reason, err, false, nil)
 }
 
-func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error, notify bool) {
+func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWebsocketSession, conn *websocket.Conn, reason string, err error, notify bool, replacement cliproxyexecutor.ExecutionLifecycle) {
 	if sess == nil || conn == nil {
 		return
 	}
@@ -1128,10 +1138,16 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 	}
 	lifecycle := sess.lifecycle
 	turnContext := sess.turnContext
-	sess.turnContext = nil
 	closer := sess.connCloser
-	sess.lifecycle = nil
-	sess.lifecycleModel = ""
+	if home, ok := lifecycle.(*cliproxyauth.HomeDispatchSelection); ok && replacement == home && sess.identity.Enabled() {
+		// Keep the same Home admission alive to deliver a local 409 or
+		// establish a new transport for a self-contained request.
+		lifecycle = nil
+	} else {
+		sess.turnContext = nil
+		sess.lifecycle = nil
+		sess.lifecycleModel = ""
+	}
 	sess.conn = nil
 	sess.connCloser = nil
 	sess.connCfg = nil

@@ -57,6 +57,19 @@ func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *
 }
 
 func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
+	_, err := writeWebsocketPayload(context.Background(), provider, sess, conn, payload, nil)
+	return err
+}
+
+func writeCodexTurn(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte, commit func() error) (refused, sentErr error) {
+	return writeWebsocketPayload(ctx, "codex", sess, conn, payload, commit)
+}
+
+// A refusal precedes any wire operation. It must not enter transport fallback.
+func writeWebsocketPayload(ctx context.Context, provider string, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte, commit func() error) (refused, sentErr error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	provider = strings.TrimSpace(provider)
 	if provider == "" {
 		provider = "codex"
@@ -64,6 +77,26 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 	sessionID := ""
 	if sess != nil {
 		sessionID = sess.sessionID
+		// Gorilla permits one writer. Check ownership after admission, with
+		// no connection or credential state mutex held during callbacks or I/O.
+		if err := sess.writeMu.Acquire(ctx); err != nil {
+			return err, nil
+		}
+		defer sess.writeMu.Unlock()
+		if testWebsocketWritePayloadHook != nil {
+			testWebsocketWritePayloadHook(conn)
+		}
+	}
+	if conn == nil {
+		return nil, fmt.Errorf("%s websockets executor: websocket conn is nil", provider)
+	}
+	if commit != nil {
+		if err := ctx.Err(); err != nil {
+			return err, nil
+		}
+		if err := commit(); err != nil {
+			return err, nil
+		}
 	}
 	sessionKind := sessionObjectKind(sess)
 	payloadBytes := len(payload)
@@ -72,8 +105,6 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 	var errSend error
 	if sess != nil {
 		errSend = sess.writeMessage(conn, websocket.TextMessage, payload)
-	} else if conn == nil {
-		errSend = fmt.Errorf("%s websockets executor: websocket conn is nil", provider)
 	} else {
 		errSend = conn.WriteMessage(websocket.TextMessage, payload)
 	}
@@ -82,7 +113,7 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 	} else {
 		log.Debugf("%s websockets: write payload completed session=%s session_object=%s bytes=%d duration=%v", provider, sessionID, sessionKind, payloadBytes, time.Since(start))
 	}
-	return errSend
+	return nil, errSend
 }
 
 func writeCodexWebsocketMessage(sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
@@ -107,6 +138,10 @@ func shouldRetryCodexWebsocketSend(err error) bool {
 	}
 	var requestErr cliproxyexecutor.RequestScopedError
 	return !errors.As(err, &requestErr) || !requestErr.IsRequestScoped()
+}
+
+func isCodexWriteCancellation(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 type codexWebsocketMessageTooBigError struct {
@@ -171,8 +206,11 @@ func normalizeCodexWebsocketParallelToolCalls(body []byte, headers http.Header) 
 	if !util.IsCodexResponsesLiteRequest(body, headers) {
 		return body
 	}
-	body = helps.SetBoolIfDifferent(body, "parallel_tool_calls", false)
-	return body
+	doc := ojson.NewDoc(body)
+	if !helps.SetBoolIfDifferentDoc(doc, "parallel_tool_calls", false) {
+		return body
+	}
+	return doc.Bytes()
 }
 
 func normalizeCodexWebsocketParallelToolCallsDoc(doc *ojson.Doc, headers http.Header) bool {
@@ -183,19 +221,18 @@ func normalizeCodexWebsocketParallelToolCallsDoc(doc *ojson.Doc, headers http.He
 }
 
 func buildCodexWebsocketRequestBody(body []byte) []byte {
-	return frameCodexWebsocketRequestBody(helps.SanitizeCodexInputItemIDs(body))
-}
-
-// Framing must not normalize the configured business payload.
-func frameCodexWebsocketRequestBody(body []byte) []byte {
 	if len(body) == 0 {
 		return nil
 	}
-	wsReqBody, errSet := ojson.SetBytes(body, "type", "response.create")
-	if errSet == nil && len(wsReqBody) > 0 {
-		return wsReqBody
+	doc := ojson.NewDoc(body)
+	changed := helps.SanitizeCodexInputItemIDsDoc(doc)
+	if errSet := doc.Set("type", "response.create"); errSet != nil {
+		if changed {
+			return doc.Bytes()
+		}
+		return body
 	}
-	return body
+	return doc.Bytes()
 }
 
 // extendCodexWebsocketReadDeadline updates the underlying net.Conn read deadline directly.

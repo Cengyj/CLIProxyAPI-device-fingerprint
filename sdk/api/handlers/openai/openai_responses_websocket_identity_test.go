@@ -44,8 +44,16 @@ func TestCodexIdentityFallbackToolHistory(t *testing.T) {
 }
 
 func TestCodexIdentityFallbackOwnerAndRelease(t *testing.T) {
+	testCodexFallbackOwnerAndRelease(t, config.CodexConvergenceDevice)
+}
+
+func TestCodexOAuthOffFallbackOwnerAndRelease(t *testing.T) {
+	testCodexFallbackOwnerAndRelease(t, config.CodexConvergenceOff)
+}
+
+func testCodexFallbackOwnerAndRelease(t *testing.T, mode config.CodexConvergenceMode) {
 	cfg := &config.Config{}
-	cfg.Codex.IdentityConvergence = config.CodexIdentityConvergenceConfig{Mode: "device", InstallationID: "fixed"}
+	cfg.Codex.IdentityConvergence = config.CodexIdentityConvergenceConfig{Mode: mode, InstallationID: "fixed"}
 	type source struct{ caller, auth, account, execution string }
 	a := source{"A", "first", "same", "private"}
 	b := source{"B", "first", "same", "private"}
@@ -73,7 +81,11 @@ func TestCodexIdentityFallbackOwnerAndRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 		cache := helps.CodexIdentity(ctx).CacheHeaders().Get("Session_id")
-		if who.account == "same" {
+		if mode == config.CodexConvergenceOff {
+			if helps.CodexIdentity(ctx) != nil || cache != "" {
+				t.Fatal("off enabled a projection")
+			}
+		} else if who.account == "same" {
 			if common == "" {
 				common = cache
 			}
